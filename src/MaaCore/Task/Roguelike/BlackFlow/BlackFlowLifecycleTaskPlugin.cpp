@@ -7,6 +7,7 @@
 #include <iterator>
 #include <utility>
 
+#include "BlackFlowAccountIdentityTask.h"
 #include "BlackFlowAccountTaskPlugin.h"
 #include "Config/Roguelike/BlackFlow/BlackFlowStrategyConfig.h"
 #include "Config/TaskData.h"
@@ -397,11 +398,24 @@ bool BlackFlowLifecycleTaskPlugin::_run()
         return true;
     }
     if (work == PendingWork::RecoveryIdentity) {
-        AccountSnapshotTask account(m_callback, m_inst, m_task_chain);
-        account.set_retry_times(1);
-        if (!owns_current_exploration() || !account.run() ||
-            !accept_recovery_identity(ctrler()->get_client_type(), account.uid())) {
-            stop_active_recovery("fresh account identity is missing or conflicts with the owned exploration");
+        if (!owns_current_exploration()) {
+            stop_active_recovery("fresh account identity lacks an owned exploration");
+            return true;
+        }
+        const auto client = ctrler()->get_client_type();
+        if (client == "Bilibili") {
+            BlackFlowAccountIdentityTask identity(m_callback, m_inst, m_task_chain);
+            identity.set_retry_times(0);
+            if (!identity.run() || !accept_recovery_identity(client, identity.uid())) {
+                stop_active_recovery("fresh self-profile identity is missing or conflicts with the owned exploration");
+            }
+        }
+        else {
+            AccountSnapshotTask account(m_callback, m_inst, m_task_chain);
+            account.set_retry_times(1);
+            if (!account.run() || !accept_recovery_identity(ctrler()->get_client_type(), account.uid())) {
+                stop_active_recovery("fresh account identity is missing or conflicts with the owned exploration");
+            }
         }
         return true;
     }

@@ -4504,5 +4504,48 @@
         "action": "DoNothing",
         "next": [],
         "Doc": "Pure read-only daily-supply page evidence, using the existing handler title and ROI. It authorizes no input."
+    },
+    "BlackFlowAccountIdentity@OwnInfo": {
+        "algorithm": "OcrDetect",
+        "roi": [650, 0, 260, 85],
+        "text": ["我的信息"],
+        "fullMatch": true,
+        "action": "DoNothing",
+        "next": []
+    },
+    "BlackFlowAccountIdentity@SelfProfilePage": {
+        "algorithm": "OcrDetect",
+        "roi": [220, 430, 200, 70],
+        "text": ["雇佣干员进度"],
+        "fullMatch": true,
+        "requiredPage": "BlackFlowAccountIdentity@OwnInfo",
+        "action": "DoNothing",
+        "next": []
+    },
+    "BlackFlowAccountIdentity@OpenSelfProfile": {
+        "requiredPage": "BlackFlow@Roguelike@AccountHomeTerminal",
+        "excludedPages": [
+            "BlackFlow@Roguelike@AccountDailySupplyPage",
+            "BlackFlow@Roguelike@AccountMonthlySignInPage",
+            "BlackFlow@Roguelike@AnnouncementHeader"
+        ],
+        "maxTimes": 1,
+        "postDelay": 1000,
+        "next": ["BlackFlowAccountIdentity@SelectSelfProfile"],
+        "algorithm": "OcrDetect",
+        "roi": [250, 500, 200, 200],
+        "text": ["好友"],
+        "fullMatch": true,
+        "action": "ClickSelf"
+    },
+    "BlackFlowAccountIdentity@SelectSelfProfile": {
+        "algorithm": "OcrDetect",
+        "roi": [35, 75, 250, 100],
+        "text": ["个人名片"],
+        "fullMatch": true,
+        "action": "ClickSelf",
+        "maxTimes": 1,
+        "postDelay": 800,
+        "next": ["BlackFlowAccountIdentity@SelfProfilePage"]
     }
 }

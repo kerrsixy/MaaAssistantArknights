@@ -1,4 +1,5 @@
 #include "BlackFlowAccountRefreshTask.h"
+#include "BlackFlowAccountIdentityTask.h"
 #include "BlackFlowRequiredModuleRepair.h"
 
 #include <algorithm>
@@ -672,15 +673,26 @@ bool BlackFlowAccountRefreshTask::_run()
             m_scan_stop_reason = primary_reason;
         }
     }
-    // Always recover to a positive home terminal, never AccountHome ->
-    // AccountRead recursion.
-    if (need_exit() || !action("BlackFlowAccountScan@ReturnHome")) {
+    if (need_exit()) {
         return false;
     }
-    AccountSnapshotTask account(m_callback, m_inst, m_task_chain);
-    account.set_retry_times(0);
-    m_observation.returned_same_uid =
-        account.run() && account.uid() == m_observation.uid && ctrler()->get_client_type() == m_observation.client;
+    if (m_observation.client == "Bilibili") {
+        // Fresh independent identity after the scan; never reuse startup proof
+        // or select OCR candidates using the expected account UID.
+        BlackFlowAccountIdentityTask identity(m_callback, m_inst, m_task_chain);
+        identity.set_retry_times(0);
+        m_observation.returned_same_uid = identity.run() && identity.uid() == m_observation.uid &&
+                                          ctrler()->get_client_type() == m_observation.client;
+    }
+    else {
+        if (!action("BlackFlowAccountScan@ReturnHome")) {
+            return false;
+        }
+        AccountSnapshotTask account(m_callback, m_inst, m_task_chain);
+        account.set_retry_times(0);
+        m_observation.returned_same_uid =
+            account.run() && account.uid() == m_observation.uid && ctrler()->get_client_type() == m_observation.client;
+    }
     LogInfo << __FUNCTION__ << "Account training partial scan finished" << "reason"
             << (m_scan_stop_reason.empty() ? "bounded_scanner_finished" : m_scan_stop_reason) << "elapsed seconds"
             << std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - scan_started).count()

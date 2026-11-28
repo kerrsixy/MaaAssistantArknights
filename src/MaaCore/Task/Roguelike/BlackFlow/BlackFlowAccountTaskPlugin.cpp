@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <chrono>
 
+#include "BlackFlowAccountIdentityTask.h"
 #include "BlackFlowAccountRefreshTask.h"
 #include "BlackFlowAccountSnapshotStore.h"
 #include "BlackFlowResumeRoster.h"
@@ -14,6 +15,7 @@
 #include "Task/Miscellaneous/AccountSnapshotTask.h"
 #include "Utils/Logger.hpp"
 #include "Utils/WorkingDir.hpp"
+#include "Vision/Oper/AccountUidImageAnalyzer.h"
 
 bool asst::blackflow::BlackFlowAccountTaskPlugin::load_params(const json::value& params)
 {
@@ -52,15 +54,53 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
     AccountSnapshotTask account(m_callback, m_inst, m_task_chain);
     account.set_retry_times(1);
     const std::string client = ctrler()->get_client_type();
-    if (client.empty() || !account.run() || account.uid().empty()) {
-        LogError << "BlackFlow account identity could not be verified";
+    std::string native_uid;
+    if (client == "Bilibili") {
+        if (const auto home = AccountUidImageAnalyzer(ctrler()->get_image()).home()) {
+            native_uid = home->uid;
+        }
+    }
+    else if (!client.empty() && account.run()) {
+        native_uid = account.uid();
+    }
+    const auto cache_for = [&](const std::string& uid) {
+        return m_cache_file.empty()
+                   ? UserDir.get() / "cache" / "BlackFlowAccounts" / utils::path(client + "_" + uid + ".json")
+                   : utils::path(m_cache_file);
+    };
+    std::string identity_error;
+    const auto matches_cache = [&](const std::string& uid) {
+        return !uid.empty() && BlackFlowAccountProfile::load(cache_for(uid), client, uid, &identity_error).has_value();
+    };
+    bool cache_matches = matches_cache(native_uid);
+    if (client == "Bilibili" && (native_uid.empty() || !cache_matches)) {
+        // Missing/unreadable caches also require independent profile evidence
+        // before first refresh can create an account directory.
+        BlackFlowAccountIdentityTask identity(m_callback, m_inst, m_task_chain);
+        identity.set_retry_times(0);
+        if (!identity.run()) {
+            LogError << __FUNCTION__
+                     << "Independent self-profile identity or bounded home return could not be verified";
+            m_task_ptr->set_enable(false);
+            return false;
+        }
+        native_uid = identity.uid();
+        cache_matches = matches_cache(native_uid);
+    }
+    // Explicit cache is a requested identity-bound input. Failure cannot silently
+    // become a zero-training run, even when scanning is disabled.
+    std::error_code explicit_cache_error;
+    const bool explicit_cache_exists =
+        !m_cache_file.empty() && std::filesystem::exists(utils::path(m_cache_file), explicit_cache_error);
+    if (client.empty() || native_uid.empty() || explicit_cache_error ||
+        (!m_cache_file.empty() && !cache_matches && (explicit_cache_exists || !m_refresh_requested)) ||
+        (client == "Bilibili" && !m_refresh_requested && !cache_matches)) {
+        LogError << __FUNCTION__ << "Native identity or requested account cache could not be verified";
         m_task_ptr->set_enable(false);
         return false;
     }
-    m_config->bind_account(client, account.uid());
-    const auto cache_path = m_cache_file.empty() ? UserDir.get() / "cache" / "BlackFlowAccounts" /
-                                                       utils::path(client + "_" + account.uid() + ".json")
-                                                 : utils::path(m_cache_file);
+    m_config->bind_account(client, native_uid);
+    const auto cache_path = cache_for(native_uid);
     std::string cache_error;
     json::array refresh_unknown_targets;
     std::size_t fresh_strength_count = 0;
@@ -79,7 +119,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         const bool cache_exists = std::filesystem::exists(cache_path, cache_ec);
         if (!catalog || cache_ec ||
             (cache_exists &&
-             (!previous || !BlackFlowAccountProfile::parse(*previous, client, account.uid(), &cache_error)))) {
+             (!previous || !BlackFlowAccountProfile::parse(*previous, client, native_uid, &cache_error)))) {
             LogError << __FUNCTION__ << "Account refresh prerequisites failed" << cache_error;
             m_task_ptr->set_enable(false);
             return false;
@@ -90,7 +130,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
                                                                : "";
             previous = json::object { { "schema", 1 },
                                       { "package", package },
-                                      { "account", json::object { { "uid", account.uid() } } },
+                                      { "account", json::object { { "uid", native_uid } } },
                                       { "operators", json::object {} },
                                       { "roster_scan_complete", false },
                                       { "modules", json::object { { "scanned", false } } } };
@@ -103,7 +143,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
                 opening_training_names.insert(oper.name);
             }
         }
-        refresh.configure(client, account.uid(), catalog->targets(), std::move(opening_training_names));
+        refresh.configure(client, native_uid, catalog->targets(), std::move(opening_training_names));
         if (!refresh.run()) {
             LogError << __FUNCTION__ << "Account refresh could not return to the same UID home screen";
             m_task_ptr->set_enable(false);
@@ -130,7 +170,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
                 .count());
         std::vector<std::filesystem::path> evidence_images;
         for (std::size_t index = 0; index < observed.modules.size(); ++index) {
-            const auto path = cache_path.parent_path() / "evidence" / utils::path(client + "_" + account.uid()) /
+            const auto path = cache_path.parent_path() / "evidence" / utils::path(client + "_" + native_uid) /
                               utils::path(stamp) / utils::path(std::to_string(index) + ".png");
             if (!MAA_NS::imwrite(path, observed.modules[index].source_image)) {
                 LogError << __FUNCTION__ << "Could not persist exact module observation";
@@ -141,7 +181,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         }
         std::map<std::string, std::filesystem::path> strength_images;
         for (const auto& [name, fresh] : observed.verified_strengths) {
-            const auto path = cache_path.parent_path() / "evidence" / utils::path(client + "_" + account.uid()) /
+            const auto path = cache_path.parent_path() / "evidence" / utils::path(client + "_" + native_uid) /
                               utils::path(stamp) / utils::path("strength-" + fresh.observation.operator_id + ".png");
             if (!MAA_NS::imwrite(path, fresh.source_image)) {
                 LogError << __FUNCTION__ << "Could not persist exact detail strength observation";
@@ -176,9 +216,9 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
             refresh_unknown_targets.emplace_back(name);
         }
     }
-    auto profile = BlackFlowAccountProfile::load(cache_path, client, account.uid(), &cache_error);
-    if (m_refresh_attempted && !profile) {
-        LogError << __FUNCTION__ << "Committed account refresh could not be reloaded" << cache_error;
+    auto profile = BlackFlowAccountProfile::load(cache_path, client, native_uid, &cache_error);
+    if ((m_refresh_attempted || !m_cache_file.empty()) && !profile) {
+        LogError << __FUNCTION__ << "Required account cache could not be reloaded" << cache_error;
         m_task_ptr->set_enable(false);
         return false;
     }
@@ -226,7 +266,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
             operators.emplace_back(
                 json::object { { "name", name }, { "elite", strength.elite }, { "level", strength.level } });
         }
-        restored_info["details"] = json::object { { "uid", account.uid() },
+        restored_info["details"] = json::object { { "uid", native_uid },
                                                   { "client", client },
                                                   { "source", m_resume_roster_file },
                                                   { "operators", std::move(operators) },
@@ -235,11 +275,11 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
     }
 #endif
     m_native_verified_client = client;
-    m_native_verified_uid = account.uid();
+    m_native_verified_uid = native_uid;
     m_verified = true;
     auto info = basic_info_with_what("BlackFlowAccountBound");
     info["details"] = json::object { { "client", client },
-                                     { "uid", account.uid() },
+                                     { "uid", native_uid },
                                      { "nick", account.nick() },
                                      { "refresh_requested", m_refresh_requested },
                                      { "cache_loaded", cache_loaded },
