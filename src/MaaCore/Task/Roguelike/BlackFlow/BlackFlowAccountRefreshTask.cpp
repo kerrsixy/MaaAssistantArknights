@@ -116,6 +116,12 @@ bool BlackFlowAccountRefreshTask::visit_page(const std::vector<OperBoxInfo>& pag
     // Scanner pages are multi-frame unions. Only a full verified single frame
     // from this visit may become reusable geometry; no page cache crosses a swipe.
     m_verified_page.clear();
+    // Required locating may pass an empty target subset on a verified list
+    // page. Its deadline must not depend on encountering another target.
+    if (std::chrono::steady_clock::now() >= m_scan_deadline) {
+        m_scan_stop_reason = "deadline_at_verified_list_checkpoint";
+        return true;
+    }
     for (const auto& oper : page) {
         if (need_exit()) {
             return false;

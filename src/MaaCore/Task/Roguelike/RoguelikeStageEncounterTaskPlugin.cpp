@@ -611,7 +611,9 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::select_black
     report_selected_option(event, *selected, rule);
 
     if (event.name == "未涉足之树" && selected_text == "尝试探索树的内部" && !m_expedition_candidate.empty()) {
-        set_blackflow_result("BlackFlow@Roguelike@ExpeditionSelect");
+        // Inheriting the selector directly keeps the result task's callback
+        // name, so its plugin would never receive ExpeditionSelect.
+        set_blackflow_result("BlackFlow@Roguelike@ExpeditionSelect-Enter");
         return std::nullopt;
     }
 

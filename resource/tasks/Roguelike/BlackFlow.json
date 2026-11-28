@@ -54,6 +54,12 @@
         "algorithm": "JustReturn",
         "specialParams": [675, 175, 104, 104, 5, 3, 113, 113]
     },
+    "BlackFlow@Roguelike@ExpeditionSelect-Enter": {
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "next": ["BlackFlow@Roguelike@ExpeditionSelect"],
+        "Doc": "Forward the result alias to the named selector so its SubTaskStart callback reaches the expedition plugin."
+    },
     "BlackFlow@Roguelike@ExpeditionSelect": {
         "algorithm": "JustReturn",
         "action": "DoNothing",
