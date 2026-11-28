@@ -262,7 +262,9 @@ std::optional<std::array<std::uint64_t, 7>> routing_observation_stamp(Session& s
             session.run().costs.revision,
         };
     }
-    return std::nullopt;
+    else {
+        return std::nullopt;
+    }
 }
 
 template <typename Session>
@@ -401,7 +403,9 @@ bool session_allows_inventory_before_refresh(Session& session)
         return !page || (transaction && page->resolution_reported && page->floor == *floor &&
                          page->node == transaction->proposal().target);
     }
-    return false;
+    else {
+        return false;
+    }
 }
 
 template <typename Session>
