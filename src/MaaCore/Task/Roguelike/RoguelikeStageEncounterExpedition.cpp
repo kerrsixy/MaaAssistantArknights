@@ -2,6 +2,7 @@
 
 #include <algorithm>
 
+#include "BlackFlow/BlackFlowExpeditionGrowth.h"
 #include "BlackFlow/BlackFlowExpeditionPolicy.h"
 #include "BlackFlow/BlackFlowRecruitmentDuty.h"
 #include "BlackFlow/BlackFlowSession.h"
@@ -41,6 +42,23 @@ asst::blackflow::ExpeditionDecision
         // It never promises an avoid-battles route or a returned phase receipt.
         .return_next_floor_verified = m_config->get_mode() == RoguelikeMode::Exp,
     };
+    expedition_growth::EarlyGrowthEvidence growth_evidence {
+        .floor = context.floor,
+        .regular_action = m_config->get_mode() == RoguelikeMode::Exp,
+    };
+    bool current_healer_present = false;
+    bool known_forced_damage = false;
+    if (m_blackflow_session) {
+        const auto facts = m_blackflow_session->facts();
+        const auto known_value = facts.find("floor.buff_identity_known");
+        const auto effect_value = facts.find("floor.buff_effect");
+        const bool* known = known_value ? std::get_if<bool>(known_value) : nullptr;
+        const auto* effect = effect_value ? std::get_if<std::string>(effect_value) : nullptr;
+        known_forced_damage = expedition_growth::known_allied_forced_damage(
+            known != nullptr && *known,
+            effect != nullptr ? *effect : std::string {});
+        growth_evidence.known_sustain_dependency = known_forced_damage;
+    }
     std::vector<ExpeditionCandidate> candidates;
     std::vector<std::string> names;
     for (const auto& [name, oper] : status.opers) {
@@ -93,13 +111,42 @@ asst::blackflow::ExpeditionDecision
             .healing = body[1].lower > 0 || conditional_heal.lower > 0,
             .persistent_blocking = body[0].lower > 0,
         };
-        if (candidate.duties.fresh && candidate.duties.healing == true) {
-            context.minimum_remaining.healing = 1;
+        current_healer_present = current_healer_present || (candidate.duties.fresh && candidate.duties.healing == true);
+        growth_evidence.retained_persistent_blocker =
+            growth_evidence.retained_persistent_blocker ||
+            (candidate.duties.fresh && candidate.duties.persistent_blocking == true);
+        const auto& preparation = oper.preparation;
+        const int actual_skill = preparation.selected_skill;
+        const auto actual_rank = current_roster_preparation_rank(name, oper, actual_skill);
+        const bool actual_skill_verified =
+            preparation.selection_sequence > 0 && preparation.training_sequence > 0 && actual_rank.has_value() &&
+            RoguelikeTraining.skill_availability(name, actual_skill, oper.elite, oper.level) ==
+                SkillAvailability::Available;
+        if (name == m_config->get_core_char()) {
+            growth_evidence.retained_primary_output = candidate.duties.output == true;
+            growth_evidence.retained_primary_training = catalog.valid() && trained && !status.run_id.empty();
+            growth_evidence.retained_primary_actual_skill = actual_skill_verified;
+        }
+        if (catalog.valid() && actual_skill_verified) {
+            const auto row = catalog.skill(RoguelikeTraining.unique_identity(name), actual_skill, *actual_rank);
+            const auto model = row.find<json::object>("conditional_primary");
+            // Positive source-conditioned sustain dependency only. An absent
+            // model is unassessed, never a no-healing survival certificate.
+            if (model && json::value(*model).get("requires_sustain_coverage", false)) {
+                growth_evidence.known_sustain_dependency = true;
+            }
         }
         // Keep the selected opening core while no separate, verified battle
         // assessment authorizes its absence. This is not a DPS comparison.
         candidate.must_retain_until_return = name == m_config->get_core_char();
         candidates.emplace_back(std::move(candidate));
+    }
+    const bool early_healing_growth = expedition_growth::early_healing_growth_allowed(growth_evidence);
+    // Preserve a healing capability that exists now. A known hazard does not
+    // turn an already missing capability into a blanket ban on all growth.
+    // A stronger caller requirement must remain stronger if one is provided.
+    if (current_healer_present && !early_healing_growth) {
+        context.minimum_remaining.healing = std::max(context.minimum_remaining.healing, 1);
     }
     auto decision = choose_expedition_candidate(context, candidates);
     json::array assessments;
@@ -123,6 +170,16 @@ asst::blackflow::ExpeditionDecision
         { "action", decision.action == ExpeditionAction::TrainForPromotion ? "train_for_promotion" : "rest_two_hope" },
         { "candidate", decision.candidate_id.value_or("") },
         { "reason", decision.reason },
+        { "floor", context.floor ? json::value(*context.floor) : json::value(nullptr) },
+        { "minimum_remaining_healing", context.minimum_remaining.healing },
+        { "early_healing_growth_tradeoff", early_healing_growth },
+        { "retained_opening_primary_output", growth_evidence.retained_primary_output },
+        { "retained_opening_primary_training", growth_evidence.retained_primary_training },
+        { "retained_opening_primary_actual_skill", growth_evidence.retained_primary_actual_skill },
+        { "retained_persistent_blocker", growth_evidence.retained_persistent_blocker },
+        { "known_forced_damage_detected", known_forced_damage },
+        { "known_sustain_dependency_detected", growth_evidence.known_sustain_dependency },
+        { "weather_and_future_combat_survival", "unassessed_not_proven_safe" },
         { "roster_source", "confirmed_current_run_recruitment_and_preparation" },
         { "account_ownership_used_as_recruitment", false },
         { "dispatch_confirmed", false },
