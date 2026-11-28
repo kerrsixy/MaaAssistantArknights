@@ -1424,6 +1424,37 @@ RecruitmentDutyDecision choose_recruitment_duty(
             frontier.push_back(i);
         }
     }
+    // Repeated pages may independently prove the same current offer. They
+    // must not create a false choice between two equivalent duty dominators.
+    // Never combine partial evidence or collapse merely by operator name.
+    const auto same_proven_offer = [&](const auto& a, const auto& b) {
+        if (a.client.empty() || a.run_id.empty() || a.run_id != b.run_id || a.analysis_id == 0 || b.analysis_id == 0 ||
+            !a.price_index || !b.price_index || a.elite < 0 || b.elite < 0 || a.level <= 0 || b.level <= 0 ||
+            a.skill_availability != SkillAvailability::Available ||
+            b.skill_availability != SkillAvailability::Available || !(a.ordinary_origin || a.positive_temporary) ||
+            !(b.ordinary_origin || b.positive_temporary) || a.ordinary_origin != b.ordinary_origin ||
+            a.observed_temporary != b.observed_temporary || a.temporary_rule_source != b.temporary_rule_source ||
+            a.account_training_used != b.account_training_used || a.skill_facts != b.skill_facts ||
+            a.intrinsic_reference.qualified || b.intrinsic_reference.qualified ||
+            a.projected_output.objective != b.projected_output.objective ||
+            a.healing_component != b.healing_component || !recruitment_duty_refind_matches(a, b) ||
+            !recruitment_duty_refind_matches(b, a)) {
+            return false;
+        }
+        for (std::size_t task = 0; task < 2; ++task) {
+            if (a.capability[task].lower != b.capability[task].lower ||
+                a.capability[task].upper != b.capability[task].upper ||
+                a.marginal[task].lower != b.marginal[task].lower || a.marginal[task].upper != b.marginal[task].upper) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (frontier.size() > 1 && std::ranges::all_of(frontier, [&](const auto index) {
+            return same_proven_offer(offers[frontier.front()], offers[index]);
+        })) {
+        frontier.resize(1);
+    }
     if (frontier.size() == 1) {
         result.selected_offer = frontier[0];
         result.adjusted = true;
