@@ -123,6 +123,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_lifecycle_battle_seen = false;
     m_lifecycle_solo_result.reset();
     m_pending_promotion_reward.reset();
+    m_pending_promoted_field_poses.clear();
     m_advertised_boss_family.clear();
     if (params.get("boss_advertisement_verified", false)) {
         const auto family = params.get("boss_family_name", std::string());
@@ -134,16 +135,27 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_shopping_complete = false;
     m_shop_review_after_replacements = false;
     m_reviewed_funding_quote.reset();
-    m_shop_reviewed_last_ordinary_coin = false;
     m_last_coin_review_after_deployment_round = -1;
+    m_last_coin_freeze_probe_round = -1;
+    m_last_coin_equipment_quotes.clear();
+    m_last_coin_equipment_reopened_round = -1;
     m_last_economy_round = -1;
     m_last_observed_automated_battle_round = -1;
+    m_joint_boss_spatial_probe_round = -1;
+    m_joint_boss_spatial_reviewed_round = -1;
+    m_unreadable_joint_round_ready_issued = false;
     m_last_ursus_battle_with_layer_growth = -1;
+    m_recent_ursus_expired_layers = 0;
     m_joint_preparation_deadline = {};
     m_joint_emote_probe = m_mode == "joint" && params.get("joint_emote_probe", false);
+    m_joint_emote_match_interval = std::clamp(params.get("joint_emote_match_interval", 1), 1, 99'999);
+    m_joint_emote_budget = spa::JointEmoteBudget(
+        params.get("joint_emotes_per_match", 3),
+        m_mode == "joint" && m_resume_after_round > 1 ? params.get("joint_emotes_already_sent", 0) : 0);
     m_joint_commend_teammates = m_mode == "joint" && params.get("joint_commend_teammates", false);
     m_supply_confirmation_after_round = params.get("supply_confirmation_after_round", -1);
     m_previous_round_life.reset();
+    m_primary_pact_battle_baseline.reset();
     m_replacement_round = -1;
     m_failed_replacements.clear();
     m_unverified_replacement_receivers.clear();
@@ -156,10 +168,12 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_purchase_reserved_after_sale.reset();
     m_bench_funding_pair.reset();
     m_failed_bench_sales.clear();
+    m_last_overflow_sale_round = params.get("bench_overflow_sale_round", -1);
     m_replacement_bench_space_round = -1;
     m_prefer_unclaimed = params.get("prefer_unclaimed_strategy", false);
     m_current_strategy_inspected = false;
     m_temporary_elite_description_verified = false;
+    m_revival_description_verified = false;
     m_preparation_instruction_attempts.clear();
     m_ursus_recruitment_space_attempt_round = -1;
     m_deferred_opening_gift_scan_attempts = 0;
@@ -213,11 +227,16 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_equipment_source_hints.clear();
     m_equipment_inventory_dirty = true;
     m_equipment_inventory_scan_rounds.clear();
+    m_summon_inventory_refresh_round = -1;
     m_observed_bench_summons.clear();
     m_preparation_summon_attempts.clear();
     m_confirmed_summon_cells.clear();
     m_equipment_capacity_blocked_round = -1;
     m_inventory_operator_hints.clear();
+    m_inventory_operator_contacts.clear();
+    m_inventory_operator_contacts_round = -1;
+    m_beacon_discovery_deferred_round = -1;
+    m_beacon_anchor_refresh_round = -1;
     m_persistent_equipment_preparation = {};
     m_cash_equipment_attempted_rounds.clear();
     const int cash_attempt = params.get("cash_equipment_attempted_round", -1);
@@ -242,6 +261,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_direct_promotion_attempted_rounds.clear();
     m_direct_promotion_observed_rounds.clear();
     m_spatial_snapshot_round = -1;
+    m_boss_relocation_snapshot_round = -1;
     if (params.contains("direct_promotion_pending") && !params.at("direct_promotion_pending").is_null()) {
         const auto pending = params.find<json::object>("direct_promotion_pending");
         if (!pending) {
@@ -348,15 +368,83 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
         }
     }
     if ((params.contains("bench_recount_pending") && !params.find<bool>("bench_recount_pending")) ||
+        (params.contains("beacon_recount_pending") && !params.find<bool>("beacon_recount_pending")) ||
         (params.contains("tactical_elite_purchase_pending") && !params.find<bool>("tactical_elite_purchase_pending"))) {
         return false;
     }
     m_bench_recount_pending = params.get("bench_recount_pending", false);
+    m_beacon_recount_pending = params.get("beacon_recount_pending", false);
+    m_beacon_attempted_round = params.get("beacon_attempted_round", -1);
+    m_beacon_alternate_retry_round = -1;
+    m_beacon_preflight_rejection.reset();
+    m_beacon_rejected_preview_contacts.clear();
+    m_pending_beacon_use.reset();
+    if ((params.contains("beacon_attempted_round") && !params.find<int>("beacon_attempted_round")) ||
+        (m_beacon_attempted_round != -1 && (m_beacon_attempted_round < 1 || m_beacon_attempted_round > 20))) {
+        return false;
+    }
+    if (params.contains("beacon_use_pending") && !params.at("beacon_use_pending").is_null()) {
+        const auto pending = params.find<json::object>("beacon_use_pending");
+        if (!pending) {
+            return false;
+        }
+        const int source_round = pending->get("round", -1);
+        const int funds = pending->get("funds", -1);
+        const int remaining = pending->get("remaining", -1);
+        const auto name = pending->get("recipient", std::string());
+        const auto facts = std::ranges::find(spa::OperatorCatalogue, name, &spa::OperatorCatalogueEntry::name);
+        const auto rejected_x = pending->find<int>("cancelled_recipient_preview_x");
+        if (source_round < 1 || source_round > 20 || m_beacon_attempted_round != source_round || funds < 0 ||
+            funds > 999 || remaining < 0 || remaining > 8 || facts == spa::OperatorCatalogue.end() ||
+            pending->get("tier", -1) != facts->tier ||
+            (pending->contains("cancelled_recipient_preview_x") &&
+             (!rejected_x || *rejected_x < 140 || *rejected_x >= 1000)) ||
+            (pending->contains("alternate_recipient_attempt") && !pending->find<bool>("alternate_recipient_attempt")) ||
+            !spa::equipment_inventory_probe_safe({ pending->get("x", -1), pending->get("y", -1) })) {
+            return false;
+        }
+        m_pending_beacon_use = *pending;
+        if (pending->get("alternate_recipient_attempt", false)) {
+            m_beacon_alternate_retry_round = source_round;
+        }
+    }
     m_policy.tactical_elite_purchase_pending = params.get("tactical_elite_purchase_pending", false);
     if (!m_pending_promotion.empty() && !m_pending_pact_recruitment.empty()) {
         return false;
     }
+    if (const auto checkpoint = params.find<json::object>("promotion_confirmation_pending")) {
+        const auto source = checkpoint->get("source", std::string());
+        const auto name = checkpoint->get("name", std::string());
+        const int round = checkpoint->get("round", -1);
+        const int slot = checkpoint->get("slot", -1);
+        const int funds = checkpoint->get("funds", -1);
+        const auto choices = checkpoint->find<json::array>("offers");
+        const auto catalog = spa::operator_pacts();
+        if (m_mode != "independent" || m_require_fresh_independent || !m_auto_run || source.empty() ||
+            source != m_pending_promotion || name == source || !catalog.contains(source) || !catalog.contains(name) ||
+            round != m_resume_after_round || slot < 0 || slot >= 3 || funds < 0 || funds > 999 || !choices ||
+            choices->size() != 3 || !choices->at(slot).is_string() || choices->at(slot).as_string() != name) {
+            return false;
+        }
+        auto& pending = m_pending_promotion_reward.emplace();
+        pending.source = source;
+        pending.name = name;
+        pending.round = round;
+        pending.slot = slot;
+        pending.funds_before = funds;
+        pending.confirmation_issued = true;
+        pending.recovered_confirmation = true;
+        for (const auto& offer : *choices) {
+            if (!offer.is_string() || (!offer.as_string().empty() && !catalog.contains(offer.as_string()))) {
+                return false;
+            }
+            if (!offer.as_string().empty()) {
+                pending.offers.emplace_back(offer.as_string());
+            }
+        }
+    }
     m_promotion_retry_count = 0;
+    m_joint_bounty_confirmation_after_round = -1;
     m_policy.primary_pact = params.get("primary_pact", std::string());
     m_policy.requested_primary_pact = params.get("requested_primary_pact", std::string("auto"));
     // An explicit primary_pact is normally a hard route for deterministic
@@ -633,6 +721,14 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_strategy_context = {};
     m_strategy_context.initial_brief = params.get("initial_brief", std::string());
     m_selected_strategy_id = params.get("selected_strategy_id", std::string());
+    m_active_instruction_id = params.get("active_instruction_id", std::string());
+    m_active_instruction_round = params.get("active_instruction_round", -1);
+    m_instruction_inspected_round = -1;
+    if (!m_active_instruction_id.empty() &&
+        (m_selected_strategy_id.empty() || m_active_instruction_round < 1 || m_active_instruction_round > 20 ||
+         !spa::strategy_unlock_rule(m_active_instruction_id))) {
+        return false;
+    }
     const auto read_strings = [](const json::value& value, const char* key) {
         std::vector<std::string> result;
         if (const auto values = value.find<json::array>(key)) {
@@ -652,6 +748,14 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     refresh_mode_pact_restrictions();
     if (m_enabled_core_pacts.empty()) {
         return false;
+    }
+    // The saved route is a starting preference. The live roster and HUD
+    // still determine activation and whether the planner can keep it.
+    if (const auto primary = params.find<std::string>("resume_primary_pact");
+        primary && m_mode == "independent" && m_dynamic_primary_pact && m_resume_after_round > 1 &&
+        !m_require_fresh_independent &&
+        std::ranges::find(m_enabled_core_pacts, *primary) != m_enabled_core_pacts.end()) {
+        m_policy.primary_pact = *primary;
     }
     if (!m_dynamic_primary_pact && std::find(
                                        m_strategy_context.disabled_pacts.begin(),
@@ -709,7 +813,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
             m_strategy_candidates.emplace_back(std::move(candidate));
         }
     }
-    if (m_spending_reason.size() > 512) {
+    if (m_spending_reason.size() > 512 || m_last_overflow_sale_round < -1) {
         return false;
     }
     if ((m_auto_run && (m_round_only || m_decision_only || m_movement_only || m_stop_after_deployment)) ||
@@ -727,12 +831,21 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_spatial_grid_reference.release();
     m_spatial_grid_projection.release();
     m_spatial_map_id.clear();
+    m_resume_verified_map_id = params.get("resume_verified_map_id", std::string());
+    if (!m_resume_verified_map_id.empty() &&
+        (m_resume_after_round <= 1 || m_require_fresh_independent || m_mode != "independent" ||
+         !spa::terrain_layout_model(m_resume_verified_map_id))) {
+        return false;
+    }
     if (const auto prior = params.find<json::object>("registered_grid")) {
         const auto values = prior->find<json::array>("projection");
         const auto file = prior->get("reference_file", std::string());
         const auto map_id = prior->get("map_id", std::string());
         if (!values || values->size() != 9 || file.empty() || !utils::path(file).is_absolute() ||
-            !spa::terrain_layout_model(map_id)) {
+            !spa::terrain_layout_model(map_id) ||
+            (!m_resume_verified_map_id.empty() && m_resume_verified_map_id != map_id) ||
+            (prior->contains("round") && (!prior->find<int>("round") || m_resume_after_round <= 1 ||
+                                          prior->get("round", -1) != m_resume_after_round))) {
             return false;
         }
         cv::Mat projection(3, 3, CV_64F);
@@ -754,6 +867,9 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     }
     m_spatial_boss_phase = false;
     m_spatial_boss_phase_round = 0;
+    m_enemy_preview_boss_round = 0;
+    m_enemy_preview_boss_hidden = false;
+    m_enemy_preview_boss_family.clear();
     m_spatial_boss_hidden_variant.reset();
     m_boss_attackable_cells.clear();
     m_boss_attackable_map_id.clear();
@@ -763,6 +879,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     m_dynamic_layout_context.clear();
     m_failed_spatial_actions.clear();
     m_boss_vacant_target_rejections = {};
+    m_occupied_replacement_preview_rejections = {};
     if (const auto failed = params.find<json::array>("failed_spatial_actions")) {
         if (failed->size() > 512) {
             return false;
@@ -776,6 +893,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
     }
     m_egir_analysis_context.clear();
     m_egir_plan_context.clear();
+    m_egir_planned_core.clear();
     m_failed_layout_context.clear();
     m_boss_layout_fixed_unit.clear();
     m_dynamic_layout_attempts.clear();
@@ -797,6 +915,7 @@ bool asst::StrongholdProtocolTask::set_params(const json::value& params)
         m_pending_spatial_orientation = *pending;
     }
     m_auto_deploy_used_cells.clear();
+    m_auto_deploy_unchanged_drop_cells.clear();
     if (const auto points = params.find<json::array>("used_deploy_points")) {
         if (points->size() > 100) {
             return false;
@@ -1021,7 +1140,8 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
             callback(AsstMsg::SubTaskExtraInfo, waiting);
             return false;
         }
-        const auto offers = spa::observe_tactical_offers(texts);
+        const bool joint = m_mode == "joint";
+        const auto offers = joint ? spa::observe_reward_card_offers(texts) : spa::observe_tactical_offers(texts);
         std::vector<spa::RosterUnit> roster;
         for (const auto& [name, unit] : m_policy.owned) {
             roster.push_back({ name, unit.deployed, field_added_pacts(name), unit.elite });
@@ -1037,13 +1157,13 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
             formation.complete ? formation.active_pacts : std::vector<std::string> {},
             m_policy.bench_occupied);
         if (selected < 0) {
-            // This verified page grants a free friendly adjustment. If all
-            // three titles/descriptions are readable, an unmodeled effect
-            // must not trap the same game in an endless observation loop.
-            const bool complete =
-                offers.size() == 3 && std::all_of(offers.begin(), offers.end(), [](const auto& offer) {
-                    return offer.slot >= 0 && offer.slot <= 2 && !offer.title.empty() && !offer.description.empty();
-                });
+            // A fully readable free-choice page can still contain effects
+            // that the value model cannot compare.
+            const bool complete = offers.size() == (joint ? 6u : 3u) &&
+                                  std::all_of(offers.begin(), offers.end(), [joint](const auto& offer) {
+                                      return offer.slot >= 0 && offer.slot <= (joint ? 5 : 2) && !offer.title.empty() &&
+                                             !offer.description.empty();
+                                  });
             if (!complete) {
                 LogWarn << "SPA tactical adjustment cards are incomplete";
                 return false;
@@ -1069,14 +1189,14 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
         }
         const auto& choice = offers[selected];
         const auto recruitment_pact = spa::tactical_recruitment_pact(choice);
-        for (bool confirm : { false, true }) {
+        for (int pass = 0; pass < (joint ? 1 : 2); ++pass) {
             spa::ShopTaskPlugin action(m_callback, m_inst, TaskType);
             action.set_fast_mode(true);
-            action.require_joint_reward_turn(m_mode == "joint");
+            action.require_joint_reward_turn(joint);
             action.set_retry_times(0);
             action.set_task_id(m_task_id);
             action.set_task_ptr(this);
-            if (!action.configure_tactical(choice.title, confirm, choice.slot) || !action.run()) {
+            if (!action.configure_tactical(choice.title, pass == 1, choice.slot) || !action.run()) {
                 return false;
             }
         }
@@ -1095,7 +1215,7 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
                            { "selection", choice.title },
                            { "description", choice.description },
                            { "slot", choice.slot },
-                           { "returned_to_preparation", true },
+                           { "returned_to_preparation", joint ? json::value(nullptr) : json::value(true) },
                            { "run_id", m_run_id },
                            { "roster", roster_snapshot() },
                            { "tactical_elite_purchase_pending", m_policy.tactical_elite_purchase_pending },
@@ -1120,7 +1240,7 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
             callback(AsstMsg::SubTaskExtraInfo, waiting);
             return false;
         }
-        const auto supply_cards = spa::observe_supply_offers(texts);
+        const auto supply_cards = spa::observe_reward_card_offers(texts);
         for (const auto& card : supply_cards) {
             const auto profile =
                 std::find_if(spa::equipment_profiles().begin(), spa::equipment_profiles().end(), [&](const auto& item) {
@@ -1274,53 +1394,25 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
     // card-local description from OCR and use a unique, nontrivial fragment
     // as the identity token.  The plugin verifies the token on both the
     // selection and confirmation pages, then verifies the preparation return.
-    struct BountyCard
-    {
-        int left;
-        int right;
-        std::vector<std::pair<Rect, std::string>> parts;
-    };
-
-    std::array<BountyCard, 3> cards { { { 170, 470, {} }, { 470, 820, {} }, { 820, 1150, {} } } };
-    for (const auto& text : *recognized) {
-        if (text.score < 0.85 || text.rect.x < 170 || text.rect.x >= 1150 || text.rect.y < 330 || text.rect.y >= 430 ||
-            text.text.size() < 2) {
+    const bool joint = m_mode == "joint";
+    if (joint && (m_joint_bounty_confirmation_after_round == after_round || spa::supply_own_turn(texts) != true)) {
+        return false;
+    }
+    std::vector<spa::BountyOffer> bounty_offers;
+    const auto bounty_cards = joint ? spa::observe_reward_card_offers(texts) : spa::observe_tactical_offers(texts);
+    for (const auto& card : bounty_cards) {
+        if (card.description.empty() || (joint && !card.title.starts_with("悬赏"))) {
             continue;
         }
-        for (auto& card : cards) {
-            if (text.rect.x >= card.left && text.rect.x < card.right) {
-                card.parts.emplace_back(text.rect, text.text);
-                break;
-            }
-        }
+        bounty_offers.push_back(
+            { card.title.empty() ? card.description : card.title,
+              spa::bounty_difficulty_from_card(card.title, card.description),
+              spa::bounty_requires_anti_air(card.title, card.description),
+              card.slot,
+              spa::bounty_reward(card.description).value_or(-1),
+              card.description });
     }
     std::string token;
-    std::vector<spa::BountyOffer> bounty_offers;
-    const auto bounty_card_texts = spa::observe_tactical_offers(texts);
-    for (const auto& card : cards) {
-        if (card.parts.empty()) {
-            continue;
-        }
-        auto parts = card.parts;
-        std::sort(parts.begin(), parts.end(), [](const auto& lhs, const auto& rhs) {
-            return std::tie(lhs.first.y, lhs.first.x) < std::tie(rhs.first.y, rhs.first.x);
-        });
-        std::string joined;
-        for (const auto& part : parts) {
-            joined += part.second;
-        }
-        if (joined.size() >= 2) {
-            const auto& title = bounty_card_texts[&card - cards.data()].title;
-            const int difficulty = spa::bounty_difficulty_from_title(title);
-            bounty_offers.push_back(
-                { title.empty() ? joined : title,
-                  difficulty,
-                  spa::bounty_requires_anti_air(title, joined),
-                  static_cast<int>(&card - cards.data()),
-                  spa::bounty_reward(joined).value_or(-1),
-                  joined });
-        }
-    }
     // Owning a ranged operator alone does not prove air-lane coverage or
     // sufficient DPS. Prefer a ground bounty until that assessment is wired.
     const int selected_bounty = spa::choose_bounty(bounty_offers, false);
@@ -1362,30 +1454,32 @@ bool asst::StrongholdProtocolTask::handle_reward_page(int after_round)
         callback(AsstMsg::SubTaskExtraInfo, blocked);
         return false;
     }
-    spa::ShopTaskPlugin select(m_callback, m_inst, TaskType);
-    select.set_fast_mode(m_policy.basic_mode || m_policy.dynamic_decision_mode);
-    select.require_joint_reward_turn(m_mode == "joint");
-    select.set_retry_times(0);
-    select.set_task_id(m_task_id);
-    select.set_task_ptr(this);
-    if (!select.configure_bounty(token, false, bounty_offers[selected_bounty].slot) || !select.run()) {
-        return false;
-    }
-    spa::ShopTaskPlugin confirm(m_callback, m_inst, TaskType);
-    confirm.set_fast_mode(m_policy.basic_mode || m_policy.dynamic_decision_mode);
-    confirm.require_joint_reward_turn(m_mode == "joint");
-    confirm.set_retry_times(0);
-    confirm.set_task_id(m_task_id);
-    confirm.set_task_ptr(this);
-    if (!confirm.configure_bounty(token, true, bounty_offers[selected_bounty].slot) || !confirm.run()) {
-        return false;
+    const int slot = bounty_offers[selected_bounty].slot;
+    for (int pass = 0; pass < (joint ? 1 : 2); ++pass) {
+        spa::ShopTaskPlugin action(m_callback, m_inst, TaskType);
+        action.set_fast_mode(m_policy.basic_mode || m_policy.dynamic_decision_mode);
+        action.require_joint_reward_turn(joint);
+        action.set_retry_times(0);
+        action.set_task_id(m_task_id);
+        action.set_task_ptr(this);
+        const bool configured =
+            joint ? action.configure_joint_bounty(token, slot) : action.configure_bounty(token, pass == 1, slot);
+        const bool returned = configured && action.run();
+        if (joint && action.supply_confirmation_issued()) {
+            m_joint_bounty_confirmation_after_round = after_round;
+        }
+        if (!returned) {
+            return false;
+        }
     }
     auto confirmed = basic_info_with_what("SPAAutomationRewardSelected");
-    confirmed["details"] = json::object { { "after_round", after_round },
-                                          { "choice_kind", "bounty_selection" },
-                                          { "selection_token", token },
-                                          { "returned_to_preparation", true },
-                                          { "run_victory_verified", false } };
+    confirmed["details"] =
+        json::object { { "after_round", after_round },
+                       { "choice_kind", "bounty_selection" },
+                       { "selection_token", token },
+                       { "slot", slot },
+                       { "returned_to_preparation", joint ? json::value(nullptr) : json::value(true) },
+                       { "run_victory_verified", false } };
     callback(AsstMsg::SubTaskExtraInfo, confirmed);
     return true;
 }
@@ -1396,12 +1490,14 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
     const spa::BenchCapacityTrade* capacity_trade,
     const spa::ReplacementChoice* replacement_to_enable,
     const spa::ShopOffer* funding_offer,
-    const std::vector<std::string>* planned_support_pacts)
+    const std::vector<std::string>* planned_support_pacts,
+    bool bench_overflow)
 {
     const int remaining_deployment = state.get("remaining_deployment", -1);
-    if (!m_policy.dynamic_decision_mode || m_decision_only || (m_policy.bench_occupied < 10 && funding_deficit <= 0) ||
-        !m_unreconciled_sale.empty() || m_bench_recount_pending || !state.get("remaining_deployment_known", false) ||
-        remaining_deployment < 0 || remaining_deployment > 8 || (remaining_deployment != 0 && funding_deficit <= 0) ||
+    if (!m_policy.dynamic_decision_mode || m_decision_only ||
+        (m_policy.bench_occupied < 10 && funding_deficit <= 0 && !bench_overflow) || !m_unreconciled_sale.empty() ||
+        m_bench_recount_pending || !state.get("remaining_deployment_known", false) || remaining_deployment < 0 ||
+        remaining_deployment > 8 || (remaining_deployment != 0 && funding_deficit <= 0) ||
         !state.get("funds_known", false)) {
         return false;
     }
@@ -1412,6 +1508,23 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
         return false;
     }
     auto candidates = m_policy;
+    candidates.boss_preparation = is_boss_preparation(state);
+    if (candidates.boss_preparation && remaining_deployment == 0 && funding_deficit > 0) {
+        const auto* purchase = capacity_trade ? &capacity_trade->purchase : funding_offer;
+        if (!purchase || !spa::boss_purchase_can_improve_field(candidates, purchase->name)) {
+            return false;
+        }
+    }
+    const char* sale_purpose = bench_overflow          ? "bench_overflow"
+                               : capacity_trade        ? "verified_capacity_trade"
+                               : replacement_to_enable ? "verified_replacement"
+                               : funding_offer         ? "fund_reviewed_offer"
+                                                       : "open_space_for_future_refresh";
+    if (bench_overflow) {
+        // The live warning establishes urgency even if the recovered roster
+        // omits a temporary slot. Only project capacity for the sale ranking.
+        candidates.bench_occupied = 10;
+    }
     if (planned_support_pacts) {
         // Judge the bench against the existing shopping plan rather than
         // treating each possible seller as a new offer for a different route.
@@ -1462,7 +1575,10 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
                               protected_names.end()
             ? std::optional(capacity_trade->spare_initial)
             : spa::choose_full_bench_sale(candidates, protected_names, funding_deficit, required_seller);
-    if (!selected && replacement_to_enable && !capacity_trade) {
+    const bool funds_first_healer = funding_offer && funding_deficit == 1 && !m_policy.boss_preparation &&
+                                    m_policy.first_healer_replacement_offers.contains(funding_offer->name);
+    const bool may_sell_spare_copy = replacement_to_enable || funds_first_healer;
+    if (!selected && may_sell_spare_copy && !capacity_trade) {
         std::map<std::string, int> field_counts;
         for (const auto& [name, position] : m_auto_deploy_positions) {
             if (!m_verified_field_pose_points.contains(position)) {
@@ -1482,7 +1598,7 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
     }
     std::optional<spa::OwnedOperator> remaining_copies;
     const bool verify_initial_form =
-        capacity_trade || can_plan_pair || pair || (replacement_to_enable && candidates.owned.at(*selected).deployed);
+        capacity_trade || can_plan_pair || pair || (may_sell_spare_copy && candidates.owned.at(*selected).deployed);
     if (verify_initial_form) {
         const auto found = candidates.owned.find(*selected);
         if (found == candidates.owned.end()) {
@@ -1504,7 +1620,7 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
         }
     }
     spa::SwapTaskPlugin sale(m_callback, m_inst, TaskType);
-    sale.use_bench_identity_hints(m_inventory_operator_hints);
+    sale.use_bench_identity_hints(m_inventory_operator_hints, inventory_operator_contact(*selected, round));
     sale.set_retry_times(0);
     sale.set_task_id(m_task_id);
     sale.set_task_ptr(this);
@@ -1556,6 +1672,7 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
         auto deferred = basic_info_with_what("SPABenchSaleDeferred");
         deferred["details"] = json::object { { "round", round },
                                              { "name", *selected },
+                                             { "sale_purpose", sale_purpose },
                                              { "protected_replacement_names", protected_names },
                                              { "input_committed", sale.sale_committed() },
                                              { "continue_current_run", true } };
@@ -1600,6 +1717,9 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
         m_equipped_items.erase(*selected);
     }
     --m_policy.bench_occupied;
+    if (bench_overflow) {
+        m_last_overflow_sale_round = round;
+    }
     m_shopping_complete = false;
     m_spending_reviewed = false;
     m_spending_reason.clear();
@@ -1608,7 +1728,10 @@ bool asst::StrongholdProtocolTask::handle_full_bench_sale(
         json::object { { "run_id", m_run_id },
                        { "round", round },
                        { "name", *selected },
+                       { "sale_purpose", sale_purpose },
                        { "funding_deficit", funding_deficit },
+                       { "bench_overflow_before_sale", bench_overflow },
+                       { "bench_overflow_sale_round", m_last_overflow_sale_round },
                        { "spare_initial_form_verified", remaining_copies.has_value() },
                        { "reserved_shop_offer", capacity_trade ? capacity_trade->purchase.name : std::string() },
                        { "replacement_incoming", replacement_to_enable ? replacement_to_enable->incoming : "" },
@@ -1643,6 +1766,12 @@ asst::spa::ReplacementMember asst::StrongholdProtocolTask::replacement_member(
     if (forms && forms->initial + forms->elite == 1) {
         result.single_elite_form = forms->elite == 1;
     }
+    else if (!context && owned.copies > 1 && forms && (forms->initial == 0 || forms->elite == 0)) {
+        const auto equipment = m_equipped_items.find(name);
+        if (equipment == m_equipped_items.end() || equipment->second.empty()) {
+            result.homogeneous_unequipped_copies = owned.copies;
+        }
+    }
     result.strategy_core = spa::is_strategy_core(policy.selected_strategy_id, name);
     if (const auto found = pacts.find(name); found != pacts.end()) {
         result.pacts = found->second;
@@ -1659,9 +1788,22 @@ asst::spa::ReplacementMember asst::StrongholdProtocolTask::replacement_member(
     if (const auto props = BattleData.find_first_oper(battle::Role::Unknown, name, true)) {
         result.accepts_direct_healing = spa::accepts_direct_healing(props->sub_role);
         result.provides_regeneration = props->sub_role == battle::SubRole::Support_Bard;
+        result.prioritizes_airborne = spa::prioritizes_airborne_targets(props->sub_role);
         result.reliable_blocker = props->sub_role != battle::SubRole::Special_DollKeeper &&
                                   spa::default_skill_holds_position(name, owned.elite);
-        if (m_spatial_boss_phase && policy.round == m_spatial_boss_phase_round && forms &&
+        const bool known_form = forms && (forms->initial == 0 || forms->elite == 0);
+        if (!context && m_mode == "independent" && !m_spatial_boss_phase && known_form &&
+            spa::default_skill_holds_position(name, forms->elite > 0) &&
+            spa::can_attack_air_with_basic_attack(props->role, props->sub_role) &&
+            spa::has_basic_attack(props->role, props->sub_role)) {
+            if (const auto stats = spa::season_combat_stats(name, forms->elite > 0);
+                stats && stats->attack_interval > 0 && !stats->basic_range.empty()) {
+                result.air_attack_weight =
+                    spa::season_basic_attack_weight(*stats, policy.selected_strategy_id, forms->elite > 0);
+                result.air_attack_range.assign(stats->basic_range.begin(), stats->basic_range.end());
+            }
+        }
+        if (!context && m_spatial_boss_phase && policy.round == m_spatial_boss_phase_round && forms &&
             (forms->initial == 0 || forms->elite == 0)) {
             const auto stats = spa::season_combat_stats(name, forms->elite > 0);
             const bool has_attack = spa::has_basic_attack(props->role, props->sub_role);
@@ -1672,7 +1814,7 @@ asst::spa::ReplacementMember asst::StrongholdProtocolTask::replacement_member(
                     *stats,
                     policy.selected_strategy_id,
                     forms->elite > 0,
-                    observed_primary_damage_bonuses(name));
+                    observed_primary_damage_bonuses(name, !owned.deployed));
                 result.boss_basic_range.assign(stats->basic_range.begin(), stats->basic_range.end());
             }
         }
@@ -1682,11 +1824,25 @@ asst::spa::ReplacementMember asst::StrongholdProtocolTask::replacement_member(
     });
     result.value =
         (fact == spa::OperatorCatalogue.end() ? 0 : fact->tier * spa::ReplacementTierValue) + (owned.elite ? 350 : 0);
-    if (m_selected_strategy_id == "band_copy" && !m_strategy_copy_unverified && name == m_strategy_copy_target &&
-        forms && forms->initial == 0 && forms->elite >= 2) {
+    if (!m_strategy_copy_unverified && name == m_strategy_copy_target && forms && forms->initial == 0 &&
+        forms->elite >= 2) {
         // The second physical body has its base value. Active pact and
         // strategy preferences are applied through distinct names below.
         result.repeated_body_value = result.value;
+    }
+    const bool growth_round = policy.round > 0 && policy.round < m_expected_boss_round &&
+                              (!m_spatial_boss_phase || m_spatial_boss_phase_round != policy.round);
+    const bool known_form = forms && (forms->initial == 0 || forms->elite == 0);
+    if (growth_round && known_form && policy.primary_locked_after_activation) {
+        const int per_copy = spa::fielded_preparation_end_growth(name, policy.primary_pact, forms->elite > 0);
+        if (per_copy > 0) {
+            // The extra body contributes its own fixed trigger but does not
+            // count as a different name toward either activation threshold.
+            constexpr int value_per_layer = 100;
+            const int remaining_growth_rounds = m_expected_boss_round - policy.round;
+            result.repeated_body_value =
+                result.value + per_copy * remaining_growth_rounds * value_per_layer;
+        }
     }
     result.egir_material_tier = fact == spa::OperatorCatalogue.end() ? 0 : fact->tier;
     if (policy.primary_locked_after_activation && spa::belongs_to_planned_lineup(name, policy, pacts)) {
@@ -1704,23 +1860,172 @@ asst::spa::ReplacementMember asst::StrongholdProtocolTask::replacement_member(
     return result;
 }
 
-int asst::StrongholdProtocolTask::replacement_lineup_context_value(
-    const std::vector<spa::ReplacementMember>& lineup) const
+asst::spa::DeploymentReview asst::StrongholdProtocolTask::replacement_lane_review(
+    const std::vector<spa::ReplacementMember>& lineup,
+    const spa::PreparationPolicy& context,
+    const spa::DeploymentReview* gate_baseline,
+    int* gate_guard_value) const
 {
-    const auto context = spa::replacement_lineup_policy(m_policy, lineup);
+    if (m_mode != "independent" || context.primary_pact == "阿戈尔" || context.boss_preparation ||
+        context.round >= m_expected_boss_round ||
+        (m_spatial_boss_phase && m_spatial_boss_phase_round == context.round) ||
+        !std::ranges::all_of(lineup, [](const auto& unit) {
+            return unit.grid_cell.has_value() && unit.route_membership_registered;
+        })) {
+        return {};
+    }
+    const auto terrain = spa::terrain_layout_model(m_spatial_map_id);
+    if (!terrain) {
+        return {};
+    }
+    std::vector<spa::DeploymentUnit> deployments;
+    deployments.reserve(lineup.size());
+    for (const auto& member : lineup) {
+        const auto [col, row] = *member.grid_cell;
+        const auto forms = spa::owned_form_counts(context.owned.at(member.name));
+        const auto stats = forms && (forms->initial == 0 || forms->elite == 0)
+                               ? spa::season_combat_stats(member.name, forms->elite > 0)
+                               : std::nullopt;
+        const auto range = stats ? std::vector<spa::BoardCell>(stats->basic_range.begin(), stats->basic_range.end())
+                                 : std::vector<spa::BoardCell> {};
+        auto deployment = describe_deployed_unit({ col, row, member.role, member.name, member.facing }, range, 0.0);
+        deployment.id = member.name + "#" + std::to_string(col) + "." + std::to_string(row);
+        deployment.frontline = stats && spa::replacement_blocks_ground(member);
+        deployments.push_back(std::move(deployment));
+    }
+    const auto lanes = spa::active_preparation_lanes(*terrain, context.round);
+    auto review = spa::review_deployment(deployments, lanes, terrain->buildable);
+    if (gate_baseline && gate_guard_value) {
+        *gate_guard_value = spa::replacement_vacant_gate_guard_value(
+            *gate_baseline,
+            review,
+            std::move(deployments),
+            lanes,
+            terrain->buildable,
+            terrain->ground_route);
+    }
+    return review;
+}
+
+std::optional<int> asst::StrongholdProtocolTask::reconciled_growth_bench_population(int field_population) const
+{
+    if (m_field_checkpoint_loaded || m_bench_recount_pending || m_beacon_recount_pending || m_pending_beacon_use ||
+        !m_pending_promotion.empty() || m_pending_direct_promotion || !m_pending_pact_recruitment.empty() ||
+        !m_unreconciled_sale.empty()) {
+        return std::nullopt;
+    }
+    const auto modeled = spa::bench_population_from_roster(m_policy.owned, field_population);
+    return modeled == m_policy.bench_occupied ? modeled : std::nullopt;
+}
+
+std::optional<int> asst::StrongholdProtocolTask::replacement_lineup_context_value(
+    const std::vector<spa::ReplacementMember>& lineup,
+    const spa::DeploymentReview& protected_lanes) const
+{
+    auto context = spa::replacement_lineup_policy(m_policy, lineup);
     auto scored = lineup;
     for (auto& unit : scored) {
-        unit.value = replacement_member(unit.name, context.owned.at(unit.name), &context).value;
+        const auto member = replacement_member(unit.name, context.owned.at(unit.name), &context);
+        unit.value = member.value;
+        unit.repeated_body_value = member.repeated_body_value;
     }
-    int value = spa::replacement_lineup_value(scored, context.primary_pact) +
+    const bool ordinary_wave = !context.boss_preparation && context.round < m_expected_boss_round &&
+                               !(m_spatial_boss_phase && context.round == m_spatial_boss_phase_round);
+    int value = spa::replacement_lineup_value(scored, context.primary_pact, ordinary_wave) +
                 spa::replacement_support_pact_value(scored, context.support_pacts, context.disabled_pacts);
-    if (context.round < m_expected_boss_round &&
-        !(m_spatial_boss_phase && context.round == m_spatial_boss_phase_round)) {
+    if (ordinary_wave) {
         value += spa::replacement_preparation_adjacency_value(scored, context.primary_pact, context.disabled_pacts);
+        if (protected_lanes.complete && context.growth_primary_active_verified &&
+            context.ordinary_refreshes_this_round.value_or(0) > 0) {
+            context.verified_field_copies.clear();
+            for (const auto& unit : scored) {
+                ++context.verified_field_copies[unit.name];
+            }
+            // Refreshes already performed have a pending preparation-end
+            // payout only while the corresponding source remains fielded.
+            value += 100 * spa::project_current_refresh_growth_at_ready(context);
+        }
+    }
+    const bool lane_pressure =
+        context.last_round_life_loss > 5 || (context.last_round_life_loss > 0 && context.earlier_round_life_loss > 0);
+    const bool protect_reserve = spa::replacement_lane_pressure_requires_reserve(context);
+    const bool protect_healing = spa::replacement_requires_lane_healing(context, protected_lanes);
+    const bool protect_gate =
+        protected_lanes.complete &&
+        std::ranges::any_of(protected_lanes.lanes, &spa::LaneCoverage::has_single_block_gate_guard);
+    const bool protect_ground_hold = protected_lanes.complete && protected_lanes.balanced_block_capacity > 0;
+    if (ordinary_wave && (lane_pressure || protect_healing || protect_gate || protect_ground_hold)) {
+        int projected_gate_guard_value = 0;
+        const auto attempts = m_dynamic_layout_attempts.find(context.round);
+        const bool gate_move_available = protected_lanes.complete && !protect_gate &&
+                                         (attempts == m_dynamic_layout_attempts.end() || attempts->second == 0);
+        const auto review = replacement_lane_review(
+            scored,
+            context,
+            gate_move_available ? &protected_lanes : nullptr,
+            &projected_gate_guard_value);
+        if ((protect_reserve && !spa::replacement_preserves_pressured_lanes(protected_lanes, review)) ||
+            (protect_healing && !spa::replacement_preserves_lane_healing(protected_lanes, review)) ||
+            (protect_gate && !spa::replacement_preserves_gate_guard(protected_lanes, review)) ||
+            (protect_ground_hold && !spa::replacement_preserves_ground_hold(protected_lanes, review)) ||
+            (context.last_round_life_loss > 0 && !spa::replacement_preserves_first_contact(protected_lanes, review))) {
+            return std::nullopt;
+        }
+        value += std::max(projected_gate_guard_value, spa::replacement_first_gate_guard_value(protected_lanes, review));
+        if (lane_pressure && review.complete) {
+            // Credit a second line when the registered positions support both
+            // contacts with damage and the front with healing.
+            constexpr int supported_reserve_value = 2100;
+            value +=
+                supported_reserve_value * static_cast<int>(std::ranges::count_if(review.lanes, [](const auto& lane) {
+                    return lane.has_supported_reserve && !lane.healers.empty();
+                }));
+        }
+        if (spa::next_wave_may_be_lethal(context)) {
+            value += spa::replacement_ground_reinforcement_value(protected_lanes, review);
+        }
     }
     value += spa::kjerag_replacement_freeze_value(context);
+    const bool victoria = context.primary_pact == "维多利亚";
+    const bool kazimierz = context.primary_pact == "卡西米尔";
+    if (ordinary_wave && (victoria || (kazimierz && protected_lanes.complete)) &&
+        std::ranges::find(context.disabled_pacts, context.primary_pact) == context.disabled_pacts.end()) {
+        const auto engine =
+            std::ranges::find(scored, victoria ? "维娜·维多利亚" : "焰尾", &spa::ReplacementMember::name);
+        if (engine != scored.end() && engine->single_elite_form) {
+            std::vector<spa::RosterUnit> roster;
+            roster.reserve(scored.size());
+            for (const auto& member : scored) {
+                roster.push_back({ member.name, true, member.pacts, member.single_elite_form });
+            }
+            const auto& catalogue = spa::operator_pacts();
+            std::vector<std::string> enabled { context.primary_pact };
+            if (std::ranges::find(context.disabled_pacts, "调和") == context.disabled_pacts.end()) {
+                enabled.emplace_back("调和");
+            }
+            const auto formation = spa::evaluate_formation(roster, catalogue, spa::pact_requirements(), enabled);
+            if (formation.complete &&
+                std::ranges::find(formation.active_pacts, context.primary_pact) != formation.active_pacts.end()) {
+                const auto population = victoria ? spa::victoria_tier_population(roster, catalogue)
+                                                 : reconciled_growth_bench_population(static_cast<int>(scored.size()));
+                if (population) {
+                    // Compare the next actual trigger against combat and lane value in the same round.
+                    const auto projection = spa::project_primary_growth(
+                        context.primary_pact,
+                        context.round,
+                        context.round,
+                        true,
+                        { { engine->name, *engine->single_elite_form, true, population } });
+                    value += 100 * projection.population_phase_additions_if_unchanged;
+                }
+            }
+        }
+    }
     const int ursus_members = context.primary_pact == "乌萨斯" ? spa::replacement_primary_members(scored, "乌萨斯") : 0;
-    if (ursus_members >= 3 && context.round < m_expected_boss_round) {
+    const bool ursus_harmony = ursus_members == 2 &&
+                               std::ranges::find(context.disabled_pacts, "调和") == context.disabled_pacts.end() &&
+                               spa::replacement_primary_members(scored, "调和") > 0;
+    if (ordinary_wave && (ursus_members >= 3 || ursus_harmony)) {
         const int population = static_cast<int>(std::count_if(scored.begin(), scored.end(), [&](const auto& unit) {
             return std::find(unit.pacts.begin(), unit.pacts.end(), context.primary_pact) != unit.pacts.end();
         }));
@@ -1736,8 +2041,7 @@ int asst::StrongholdProtocolTask::replacement_lineup_context_value(
         // many temporary layers were earned, or what the next wave will yield.
         const bool use_defeat_scenario =
             context.last_round_life_loss == 0 && m_last_ursus_battle_with_layer_growth == context.round - 1;
-        const int converted =
-            use_defeat_scenario ? cycle.converted_with_one_qualifying_defeat : cycle.converted_from_opening;
+        const int converted = spa::ursus_conversion_scenario(cycle, m_recent_ursus_expired_layers, use_defeat_scenario);
         value += converted * 100;
     }
     return value;
@@ -1747,7 +2051,7 @@ bool asst::StrongholdProtocolTask::verified_elite_clone_on_bench(
     const std::string& name,
     const spa::OwnedOperator& owned) const
 {
-    if (m_selected_strategy_id != "band_copy" || m_strategy_copy_unverified || name != m_strategy_copy_target ||
+    if (m_strategy_copy_unverified || name != m_strategy_copy_target ||
         !spa::elite_copy_available_for_replacement(owned, static_cast<int>(m_auto_deploy_positions.count(name)))) {
         return false;
     }
@@ -1788,11 +2092,11 @@ std::pair<std::vector<asst::spa::ReplacementMember>, std::vector<asst::spa::Repl
                     placed.y = item->second.second;
                     // All owned copies are accounted for on the field, so
                     // the outgoing name cannot already be present on bench.
-                    placed.replaceable = spa::replacement_outgoing_identity_trackable(
-                                             owned.elite,
-                                             owned.copies,
-                                             static_cast<int>(count)) &&
-                                         m_verified_field_pose_points.contains(item->second) &&
+                    const auto equipment = m_equipped_items.find(name);
+                    const bool equipment_trackable =
+                        count == 1 || equipment == m_equipped_items.end() || equipment->second.empty();
+                    placed.replaceable = spa::replacement_outgoing_identity_trackable(owned, static_cast<int>(count)) &&
+                                         equipment_trackable && m_verified_field_pose_points.contains(item->second) &&
                                          !m_unverified_direction_receivers.contains({ name, placed.x, placed.y }) &&
                                          (!m_pending_direct_promotion ||
                                           m_pending_direct_promotion->get("operator", std::string()) != name);
@@ -1835,12 +2139,68 @@ std::pair<std::vector<asst::spa::ReplacementMember>, std::vector<asst::spa::Repl
                     ? m_spatial_map_id
                     : std::string(),
                 m_spatial_boss_phase);
+            if (m_policy.primary_pact == "阿戈尔" && !m_spatial_boss_phase && !terrain->lanes.empty() &&
+                !terrain->lanes.front().path.empty()) {
+                spa::register_egir_replacement_head(field, terrain->lanes.front().path.back());
+            }
         }
     }
     return { std::move(field), std::move(bench) };
 }
 
-bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::value& state)
+std::map<asst::spa::BoardCell, std::string> asst::StrongholdProtocolTask::replacement_receiver_geometries(
+    const std::vector<spa::ReplacementMember>& field) const
+{
+    if (m_spatial_map_id.empty() || (m_spatial_boss_phase && m_spatial_snapshot_round != m_policy.round) ||
+        std::ranges::any_of(field, [](const auto& unit) { return !unit.grid_cell; })) {
+        return {};
+    }
+    std::vector<spa::GridPlacementMember> grid;
+    std::map<std::string, bool> forms;
+    for (const auto& unit : field) {
+        const auto [col, row] = *unit.grid_cell;
+        grid.push_back({ col, row, unit.role, unit.name, unit.facing });
+        forms.emplace(unit.name, m_policy.owned.at(unit.name).elite);
+    }
+    std::map<spa::BoardCell, std::string> result;
+    for (const auto& unit : field) {
+        if (unit.replaceable) {
+            if (auto geometry = spa::replacement_receiver_geometry(*unit.grid_cell, grid, forms)) {
+                result.emplace(*unit.grid_cell, std::move(*geometry));
+            }
+        }
+    }
+    return result;
+}
+
+bool asst::StrongholdProtocolTask::replacement_preview_unavailable(
+    const spa::ReplacementMember& incoming,
+    const spa::ReplacementMember& outgoing,
+    const std::map<spa::BoardCell, std::string>& geometries,
+    int round,
+    bool prospective_purchase) const
+{
+    const auto geometry = outgoing.grid_cell ? geometries.find(*outgoing.grid_cell) : geometries.end();
+    if (geometry == geometries.end()) {
+        return false;
+    }
+    const auto owned = m_policy.owned.find(incoming.name);
+    const auto role = BattleData.get_first_role(incoming.name);
+    const auto placement = spa::season_location_type(incoming.name, BattleData.get_location_type(role, incoming.name));
+    return spa::previously_rejected_replacement_preview(
+        m_failed_spatial_actions,
+        m_occupied_replacement_preview_rejections,
+        round,
+        m_spatial_map_id + (m_spatial_boss_phase ? "#boss" : "#normal"),
+        geometry->first,
+        geometry->second,
+        placement,
+        incoming.name,
+        !prospective_purchase && owned != m_policy.owned.end() && owned->second.elite,
+        (owned == m_policy.owned.end() ? 0 : owned->second.copies) + static_cast<int>(prospective_purchase));
+}
+
+bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::value& state, bool activate_primary_only)
 {
     if (m_pending_spatial_orientation || !m_policy.dynamic_decision_mode || m_policy.primary_pact.empty() ||
         m_policy.primary_pact == "auto" || m_policy.bench_occupied <= 0 ||
@@ -1957,70 +2317,84 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
     // Repositioning is handled by the layout executor. A replacement must
     // advance the lineup; changing camera coordinates must not permit a cycle.
     m_visited_replacement_lineups.insert(spa::replacement_lineup_identity(field));
+    const auto geometries = replacement_receiver_geometries(field);
+    const auto map_context = m_spatial_map_id + (m_spatial_boss_phase ? "#boss" : "#normal");
+    const auto receiver_geometry = [&](const spa::ReplacementChoice& candidate) {
+        const auto receiver = std::ranges::find_if(field, [&](const auto& member) {
+            return member.name == candidate.outgoing && member.x == candidate.x && member.y == candidate.y;
+        });
+        return receiver != field.end() && receiver->grid_cell ? geometries.find(*receiver->grid_cell)
+                                                              : geometries.end();
+    };
     const auto failure_key = [&](const spa::ReplacementChoice& candidate) -> std::string {
-        if (m_spatial_map_id.empty() || m_growth_population_poses != m_auto_deploy_positions ||
-            m_spatial_grid_projection.empty()) {
-            return {};
-        }
-        std::vector<spa::PlacementMember> placed;
-        std::optional<std::size_t> target_index;
-        std::map<std::string, bool> forms;
-        for (const auto& member : field) {
-            if (member.name == candidate.outgoing && member.x == candidate.x && member.y == candidate.y) {
-                target_index = placed.size();
-            }
-            placed.push_back({ member.x, member.y, member.role, member.name });
-            forms[member.name] = m_policy.owned.at(member.name).elite;
-        }
-        const auto grid = spa::registered_grid_members(m_spatial_grid_projection, placed);
-        if (!target_index || !grid) {
+        const auto geometry = receiver_geometry(candidate);
+        if (geometry == geometries.end()) {
             return {};
         }
         const auto& actor = m_policy.owned.at(candidate.incoming);
-        const auto& target = grid->at(*target_index);
         return spa::replacement_target_failure_key(
-                   m_spatial_map_id + (m_spatial_boss_phase ? "#boss" : "#normal"),
-                   candidate.incoming,
-                   actor.elite,
-                   actor.copies,
-                   { target.col, target.row },
-                   *grid,
-                   forms)
-            .value_or("");
+            map_context,
+            candidate.incoming,
+            actor.elite,
+            actor.copies,
+            geometry->second);
     };
-    auto blocked = m_failed_replacements;
     const auto opening = boss_opening_target(round);
-    const spa::ReplacementBossTargets boss { opening.cells, opening.movement_waypoints };
-    const auto evaluate = [this](const auto& lineup) {
-        return replacement_lineup_context_value(lineup);
-    };
-    const auto choose = [&] {
+    const bool boss_preparation = is_boss_preparation(state);
+    const spa::ReplacementBossTargets boss { opening.cells,
+                                             opening.movement_waypoints,
+                                             boss_preparation,
+                                             opening.estimated_core_cells };
+    const auto air_routes = registered_regulation_air_routes(round, true);
+    const auto choose = [&](const auto& lineup, const auto& candidates, const auto& visited) {
+        const auto projected_geometries =
+            &lineup == &field ? decltype(geometries)() : replacement_receiver_geometries(lineup);
+        const auto& receiver_geometries = &lineup == &field ? geometries : projected_geometries;
+        const auto protected_lanes = replacement_lane_review(lineup, m_policy);
         return spa::choose_replacement(
             m_policy.primary_pact,
-            field,
-            bench,
-            blocked,
-            evaluate,
-            m_visited_replacement_lineups,
+            lineup,
+            candidates,
+            m_failed_replacements,
+            [&](const auto& candidate) { return replacement_lineup_context_value(candidate, protected_lanes); },
+            visited,
             m_policy.disabled_pacts,
             m_completed_replacement_exchanges,
             boss,
-            m_unverified_replacement_receivers);
+            m_unverified_replacement_receivers,
+            [&](const auto& incoming, const auto& outgoing) {
+                return replacement_preview_unavailable(incoming, outgoing, receiver_geometries, round, false);
+            },
+            activate_primary_only,
+            air_routes,
+            !activate_primary_only && (m_shopping_complete || state.get("funds", -1) == 0));
     };
-    auto choice = choose();
-    std::string target_failure_key;
-    while (choice.found) {
-        target_failure_key = failure_key(choice);
-        if (target_failure_key.empty() || !m_failed_spatial_actions.contains(target_failure_key)) {
-            break;
-        }
-        // No input: the same source form and local target geometry already
-        // failed its held preview. A new round alone is not new evidence.
-        blocked.emplace(choice.incoming, choice.outgoing, choice.x, choice.y);
-        choice = choose();
-    }
+    auto choice = choose(field, bench, m_visited_replacement_lineups);
     if (!choice.found) {
         return false;
+    }
+    auto target_failure_key = failure_key(choice);
+    bool skipped_temporary_replacement = false;
+    if (!activate_primary_only && m_mode == "independent" && !m_spatial_boss_phase && round < m_expected_boss_round &&
+        m_policy.primary_pact != "阿戈尔" && m_policy.bench_occupied < 10 &&
+        (m_shopping_complete || state.get("funds", -1) == 0)) {
+        // Score a short batch in memory before spending time on a transient placement.
+        constexpr size_t replacement_lookahead = 5;
+        const auto shorter = spa::skip_temporary_replacement(
+            choice,
+            field,
+            bench,
+            m_visited_replacement_lineups,
+            std::min(bench.size(), replacement_lookahead - m_failed_replacements.size()),
+            choose);
+        if (shorter) {
+            const auto shorter_failure_key = failure_key(*shorter);
+            if (!shorter_failure_key.empty() && !m_failed_spatial_actions.contains(shorter_failure_key)) {
+                choice = *shorter;
+                target_failure_key = shorter_failure_key;
+                skipped_temporary_replacement = true;
+            }
+        }
     }
     if (m_policy.bench_occupied >= 10) {
         if (target_failure_key.empty() || m_replacement_bench_space_round == round ||
@@ -2048,7 +2422,14 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
         { "outgoing", choice.outgoing },
         { "improvement", choice.improvement },
         { "estimated_boss_attack_weight_gain", choice.boss_attack_weight_gain },
+        { "boss_attack_facing", choice.boss_attack_facing ? std::string(1, choice.boss_attack_facing) : std::string() },
+        { "air_attack_facing", choice.air_attack_facing ? std::string(1, choice.air_attack_facing) : std::string() },
+        { "lineup_facing", choice.lineup_facing ? std::string(1, choice.lineup_facing) : std::string() },
+        { "air_exit_gain", choice.air_exit_gain },
+        { "air_approach_gain", choice.air_approach_gain },
+        { "air_exit_backup_gain", choice.air_exit_backup_gain },
         { "value_context", "each_prospective_full_lineup" },
+        { "skipped_temporary_replacement", skipped_temporary_replacement },
         { "restores_strategy_core", choice.restores_strategy_core },
         { "held_target_x", choice.x },
         { "held_target_y", choice.y },
@@ -2140,6 +2521,12 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
                            { "drag_target_x", choice.x },
                            { "drag_target_y", choice.y },
                            { "direction", std::string(1, incoming_direction) },
+                           { "boss_replacement_facing",
+                             choice.boss_attack_facing ? std::string(1, choice.boss_attack_facing) : std::string() },
+                           { "air_replacement_facing",
+                             choice.air_attack_facing ? std::string(1, choice.air_attack_facing) : std::string() },
+                           { "lineup_replacement_facing",
+                             choice.lineup_facing ? std::string(1, choice.lineup_facing) : std::string() },
                            { "replacement_growth_bonuses", std::move(replacement_growth_bonuses) },
                            { "round", round },
                            { "funds", state.get("funds", -1) },
@@ -2161,7 +2548,7 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
     options["verify_source_form"] = (incoming_forms && incoming_forms->initial > 0 && incoming_forms->elite > 0) ||
                                     verified_elite_clone_on_bench(choice.incoming, incoming_roster);
     auto exchange = std::make_shared<spa::SwapTaskPlugin>(m_callback, m_inst, TaskType);
-    exchange->use_bench_identity_hints(m_inventory_operator_hints);
+    exchange->use_bench_identity_hints(m_inventory_operator_hints, inventory_operator_contact(choice.incoming, round));
     exchange->set_retry_times(0);
     exchange->set_task_id(m_task_id);
     exchange->set_task_ptr(this);
@@ -2169,16 +2556,33 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
     // Whole-field geometry is needed for the failure fingerprint, while
     // replacing one operator can independently verify its receiver tile
     // against the registered camera and the live held preview.
-    const bool receiver_grid_available =
-        configured && m_auto_deploy_positions.count(choice.outgoing) == 1 &&
-        m_verified_field_pose_points.contains({ choice.x, choice.y }) &&
-        (!m_spatial_boss_phase || m_spatial_snapshot_round == round) &&
-        exchange->set_registered_grid_context(m_spatial_grid_reference, m_spatial_grid_projection, m_spatial_map_id);
+    const bool receiver_grid_available = configured && m_verified_field_pose_points.contains({ choice.x, choice.y }) &&
+                                         (!m_spatial_boss_phase || m_spatial_snapshot_round == round) &&
+                                         exchange->set_registered_grid_context(
+                                             m_spatial_grid_reference,
+                                             m_spatial_grid_projection,
+                                             m_spatial_map_id,
+                                             boss_preparation);
     if (!configured || !exchange->run()) {
         const bool drop_issued = exchange->replacement_committed();
+        bool receiver_rejection_shared = false;
         if (!drop_issued && exchange->replacement_target_unavailable() && !target_failure_key.empty()) {
             m_failed_spatial_actions.insert(target_failure_key);
             m_unverified_replacement_receivers.emplace(choice.outgoing, choice.x, choice.y);
+            if (receiver_grid_available && exchange->replacement_receiver_preview_rejected()) {
+                const auto geometry = receiver_geometry(choice);
+                const auto role = BattleData.get_first_role(choice.incoming);
+                const auto placement =
+                    spa::season_location_type(choice.incoming, BattleData.get_location_type(role, choice.incoming));
+                if (geometry != geometries.end() && placement > battle::LocationType::None) {
+                    receiver_rejection_shared = m_occupied_replacement_preview_rejections.record(
+                        round,
+                        map_context + ":" + geometry->second,
+                        geometry->first,
+                        placement,
+                        choice.incoming);
+                }
+            }
         }
         if (!drop_issued && exchange->bench_source_search_exhausted()) {
             // Changing the outgoing target cannot reveal a source that the
@@ -2221,6 +2625,8 @@ bool asst::StrongholdProtocolTask::handle_full_field_replacement(const json::val
                            { "failed_spatial_actions", failed_spatial_action_snapshot() },
                            { "receiver_grid_available", receiver_grid_available },
                            { "target_preview_unavailable", exchange->replacement_target_unavailable() },
+                           { "registered_receiver_preview_rejected", exchange->replacement_receiver_preview_rejected() },
+                           { "shared_receiver_rejection_recorded", receiver_rejection_shared },
                            { "continue_current_run", true } };
         callback(AsstMsg::SubTaskExtraInfo, recovery);
         return true;
@@ -2258,26 +2664,29 @@ void asst::StrongholdProtocolTask::commit_full_field_replacement(
         }
     }
     auto grid_members = m_population_grid_members;
-    const bool grid_was_known = m_growth_population_poses == m_auto_deploy_positions && grid_members.size() == 8 &&
-                                m_auto_deploy_positions.count(outgoing) == 1;
+    const auto outgoing_cell =
+        m_growth_population_poses == m_auto_deploy_positions && grid_members.size() == 8
+            ? spa::registered_replacement_cell(m_spatial_grid_projection, { previous.x, previous.y })
+            : std::nullopt;
     m_failed_replacements.erase({ incoming, outgoing, previous.x, previous.y });
     std::erase_if(m_auto_deploy_positions, [&](const auto& unit) {
-        return std::abs(unit.second.first - previous.x) < 40 && std::abs(unit.second.second - previous.y) < 40;
+        return unit.first == outgoing && unit.second == std::pair { previous.x, previous.y };
     });
     // A replacement preserves occupancy. The held-input exclusion ledger
     // must not receive coordinates measured in the collapsed-map frame.
     m_auto_deploy_positions.emplace(incoming, std::pair { actual.x, actual.y });
     std::erase_if(m_verified_field_pose_points, [&](const auto& point) {
-        return std::abs(point.first - previous.x) < 40 && std::abs(point.second - previous.y) < 40;
+        return point == std::pair { previous.x, previous.y };
     });
     m_verified_field_pose_points.emplace(actual.x, actual.y);
     std::erase_if(m_committed_facings, [&](const auto& entry) {
-        return std::abs(entry.first.first - previous.x) < 40 && std::abs(entry.first.second - previous.y) < 40;
+        return entry.first == std::pair { previous.x, previous.y };
     });
     if (committed_facing) {
         m_committed_facings[{ actual.x, actual.y }] = *committed_facing;
     }
     m_policy.owned.at(incoming).deployed = true;
+    note_summon_owner_deployment(round, incoming);
     m_policy.owned.at(outgoing).deployed = m_auto_deploy_positions.contains(outgoing);
     m_policy.released_transitions.erase(incoming);
     if (!m_policy.owned.at(outgoing).deployed) {
@@ -2286,10 +2695,10 @@ void asst::StrongholdProtocolTask::commit_full_field_replacement(
     m_growth_population_poses.clear();
     m_row_growth_populations.clear();
     m_population_grid_members.clear();
-    if (grid_was_known) {
+    if (outgoing_cell) {
         int changed = 0;
         for (auto& member : grid_members) {
-            if (member.name == outgoing) {
+            if (member.name == outgoing && member.col == outgoing_cell->x && member.row == outgoing_cell->y) {
                 member.name = incoming;
                 member.role = spa::operator_placement_role(incoming);
                 member.facing = committed_facing.value_or('\0');
@@ -2307,11 +2716,9 @@ void asst::StrongholdProtocolTask::commit_full_field_replacement(
         }
     }
     m_last_remaining_deployment = 0;
-    // A reviewed last coin without an observed free refresh can wait for
-    // the completed lineup. The fresh end-of-batch scan still reads the badge.
-    m_shop_review_after_replacements =
-        m_shopping_complete && (m_policy.primary_locked_after_activation || m_shop_reviewed_last_ordinary_coin);
-    m_shopping_complete = m_shop_review_after_replacements;
+    // Once shopping is complete, finish the lineup batch before rechecking
+    // the offers. A verified funding quote can reopen the shop earlier.
+    m_shop_review_after_replacements = m_shopping_complete && funds > 0;
     std::string funding_target;
     if (m_shopping_complete && m_reviewed_funding_quote && m_reviewed_funding_quote->first == round &&
         !m_failed_bench_sales.contains({ round, outgoing }) &&
@@ -2347,87 +2754,162 @@ void asst::StrongholdProtocolTask::commit_full_field_replacement(
     callback(AsstMsg::SubTaskExtraInfo, receipt);
 }
 
-bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis_reward)
+bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis_reward, bool beacon_reward)
 {
     const bool source_known = !m_pending_promotion.empty();
     const bool pact_recruitment = !m_pending_pact_recruitment.empty();
+    const bool ordinary_synthesis = !beacon_reward && !pact_recruitment && !tactical_synthesis_reward;
     const auto image = ctrler()->get_image();
     if (image.empty() || image.cols != 1280 || image.rows != 720) {
         return false;
     }
     if (m_pending_promotion_reward && (m_pending_promotion_reward->source != m_pending_promotion ||
                                        m_pending_promotion_reward->recruitment_pact != m_pending_pact_recruitment ||
+                                       m_pending_promotion_reward->beacon_reward != beacon_reward ||
                                        m_pending_promotion_reward->round != m_policy.round)) {
         m_pending_promotion_reward.reset();
     }
     const auto catalog = spa::operator_pacts();
     if (!m_pending_promotion_reward) {
-        OCRer ocr(image, Rect(630, 495, 480, 214));
+        if (beacon_reward && !spa::observe_beacon_reward_hand(image)) {
+            return false;
+        }
+        OCRer ocr(image, Rect(610, 495, 500, 214));
         const auto recognized = ocr.analyze();
         if (!recognized) {
             return false;
         }
+        const auto compact_badges = spa::compact_shop_price_badges(image);
         std::set<int> free_price_slots;
-        for (int slot = 0; slot < 3; ++slot) {
-            if (spa::shop_number(image, Rect(1038 - slot * 162, 510, 24, 30)) == 0) {
-                free_price_slots.insert(slot);
-            }
+        if (beacon_reward) {
+            free_price_slots = { 0, 1 };
         }
-        // Numeric OCR on the pale free badges is less stable than normal gold
-        // prices. Count an explicit zero token in each card's price band as a
-        // fallback, while keeping the x bands disjoint.
-        for (const auto& text : *recognized) {
-            if (text.score < 0.5 || text.text != "0" || text.rect.y < 500 || text.rect.y >= 545) {
-                continue;
+        else {
+            for (int slot = 0; slot < 3; ++slot) {
+                if (spa::shop_card_price(image, slot, true) == 0) {
+                    free_price_slots.insert(slot);
+                }
             }
-            const bool in_left = text.rect.x >= 680 && text.rect.x < 760;
-            const bool in_middle = text.rect.x >= 840 && text.rect.x < 920;
-            const bool in_right = text.rect.x >= 1000 && text.rect.x < 1080;
-            if (in_left) {
-                free_price_slots.insert(2);
+
+            // An explicit zero inside the price band backs up numeric OCR on pale badges.
+            for (const auto& text : *recognized) {
+                if (text.score < 0.5 || text.text != "0" || text.rect.y < 500 || text.rect.y >= 545) {
+                    continue;
+                }
+                if (text.rect.x >= 680 && text.rect.x < 760) {
+                    free_price_slots.insert(2);
+                }
+                if (text.rect.x >= 840 && text.rect.x < 920) {
+                    free_price_slots.insert(1);
+                }
+                if (text.rect.x >= 1000 && text.rect.x < 1080) {
+                    free_price_slots.insert(0);
+                }
             }
-            if (in_middle) {
-                free_price_slots.insert(1);
+            if (free_price_slots.size() < (tactical_synthesis_reward ? 3U : pact_recruitment ? 1U : 2U)) {
+                return false;
             }
-            if (in_right) {
-                free_price_slots.insert(0);
-            }
-        }
-        // The synthesis page is a three-card free shop. Ordinary preparation
-        // cards can contain the same operator names, so require at least two
-        // independently read zero-price badges before treating the page as a
-        // promotion transition.
-        if (free_price_slots.size() < (tactical_synthesis_reward ? 3U : pact_recruitment ? 1U : 2U)) {
-            return false;
         }
 
         struct Candidate
         {
             std::string name;
             Rect text;
+            int slot;
         };
 
         std::vector<Candidate> candidates;
+        static const auto pact_labels = spa::pact_requirements();
+        const auto reward_slot = [](const Rect& text) {
+            return static_cast<int>(std::lround((995 - text.x - text.width / 2) / 162.0));
+        };
         for (const auto& text : *recognized) {
-            if (text.score < 0.85 || text.rect.y < 625 || text.rect.y > 700 || text.rect.x < 400 ||
-                text.rect.x >= 1120 || text.text == m_pending_promotion || !catalog.contains(text.text)) {
+            const std::string name = beacon_reward ? std::string(spa::canonical_shop_card_name(text.text)) : text.text;
+            if (text.rect.y < 625 || text.rect.y > 700 || text.rect.x < 400 || text.rect.x >= 1120 ||
+                name == m_pending_promotion || !catalog.contains(name)) {
                 continue;
             }
-            const int slot = static_cast<int>(std::lround((995 - text.rect.x - text.rect.width / 2) / 162.0));
+            const int slot = reward_slot(text.rect);
             if (!free_price_slots.contains(slot) ||
-                (tactical_synthesis_reward && spa::promotion_reward_starts_chain(m_policy, text.text)) ||
+                (tactical_synthesis_reward && spa::promotion_reward_starts_chain(m_policy, name)) ||
                 (pact_recruitment &&
-                 !spa::pact_recruitment_offer_eligible(text.text, m_pending_pact_recruitment, m_policy.shop_level))) {
+                 !spa::pact_recruitment_offer_eligible(name, m_pending_pact_recruitment, m_policy.shop_level))) {
                 continue;
             }
-            if (std::none_of(candidates.begin(), candidates.end(), [&](const Candidate& item) {
-                    return item.name == text.text;
+            if (text.score < .85) {
+                if (!beacon_reward || !m_pending_beacon_use || name.size() != 3 || text.score < .60) {
+                    continue;
+                }
+                // A short name can score low across multiple identical
+                // frames. Require independent faction labels on that card
+                // to identify one operator of the consumed unit's tier.
+                std::set<std::string> observed_pacts;
+                for (const auto& label : *recognized) {
+                    if (label.score >= .90 && label.rect.y >= 590 && label.rect.y + label.rect.height <= text.rect.y &&
+                        reward_slot(label.rect) == slot &&
+                        std::ranges::find(pact_labels, label.text, &spa::PactRequirement::name) != pact_labels.end()) {
+                        observed_pacts.insert(label.text);
+                    }
+                }
+                if (!spa::beacon_reward_name_corroborated(
+                        name,
+                        m_pending_beacon_use->get("tier", -1),
+                        observed_pacts,
+                        catalog)) {
+                    continue;
+                }
+            }
+            if (beacon_reward && std::ranges::any_of(candidates, [&](const Candidate& item) {
+                    return item.slot == slot && item.name != name;
                 })) {
-                candidates.push_back({ text.text, text.rect });
+                return false;
+            }
+            if (std::ranges::none_of(candidates, [&](const Candidate& item) { return item.name == name; })) {
+                candidates.push_back({ name, text.rect, slot });
             }
         }
-        if (candidates.size() < (tactical_synthesis_reward ? 2U : 1U)) {
+        if (!beacon_reward) {
+            for (const int slot : free_price_slots) {
+                if (!compact_badges[slot] ||
+                    std::ranges::any_of(candidates, [slot](const auto& item) { return item.slot == slot; })) {
+                    continue;
+                }
+                // The wide OCR can attach the profession icon to the name.
+                // Re-read only the name strip on an already verified free card.
+                OCRer name_ocr(image, Rect(956 - 162 * slot, 665, 116, 38));
+                const auto names = name_ocr.analyze();
+                if (!names || names->size() != 1) {
+                    continue;
+                }
+                const auto& label = names->front();
+                const std::string name(spa::canonical_shop_card_name(label.text));
+                if (label.score < .85 || reward_slot(label.rect) != slot || name == m_pending_promotion ||
+                    !catalog.contains(name) ||
+                    (tactical_synthesis_reward && spa::promotion_reward_starts_chain(m_policy, name)) ||
+                    (pact_recruitment &&
+                     !spa::pact_recruitment_offer_eligible(name, m_pending_pact_recruitment, m_policy.shop_level)) ||
+                    std::ranges::any_of(candidates, [&](const auto& item) { return item.name == name; })) {
+                    continue;
+                }
+                candidates.push_back({ name, label.rect, slot });
+            }
+        }
+        if (candidates.size() < (tactical_synthesis_reward || beacon_reward ? 2U : 1U)) {
             return false;
+        }
+        const int funds_before = spa::shop_number(image, Rect(1180, 510, 45, 40)).value_or(-1);
+        if (beacon_reward) {
+            const auto tier = [](const std::string& name) {
+                const auto it = std::ranges::find(spa::OperatorCatalogue, name, &spa::OperatorCatalogueEntry::name);
+                return it == spa::OperatorCatalogue.end() ? 0 : it->tier;
+            };
+            const int first_tier = tier(candidates.front().name);
+            if (candidates.size() != 2 || funds_before < 0 || first_tier < 1 ||
+                first_tier != tier(candidates.back().name) ||
+                (m_pending_beacon_use && (m_pending_beacon_use->get("tier", -1) != first_tier ||
+                                          m_pending_beacon_use->get("funds", -1) != funds_before))) {
+                return false;
+            }
         }
 
         // Phase one keeps its deterministic choice. Dynamic mode compares only
@@ -2439,7 +2921,11 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
         for (const auto& candidate : candidates) {
             reward_names.push_back(candidate.name);
         }
-        const auto ranking = spa::rank_promotion_rewards(m_policy, reward_names, catalog);
+        auto evaluation_policy = m_policy;
+        if (beacon_reward && m_pending_beacon_use) {
+            evaluation_policy.owned.erase(m_pending_beacon_use->get("recipient", std::string()));
+        }
+        const auto ranking = spa::rank_promotion_rewards(evaluation_policy, reward_names, catalog);
         if (ranking.empty()) {
             return false;
         }
@@ -2461,13 +2947,15 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
             reward_ranking.emplace_back(json::object { { "name", candidate.name }, { "score", candidate.score } });
         }
         const int center_x = selected.text.x + selected.text.width / 2;
-        const int selected_slot = std::clamp(static_cast<int>(std::lround((995 - center_x) / 162.0)), 0, 5);
+        const int selected_slot = selected.slot;
         auto issued = basic_info_with_what("SPAPromotionSelectionIssued");
         issued["details"] = json::object { { "source", m_pending_promotion },
+                                           { "round", m_policy.round },
                                            { "pact_recruitment", pact_recruitment },
                                            { "recruitment_pact", m_pending_pact_recruitment },
                                            { "source_known", source_known },
                                            { "tactical_synthesis_reward", tactical_synthesis_reward },
+                                           { "beacon_reward", beacon_reward },
                                            { "name", selected.name },
                                            { "choice_count", static_cast<int>(candidates.size()) },
                                            { "free_selection", true },
@@ -2480,6 +2968,11 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
         m_pending_promotion_reward = PendingPromotionReward { m_pending_promotion, m_pending_pact_recruitment,
                                                               selected.name,       std::move(reward_names),
                                                               m_policy.round,      selected_slot };
+        for (const auto& candidate : candidates) {
+            m_pending_promotion_reward->offer_names[candidate.slot] = candidate.name;
+        }
+        m_pending_promotion_reward->beacon_reward = beacon_reward;
+        m_pending_promotion_reward->funds_before = funds_before;
         if (!ctrler()->click(Point(center_x, 600)) || !sleep(300)) {
             return false;
         }
@@ -2487,7 +2980,9 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
     auto& pending = *m_pending_promotion_reward;
     const auto& selected_name = pending.name;
     const int selected_slot = pending.slot;
-    const bool chain_expected = spa::promotion_reward_starts_chain(m_policy, selected_name);
+    const bool same_beacon_recipient =
+        beacon_reward && m_pending_beacon_use && m_pending_beacon_use->get("recipient", std::string()) == selected_name;
+    const bool chain_expected = !same_beacon_recipient && spa::promotion_reward_starts_chain(m_policy, selected_name);
     auto policy_after_reward = m_policy;
     if (!spa::reconcile_promotion_reward(policy_after_reward, m_pending_promotion, selected_name)) {
         LogWarn << "SPA pending promotion has unknown operator form counts" << m_pending_promotion << selected_name;
@@ -2509,26 +3004,54 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
         };
         if (confirmation_clicked) {
             read(Rect(0, 0, 1280, 720));
+            if (spa::compact_shop_price_badges(after_image)[selected_slot] &&
+                std::ranges::none_of(after_recognized, [](const auto& text) {
+                    return text.text == "确认购买" && text.score >= .85;
+                })) {
+                read(Rect(962 - selected_slot * 162, 650, 96, 58));
+            }
         }
         else {
             read(Rect(0, 170, 230, 155));
-            read(Rect(620, 620, 485, 88));
+            const auto compact_badges = spa::compact_shop_price_badges(after_image);
+            const auto previous_text_count = after_recognized.size();
+            if (compact_badges[selected_slot]) {
+                read(Rect(962 - selected_slot * 162, 650, 96, 58));
+            }
+            if (std::none_of(
+                    after_recognized.begin() + previous_text_count,
+                    after_recognized.end(),
+                    [](const auto& text) { return text.text == "确认购买" && text.score >= .85; })) {
+                after_recognized.resize(previous_text_count);
+                read(Rect(620, 620, 485, 88));
+            }
         }
         std::vector<spa::TextObservation> texts;
         for (const auto& text : after_recognized) {
             texts.push_back({ text.text, text.score, text.rect.x, text.rect.y });
         }
         std::set<int> remaining_free_slots;
+        bool paid_quote_visible = false;
         if (confirmation_clicked) {
             for (int slot = 0; slot < 3; ++slot) {
-                if (spa::shop_number(after_image, Rect(1038 - slot * 162, 510, 24, 30)) == 0) {
+                const auto quote = spa::shop_card_price(after_image, slot, true);
+                if (quote == 0) {
                     remaining_free_slots.insert(slot);
                 }
+                paid_quote_visible |= quote && *quote > 0;
+            }
+            // A normal shop can have only empty or grey offers on the right.
+            // The restored hand can still be proved by a paid card on the left.
+            for (int slot = 3; ordinary_synthesis && !paid_quote_visible && remaining_free_slots.empty() && slot < 6;
+                 ++slot) {
+                const auto quote = spa::shop_card_price(after_image, slot);
+                paid_quote_visible = quote && *quote > 0;
             }
         }
         bool promotion_confirmation = false;
         auto confirm = spa::promotion_confirmation_control(texts, selected_name, selected_slot);
-        if (!confirmation_clicked && !confirm && source_known && !pact_recruitment) {
+        if (!confirm && (source_known || beacon_reward) && !pact_recruitment &&
+            (!confirmation_clicked || short_title_confirmed)) {
             // The same one-character title and button must survive two fresh
             // captures, with the free shop and selected slot still visible.
             const auto short_title = spa::promotion_short_title_confirmation(texts, selected_name, selected_slot);
@@ -2540,11 +3063,70 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
             }
             previous_short_confirmation = short_title;
         }
-        if (!confirmation_clicked && confirm) {
+        const bool same_transaction =
+            confirmation_clicked && spa::preparation_round_number(after_image, pending.round) == pending.round &&
+            pending.funds_before >= 0 && spa::shop_number(after_image, Rect(1180, 510, 45, 40)) == pending.funds_before;
+        const auto original_free_hand_visible = [&] {
+            for (int slot = 0; slot < 3; ++slot) {
+                if (pending.offer_names[slot].empty()) {
+                    return false;
+                }
+                if (slot == selected_slot) {
+                    continue;
+                }
+                const auto correct_name = [&](const auto& text) {
+                    return text.score >= .85 && text.rect.y >= 625 && text.rect.y < 705 &&
+                           static_cast<int>(std::lround((995 - text.rect.x - text.rect.width / 2) / 162.0)) == slot &&
+                           spa::canonical_shop_card_name(text.text) == pending.offer_names[slot];
+                };
+                if (std::ranges::none_of(after_recognized, correct_name)) {
+                    OCRer name_ocr(after_image, Rect(956 - 162 * slot, 665, 116, 38));
+                    const auto observed = name_ocr.analyze();
+                    if (!observed || observed->size() != 1 || !correct_name(observed->front())) {
+                        return false;
+                    }
+                }
+            }
+            return true;
+        };
+        const bool retry_confirmation =
+            confirmation_clicked && !pending.recovered_confirmation &&
+            pending.confirmation_retry.observe(
+                confirm && !beacon_reward && !pact_recruitment && same_transaction && !paid_quote_visible &&
+                remaining_free_slots.size() == 3 &&
+                std::chrono::steady_clock::now() - pending.confirmation_sent_at >= std::chrono::milliseconds(800) &&
+                original_free_hand_visible());
+        if (confirm && (!confirmation_clicked || retry_confirmation)) {
             for (const auto& text : after_recognized) {
                 if (text.rect.x == confirm->x && text.rect.y == confirm->y && text.text == confirm->text) {
                     promotion_confirmation = true;
                     confirmation_clicked = true;
+                    pending.confirmation_sent_at = std::chrono::steady_clock::now();
+                    if (ordinary_synthesis && source_known && pending.funds_before >= 0 && !retry_confirmation) {
+                        auto issued = basic_info_with_what("SPAPromotionConfirmationIssued");
+                        json::array offers;
+                        for (const auto& offer : pending.offer_names) {
+                            offers.emplace_back(offer);
+                        }
+                        issued["details"] = json::object { { "run_id", m_run_id },
+                                                           { "round", pending.round },
+                                                           { "roster", roster_snapshot() },
+                                                           { "promotion_confirmation_pending",
+                                                             json::object { { "source", pending.source },
+                                                                            { "name", selected_name },
+                                                                            { "round", pending.round },
+                                                                            { "slot", selected_slot },
+                                                                            { "funds", pending.funds_before },
+                                                                            { "offers", std::move(offers) } } } };
+                        callback(AsstMsg::SubTaskExtraInfo, issued);
+                    }
+                    if (retry_confirmation) {
+                        auto retry = basic_info_with_what("SPAPromotionConfirmationRetried");
+                        retry["details"] = json::object { { "round", pending.round },
+                                                          { "name", selected_name },
+                                                          { "slot", selected_slot } };
+                        callback(AsstMsg::SubTaskExtraInfo, retry);
+                    }
                     if (!ctrler()->click(text.rect) || !sleep(350)) {
                         return false;
                     }
@@ -2556,14 +3138,16 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
             continue;
         }
         if (!confirmation_clicked) {
-            if (attempt == 1 && !spa::purchase_confirmation_control(texts, selected_slot)) {
+            if (attempt >= 1 && !pending.card_reopened && !spa::purchase_confirmation_control(texts, selected_slot) &&
+                spa::preparation_round_number(after_image, pending.round) == pending.round) {
                 // A missed first tap can be retried only on the exact same
                 // still-visible reservation. Never rank the other cards.
                 for (const auto& text : after_recognized) {
                     const int center = text.rect.x + text.rect.width / 2;
-                    if (text.text == selected_name && text.score >= .90 && text.rect.y >= 625 &&
-                        static_cast<int>(std::lround((995 - center) / 162.0)) == selected_slot &&
-                        spa::shop_number(after_image, Rect(1038 - selected_slot * 162, 510, 24, 30)) == 0) {
+                    if (spa::canonical_shop_card_name(text.text) == selected_name && text.score >= .90 &&
+                        text.rect.y >= 655 && static_cast<int>(std::lround((995 - center) / 162.0)) == selected_slot &&
+                        spa::shop_card_price(after_image, selected_slot, true) == 0) {
+                        pending.card_reopened = true;
                         if (!ctrler()->click(Point(center, 600))) {
                             return false;
                         }
@@ -2577,6 +3161,13 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
             continue;
         }
         const auto page = spa::observe_page(texts, {});
+        if (beacon_reward && (!confirmation_clicked || spa::observe_beacon_reward_hand(after_image) ||
+                              spa::shop_number(after_image, Rect(1180, 510, 45, 40)) != pending.funds_before)) {
+            if (!sleep(300)) {
+                return false;
+            }
+            continue;
+        }
         std::vector<std::string> next_reward_names;
         {
             for (const auto& text : after_recognized) {
@@ -2598,17 +3189,18 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
         }
         // The preparation HUD is also visible while a free card is merely
         // highlighted. Require the temporary shop to disappear after confirmation.
-        if (page.page == spa::Page::Preparation && !spa::purchase_confirmation_control(texts, selected_slot) &&
-            remaining_free_slots.size() < (pact_recruitment ? 1U : 2U)) {
+        if (page.page == spa::Page::Preparation && !page.contradictory &&
+            !spa::purchase_confirmation_control(texts, selected_slot) &&
+            remaining_free_slots.size() < (pact_recruitment ? 1U : 2U) &&
+            (!ordinary_synthesis || (same_transaction && paid_quote_visible))) {
             restored = true;
             break;
         }
         // Never promote a blind card tap to a confirmation receipt. In the
         // failed R4 run that tap merely opened the panel, then suppressed the
         // real visible purchase control on every subsequent frame.
-        // Confirmation is issued once for this selected card. An old label
-        // during animation, or an unrelated confirmation on an unknown page,
-        // must not trigger another click. Observe the shop transition only.
+        // Single stale frames and controls outside the original free hand
+        // are insufficient to retry. Keep observing the current transaction.
         if (!sleep(400)) {
             return false;
         }
@@ -2642,24 +3234,37 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
         // Do not retain the consumed copies as phantom field positions.
         // The surviving elite remains protected until its pose is observed.
         const auto [begin, end] = m_auto_deploy_positions.equal_range(m_pending_promotion);
-        std::vector<Point> prior_verified_positions;
+        auto& prior_points = m_pending_promoted_field_poses[m_pending_promotion];
         for (auto position = begin; position != end; ++position) {
-            if (m_verified_field_pose_points.contains(position->second)) {
-                prior_verified_positions.emplace_back(position->second.first, position->second.second);
+            if (m_verified_field_pose_points.contains(position->second) &&
+                std::ranges::find(prior_points, position->second) == prior_points.end()) {
+                prior_points.push_back(position->second);
             }
             m_verified_field_pose_points.erase(position->second);
             m_committed_facings.erase(position->second);
         }
         m_auto_deploy_positions.erase(m_pending_promotion);
-        if (!chain_observed && m_policy.owned.at(m_pending_promotion).deployed) {
-            std::vector<std::pair<int, int>> prior_points;
+        if (source_forms && m_policy.owned.at(m_pending_promotion).deployed) {
+            if (const auto candidate = spa::unique_promoted_field_candidate(*source_forms, prior_points)) {
+                // Keep one unchecked anchor in the checkpoint while another
+                // reward hand prevents a fresh field probe.
+                m_auto_deploy_positions.emplace(m_pending_promotion, *candidate);
+            }
+        }
+    }
+    if (!chain_observed) {
+        for (const auto& [name, prior_points] : m_pending_promoted_field_poses) {
+            const auto promoted = m_policy.owned.find(name);
+            if (prior_points.empty() || promoted == m_policy.owned.end() || !promoted->second.deployed) {
+                continue;
+            }
+            const auto source_forms = spa::owned_form_counts(promoted->second);
             std::vector<std::pair<int, int>> confirmed_positions;
             spa::SwapTaskPlugin probe(m_callback, m_inst, TaskType);
             probe.set_task_id(m_task_id);
-            for (const auto& point : prior_verified_positions) {
-                prior_points.emplace_back(point.x, point.y);
-                if (probe.revalidate_promoted_pose(m_pending_promotion, point, m_policy.round, true)) {
-                    confirmed_positions.emplace_back(point.x, point.y);
+            for (const auto& point : prior_points) {
+                if (probe.revalidate_promoted_pose(name, Point(point.first, point.second), m_policy.round, true)) {
+                    confirmed_positions.push_back(point);
                 }
             }
             // Existing elite bodies survive a later synthesis. Preserve every
@@ -2668,12 +3273,15 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
             const auto retained =
                 source_forms ? spa::retain_promoted_elite_poses(*source_forms, prior_points, confirmed_positions)
                              : std::vector<std::pair<int, int>> {};
-            for (const auto& point : retained) {
-                m_auto_deploy_positions.emplace(m_pending_promotion, point);
-                m_verified_field_pose_points.insert(point);
+            if (!retained.empty()) {
+                m_auto_deploy_positions.erase(name);
+                for (const auto& point : retained) {
+                    m_auto_deploy_positions.emplace(name, point);
+                    m_verified_field_pose_points.insert(point);
+                }
             }
             auto recovered = basic_info_with_what("SPAPromotedFieldPosesReconciled");
-            recovered["details"] = json::object { { "name", m_pending_promotion },
+            recovered["details"] = json::object { { "name", name },
                                                   { "round", m_policy.round },
                                                   { "initial_copies", source_forms ? source_forms->initial : -1 },
                                                   { "elite_copies", source_forms ? source_forms->elite : -1 },
@@ -2684,6 +3292,7 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
                                                   { "directions_retained", false } };
             callback(AsstMsg::SubTaskExtraInfo, recovered);
         }
+        m_pending_promoted_field_poses.clear();
     }
     if (!reward_already_owned) {
         m_equipped_items[selected_name] = {};
@@ -2698,6 +3307,7 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
     // for the one-copy grant. Its expected bench count still includes the
     // pre-synthesis bodies, so the next inventory scan can prove their delta.
     m_bench_recount_pending = !tactical_synthesis_reward;
+    m_beacon_recount_pending |= beacon_reward;
     if (pact_recruitment) {
         // A recovered offer can settle without a post-contact inventory
         // receipt. Retire the pre-contact hint only after the recruit lands.
@@ -2729,15 +3339,25 @@ bool asst::StrongholdProtocolTask::handle_promotion_page(bool tactical_synthesis
                        { "cash_equipment_pending",
                          m_pending_cash_equipment ? json::value(*m_pending_cash_equipment) : json::value(nullptr) },
                        { "bench_recount_pending", m_bench_recount_pending },
+                       { "beacon_recount_pending", m_beacon_recount_pending },
+                       { "beacon_reward", beacon_reward },
                        { "bench_population_verified", false },
                        { "tactical_synthesis_reward", tactical_synthesis_reward },
                        { "returned_to_preparation", !chain_observed },
                        { "short_title_confirmed_on_two_frames", short_title_confirmed },
+                       { "card_reopened", pending.card_reopened },
+                       { "confirmation_retried", pending.confirmation_retry.used() },
+                       { "confirmation_recovered_from_checkpoint", pending.recovered_confirmation },
+                       { "promotion_confirmation_pending", nullptr },
                        { "promotion_pending", chain_observed ? selected_name : std::string() },
                        { "next_reward_verified", chain_observed },
                        { "run_victory_verified", false } };
     if (pact_recruitment) {
         confirmed["details"]["pact_recruitment_attempted_round"] = m_policy.round;
+    }
+    if (beacon_reward && m_pending_beacon_use) {
+        confirmed["details"]["beacon_use_pending"] = *m_pending_beacon_use;
+        confirmed["details"]["beacon_attempted_round"] = m_beacon_attempted_round;
     }
     callback(AsstMsg::SubTaskExtraInfo, confirmed);
     m_pending_pact_recruitment.clear();
@@ -2820,6 +3440,10 @@ bool asst::StrongholdProtocolTask::_run()
     const auto batch_id = m_run_id.empty() ? "spa-batch-" + std::to_string(m_task_id) : m_run_id;
     for (int completed = 0; completed < m_run_count && !need_exit(); ++completed) {
         parameters["run_count"] = 1;
+        if (m_mode == "joint") {
+            parameters["joint_emote_probe"] =
+                spa::joint_emotes_allowed_for_match(m_joint_emote_probe, completed, m_joint_emote_match_interval);
+        }
         parameters["run_id"] = batch_id + "-" + std::to_string(completed + 1);
         bool returned = false;
         bool completed_result = false;
@@ -2880,17 +3504,15 @@ std::optional<json::object> asst::StrongholdProtocolTask::scan_strategy_progress
     spa::ObserverTaskPlugin observer(m_callback, m_inst, TaskType);
     observer.set_retry_times(0);
     observer.set_task_id(m_task_id);
-    const auto lobby_verified = [&] {
-        if (!observer.observe_frame(ctrler()->get_image())) {
-            return false;
-        }
+    const auto observe_page = [&]() -> std::string {
+        // A published unknown page can be terminal or home navigation.
+        // Capture failures leave an empty observation and cannot drive input.
+        static_cast<void>(observer.observe_frame(ctrler()->get_image()));
         const auto& observation = observer.last_observation();
-        return observation.get("page", std::string()) == "lobby" && !observation.get("contradictory", true);
+        return observation.get("contradictory", true) ? std::string() : observation.get("page", std::string());
     };
-    if (!lobby_verified()) {
-        return std::nullopt;
-    }
     std::optional<json::object> result;
+    std::map<std::string, cv::Mat> scanned_portraits;
     const auto forward = [&](AsstMsg msg, const json::value& info, Assistant* inst) {
         if (info.get("what", std::string()) == "SPAStrategyReportScan") {
             result = info.find<json::object>("details");
@@ -2904,35 +3526,198 @@ std::optional<json::object> asst::StrongholdProtocolTask::scan_strategy_progress
         task.set_task_id(m_task_id);
         task.set_retry_times(0);
         task.set_tasks({ name });
+        task.override_next("MiniGame@SPA@LifecycleDispatch", { "MiniGame@SPA@Observe" });
         task.override_next("MiniGame@SPA@Observe", {});
+        if (name == "MiniGame@SPA@LifecycleAckSync" || name == "MiniGame@SPA@LifecycleLogin") {
+            // Reuse the verified sync and login flow, then observe the page
+            // before the report runner resumes its bounded lobby navigation.
+            task.override_next("MiniGame@SPA@LifecycleLogin", { "MiniGame@SPA@Observe" });
+            task.register_plugin<spa::LifecycleTaskPlugin>([] { return false; }, m_client_type, m_mode);
+        }
         if (scan) {
             const auto plugin = task.register_plugin<spa::StrategyReportTaskPlugin>();
             plugin->set_target(target);
             if (portraits) {
-                plugin->set_portrait_sink(
-                    [&](const std::string& id, cv::Mat portrait) { portraits->try_emplace(id, std::move(portrait)); });
+                plugin->set_portrait_sink([&](const std::string& id, cv::Mat portrait) {
+                    scanned_portraits.try_emplace(id, std::move(portrait));
+                });
             }
             plugin->set_retry_times(0);
         }
         return task.run();
     };
-    const bool scanned = run_report_task("MiniGame@SPA@OpenReport") &&
-                         run_report_task("MiniGame@SPA@OpenStrategyReport") &&
-                         run_report_task("MiniGame@SPA@ScanStrategyReport", true);
-    // ReportBack positively recognizes the tab before any click. Only a
-    // freshly reobserved lobby can authorize a subsequent simulation.
-    if (!need_exit() && !lobby_verified()) {
-        static_cast<void>(run_report_task("MiniGame@SPA@ReportBack"));
+    // Badge scheduling runs before the simulation dispatcher. The same
+    // recognized navigation steps can reach the lobby without starting a run.
+    for (int attempt = 0; attempt < 2 && !need_exit(); ++attempt) {
+        auto page = observe_page();
+        for (int step = 0; step < 6 && !need_exit() && page != "lobby"; ++step) {
+            const auto next = spa::strategy_report_lobby_navigation(page);
+            if (next.empty() || !run_report_task(next)) {
+                return std::nullopt;
+            }
+            page = observe_page();
+        }
+        if (page != "lobby" || need_exit()) {
+            return std::nullopt;
+        }
+        result.reset();
+        scanned_portraits.clear();
+        const bool scanned = run_report_task("MiniGame@SPA@OpenReport") &&
+                             run_report_task("MiniGame@SPA@OpenStrategyReport") &&
+                             run_report_task("MiniGame@SPA@ScanStrategyReport", true);
+        page = observe_page();
+        // A sync modal can arrive after the initial lobby check. Resume
+        // navigation and rescan once from the verified post-sync lobby.
+        if (!need_exit() && page != "lobby" && !spa::strategy_report_session_interrupted(page)) {
+            static_cast<void>(run_report_task("MiniGame@SPA@ReportBack"));
+            page = observe_page();
+        }
+        if (spa::strategy_report_session_interrupted(page)) {
+            continue;
+        }
+        if (!scanned || !result || need_exit() || page != "lobby") {
+            return std::nullopt;
+        }
+        if (portraits) {
+            portraits->merge(scanned_portraits);
+        }
+        return result;
     }
-    if (!scanned || need_exit() || !lobby_verified()) {
-        return std::nullopt;
+    return std::nullopt;
+}
+
+const std::string& asst::StrongholdProtocolTask::effective_strategy_id() const
+{
+    if (m_active_instruction_id.empty() ||
+        (m_selected_strategy_id == "band_random" && m_policy.round != m_active_instruction_round)) {
+        return m_selected_strategy_id;
     }
-    return result;
+    return m_active_instruction_id;
+}
+
+void asst::StrongholdProtocolTask::record_replacement_instruction(
+    const std::string& id,
+    int round,
+    std::string_view source)
+{
+    m_active_instruction_id = id;
+    m_active_instruction_round = round;
+    auto receipt = basic_info_with_what("SPAStrategyInstructionReconciled");
+    receipt["details"] = json::object { { "round", round },
+                                        { "opening_strategy_id", m_selected_strategy_id },
+                                        { "active_instruction_id", id },
+                                        { "preparation_verified", true },
+                                        { "source", std::string(source) } };
+    callback(AsstMsg::SubTaskExtraInfo, receipt);
+}
+
+bool asst::StrongholdProtocolTask::handle_instruction_replacement(const json::value& state)
+{
+    if (!m_auto_run || m_decision_only || m_mode == "joint" || m_selected_strategy_id.empty()) {
+        return false;
+    }
+    const auto identities = spa::strategy_identities();
+    const auto read_texts = [](const json::value& observed) {
+        std::vector<spa::TextObservation> texts;
+        if (const auto parsed = observed.find<json::array>("texts")) {
+            for (const auto& text : *parsed) {
+                texts.push_back(
+                    { text.get("text", std::string()), text.get("score", 0.), text.get("x", -1), text.get("y", -1) });
+            }
+        }
+        return texts;
+    };
+    auto texts = read_texts(state);
+    auto options = spa::instruction_replacement_titles(texts, identities);
+    spa::ObserverTaskPlugin observer(m_callback, m_inst, TaskType);
+    observer.set_retry_times(0);
+    observer.set_task_id(m_task_id);
+    const auto offer_ready = [&] {
+        return spa::instruction_replacement_page(texts) && options.size() >= 2;
+    };
+    // The title appears while the cards are still sliding up after a reward.
+    for (int attempt = 0; attempt < 4 && !offer_ready() && sleep(300); ++attempt) {
+        if (observer.run()) {
+            texts = read_texts(observer.last_observation());
+            options = spa::instruction_replacement_titles(texts, identities);
+        }
+    }
+    if (!offer_ready()) {
+        auto deferred = basic_info_with_what("SPAStrategyInstructionOfferUnverified");
+        deferred["details"] = json::object { { "visible_choices", options.size() }, { "input_issued", false } };
+        callback(AsstMsg::SubTaskExtraInfo, deferred);
+        return false;
+    }
+    const auto identity_for = [&](std::string_view title) {
+        return std::ranges::find(identities, title, &spa::StrategyIdentity::name)->band_id;
+    };
+    const spa::OpeningStrategyContext context { true, m_policy.disabled_pacts, {}, m_mode, {} };
+    const auto score = [&](const spa::TextObservation& option) {
+        const auto id = identity_for(option.text);
+        const auto assessment = spa::assess_opening_strategy(id, context);
+        const auto fact = std::ranges::find(spa::StrategyCatalogue, id, &spa::StrategyCatalogueEntry::id);
+        const bool primary_match =
+            fact != spa::StrategyCatalogue.end() && !fact->pact.empty() && fact->pact == m_policy.primary_pact;
+        const int points = fact == spa::StrategyCatalogue.end() ? 0 : assessment.score - fact->initial_life * 12;
+        return std::tuple(assessment.eligible, primary_match, points);
+    };
+    auto selected = *std::ranges::max_element(options, std::ranges::less {}, score);
+    bool confirmation_issued = false;
+    for (const auto& option : options) {
+        if (spa::instruction_replacement_confirmation(texts, option)) {
+            selected = option;
+            break;
+        }
+    }
+    const auto id = identity_for(selected.text);
+    const bool offer_saved =
+        spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/instruction_replacement"), false);
+    if (!spa::instruction_replacement_confirmation(texts, selected) &&
+        !ctrler()->click(Point(selected.x + 12, selected.y + 13))) {
+        return false;
+    }
+    auto issued = basic_info_with_what("SPAStrategyInstructionSelectionIssued");
+    issued["details"] = json::object { { "opening_strategy_id", m_selected_strategy_id },
+                                       { "selected_instruction_id", id },
+                                       { "visible_choices", options.size() },
+                                       { "offer_frame_saved", offer_saved },
+                                       { "selection_verified", false } };
+    callback(AsstMsg::SubTaskExtraInfo, issued);
+    for (int attempt = 0; attempt < 8 && sleep(500); ++attempt) {
+        if (!observer.run()) {
+            continue;
+        }
+        auto after = observer.last_observation();
+        const int round = after.get("round", -1);
+        if (after.get("page", std::string()) == "preparation" && after.get("round_known", false) &&
+            !after.get("contradictory", true) && round >= 1 && round <= 20) {
+            record_replacement_instruction(id, round, "selection_transition");
+            return true;
+        }
+        if (confirmation_issued || after.get("page", std::string()) != "instruction_replacement") {
+            continue;
+        }
+        texts = read_texts(after);
+        const auto current = spa::instruction_replacement_titles(texts, identities);
+        const auto title = std::ranges::find_if(current, [&](const auto& option) {
+            return option.text == selected.text && std::abs(option.x - selected.x) < 65;
+        });
+        if (title != current.end()) {
+            if (const auto confirmation = spa::instruction_replacement_confirmation(texts, *title)) {
+                confirmation_issued = ctrler()->click(Point(confirmation->x + 12, confirmation->y + 10));
+            }
+        }
+    }
+    spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/instruction_replacement_unverified"), false);
+    return false;
 }
 
 bool asst::StrongholdProtocolTask::identify_current_strategy(const json::value& state)
 {
-    if (!m_selected_strategy_id.empty() || m_current_strategy_inspected ||
+    const int round = state.get("round", -1);
+    const bool inspect_replacement = m_selected_strategy_id == "band_random" && m_active_instruction_round != round &&
+                                     round > 0 && m_instruction_inspected_round != round;
+    if ((!inspect_replacement && (!m_selected_strategy_id.empty() || m_current_strategy_inspected)) ||
         state.get("page", std::string()) != "preparation" || !state.get("round_known", false) ||
         (m_mode == "joint" && state.get("preparation_seconds_remaining", 0) < 35)) {
         return false;
@@ -2945,7 +3730,12 @@ bool asst::StrongholdProtocolTask::identify_current_strategy(const json::value& 
         })) {
         return false;
     }
-    m_current_strategy_inspected = true;
+    if (inspect_replacement) {
+        m_instruction_inspected_round = round;
+    }
+    else {
+        m_current_strategy_inspected = true;
+    }
     const Point view(1155, 235);
     if (!ctrler()->click(view) || !sleep(400)) {
         return true;
@@ -2975,7 +3765,12 @@ bool asst::StrongholdProtocolTask::identify_current_strategy(const json::value& 
     const bool panel_observed = read && !read->empty();
     const bool dismissed = panel_observed && ctrler()->click(view) && sleep(300);
     if (!strategy.empty() && dismissed) {
-        m_selected_strategy_id = strategy;
+        if (inspect_replacement && strategy != m_selected_strategy_id) {
+            record_replacement_instruction(strategy, round, "preparation_panel");
+        }
+        else if (!inspect_replacement) {
+            m_selected_strategy_id = strategy;
+        }
     }
     auto evidence = basic_info_with_what("SPACurrentStrategyInspected");
     evidence["details"] =
@@ -2989,7 +3784,7 @@ bool asst::StrongholdProtocolTask::identify_current_strategy(const json::value& 
 bool asst::StrongholdProtocolTask::handle_temporary_elite_instruction(const json::value& state)
 {
     const int round = state.get("round", -1), funds = state.get("funds", -1);
-    if (m_selected_strategy_id != "band_evolve" || round < 1 || funds < 1 || !state.get("funds_known", false) ||
+    if (effective_strategy_id() != "band_evolve" || round < 1 || funds < 1 || !state.get("funds_known", false) ||
         !state.get("remaining_deployment_known", false) || m_preparation_instruction_attempts.contains(round) ||
         m_pending_spatial_orientation || m_pending_field_replacement || m_field_checkpoint_loaded ||
         (m_mode == "joint" && state.get("preparation_seconds_remaining", 0) < 25)) {
@@ -3144,7 +3939,7 @@ bool asst::StrongholdProtocolTask::run_single()
 
     const auto forwarding = [&](AsstMsg msg, const json::value& info, Assistant* inst) {
         if (lifecycle) {
-            lifecycle->observe_event(info);
+            lifecycle->observe_event(msg, info);
         }
         const auto what = info.get("what", std::string());
         if (what == "SPALifecycleCompleted") {
@@ -3195,7 +3990,13 @@ bool asst::StrongholdProtocolTask::run_single()
             }
         }
         if (what == "SPAStrategyCardSelected") {
-            m_selected_strategy_id = info.get("details", "strategy_id", m_selected_strategy_id);
+            const auto opening_id = info.get("details", "strategy_id", std::string());
+            if (!opening_id.empty()) {
+                m_selected_strategy_id = opening_id;
+                m_active_instruction_id.clear();
+                m_active_instruction_round = -1;
+                m_instruction_inspected_round = -1;
+            }
         }
         if (m_mode == "joint" && what == "SPAStrategyOccupiedObserved" &&
             info.get("details", "occupied_label_verified", false)) {
@@ -3424,6 +4225,16 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             state_storage = observer.last_observation();
         }
         observation_failures = 0;
+        if ((m_mode == "independent" || m_mode == "joint") && !used_cached_deployment_observation &&
+            !state_storage.get("contradictory", true)) {
+            const int round = state_storage.get("enemy_preview_round", 0);
+            const auto family = state_storage.get("enemy_preview_boss_family", std::string());
+            if (round >= 1 && round <= 20 && spa::boss_family_mobility(family).known) {
+                m_enemy_preview_boss_round = round;
+                m_enemy_preview_boss_hidden = state_storage.get("enemy_preview_hidden", false);
+                m_enemy_preview_boss_family = family;
+            }
+        }
         // The digit beside “剩余可放置角色” is occasionally occluded by
         // the map/shop overlay even though the preparation HUD is stable.
         // Carry forward the last authoritative counter in phase one; a
@@ -3432,8 +4243,28 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // reconciled receipt/cached observation below.
         if (state_storage.get("page", std::string()) == "preparation") {
             const int observed_round = state_storage.get("round", 0);
-            const bool boss_bar_visible = state_storage.get("preparation_boss_bar_visible", false);
             const bool round_known = state_storage.get("round_known", false);
+            const bool bonus_round = state_storage.get("bonus_round", false);
+            if (round_known && !used_cached_deployment_observation && !state_storage.get("contradictory", true) &&
+                (m_enemy_preview_boss_round != observed_round || m_enemy_preview_boss_hidden != bonus_round)) {
+                m_enemy_preview_boss_round = 0;
+                m_enemy_preview_boss_family.clear();
+            }
+            const bool from_preview = round_known && m_enemy_preview_boss_round == observed_round &&
+                                      m_enemy_preview_boss_hidden == bonus_round;
+            const bool before_solo_boss =
+                round_known &&
+                spa::independent_wave_before_boss(m_mode, observed_round, m_expected_boss_round, bonus_round);
+            if (before_solo_boss && state_storage.get("preparation_boss_bar_visible", false)) {
+                // Red terrain borders can look like a health bar. Keep the
+                // raw observer receipt, but keep this preparation on its wave plan.
+                state_storage["preparation_boss_bar_visible"] = false;
+                auto rejected = basic_info_with_what("SPAEarlyBossBarRejected");
+                rejected["details"] =
+                    json::object { { "round", observed_round }, { "expected_boss_round", m_expected_boss_round } };
+                callback(AsstMsg::SubTaskExtraInfo, rejected);
+            }
+            const bool boss_bar_visible = state_storage.get("preparation_boss_bar_visible", false);
             std::optional<bool> variant;
             if (round_known) {
                 variant = spa::independent_boss_variant_for_preparation(
@@ -3441,31 +4272,33 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     observed_round,
                     m_expected_boss_round,
                     m_difficulty,
-                    state_storage.get("bonus_round", false),
+                    bonus_round,
                     state_storage.get("round_source", std::string()));
             }
+            if (from_preview) {
+                variant = m_enemy_preview_boss_hidden;
+            }
             const bool hidden_core = variant.value_or(false);
-            const bool scheduled_boss = round_known &&
-                                        spa::scheduled_independent_boss_preparation(
-                                            m_mode,
-                                            observed_round,
-                                            m_expected_boss_round,
-                                            m_difficulty,
-                                            m_advertised_boss_family);
-            if (boss_bar_visible || scheduled_boss || hidden_core) {
+            const bool scheduled_boss = round_known && spa::scheduled_boss_preparation(
+                                                           m_mode,
+                                                           observed_round,
+                                                           m_expected_boss_round,
+                                                           m_difficulty,
+                                                           m_advertised_boss_family);
+            if (from_preview || boss_bar_visible || scheduled_boss || hidden_core) {
                 if (!m_spatial_boss_phase || m_spatial_boss_phase_round != observed_round) {
                     m_spatial_boss_hidden_variant.reset();
                     auto phase = basic_info_with_what("SPABossPreparationPhaseObserved");
-                    phase["details"] = json::object {
-                        { "round", observed_round },
-                        { "source",
-                          hidden_core       ? "independent_hidden_core_phase"
-                          : boss_bar_visible ? "visible_health_bar"
-                                             : "verified_independent_schedule" },
-                        { "catalogue_hidden_variant", variant ? json::value(*variant) : json::value(nullptr) },
-                        { "boss_family_name", m_advertised_boss_family },
-                        { "attackable_region_measured", false }
-                    };
+                    phase["details"] = json::object { { "round", observed_round },
+                                                      { "source",
+                                                        from_preview       ? "observed_enemy_preview"
+                                                        : hidden_core      ? "independent_hidden_core_phase"
+                                                        : boss_bar_visible ? "visible_health_bar"
+                                                                           : "verified_boss_schedule" },
+                                                      { "catalogue_hidden_variant",
+                                                        variant ? json::value(*variant) : json::value(nullptr) },
+                                                      { "boss_family_name", boss_family_for_round(observed_round) },
+                                                      { "attackable_region_measured", false } };
                     callback(AsstMsg::SubTaskExtraInfo, phase);
                 }
                 m_spatial_boss_phase = true;
@@ -3474,7 +4307,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     m_spatial_boss_hidden_variant = variant;
                 }
             }
-            else if (round_known && observed_round != m_spatial_boss_phase_round) {
+            else if (before_solo_boss || (round_known && observed_round != m_spatial_boss_phase_round)) {
                 m_spatial_boss_phase = false;
                 m_spatial_boss_hidden_variant.reset();
             }
@@ -3552,10 +4385,12 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         if (state.get("page", std::string()) == "spectating") {
             if (const auto texts = state.find<json::array>("texts")) {
                 for (const auto& text : *texts) {
-                    if (text.get("text", std::string()) == "返回战场" && text.get("score", 0.0) >= .9 &&
-                        text.get("x", -1) >= 0 && text.get("x", -1) < 110 && text.get("y", -1) >= 120 &&
-                        text.get("y", -1) < 490) {
-                        if (!ctrler()->click(Point(text.get("x", 0) + 20, text.get("y", 0) + 10))) {
+                    const spa::TextObservation control { text.get("text", std::string()),
+                                                         text.get("score", 0.0),
+                                                         text.get("x", -1),
+                                                         text.get("y", -1) };
+                    if (spa::joint_teammate_return_control(control)) {
+                        if (!ctrler()->click(Point(control.x + 20, control.y + 10))) {
                             return false;
                         }
                         break;
@@ -3600,7 +4435,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
             // The observer already recognized this modal from one frame.
             // Do not OCR the same region before every ordinary action.
-            const auto control = spa::ready_confirmation_control(modal_texts, m_spending_reviewed);
+            const bool confirm_ready = m_spending_reviewed || m_unreadable_joint_round_ready_issued;
+            const auto control = spa::ready_confirmation_control(modal_texts, confirm_ready);
             if (!control) {
                 if (!sleep(300)) {
                     return false;
@@ -3608,13 +4444,13 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 continue;
             }
             spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/ready_confirmation_resume"), false);
-            if (!ctrler()->click(Point(control->x + 20, control->y + 10)) || !sleep(m_spending_reviewed ? 1000 : 300)) {
+            if (!ctrler()->click(Point(control->x + 20, control->y + 10)) || !sleep(confirm_ready ? 1000 : 300)) {
                 continue;
             }
-            auto receipt =
-                basic_info_with_what(m_spending_reviewed ? "SPARoundReadyConfirmed" : "SPARoundReadyCancelled");
+            auto receipt = basic_info_with_what(confirm_ready ? "SPARoundReadyConfirmed" : "SPARoundReadyCancelled");
             receipt["details"] = json::object { { "source", "page_observer" },
                                                 { "spending_reviewed", m_spending_reviewed },
+                                                { "joint_fallback_ready", m_unreadable_joint_round_ready_issued },
                                                 { "round_known", false },
                                                 { "fresh_observation_required", true } };
             callback(AsstMsg::SubTaskExtraInfo, receipt);
@@ -3627,11 +4463,12 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                                              current_round == m_last_observed_automated_battle_round + 1
                                                          ? std::optional(0)
                                                          : std::nullopt;
+            const bool adjacent_preparation = m_last_economy_round > 0 && current_round == m_last_economy_round + 1;
             m_last_economy_round = current_round;
             m_shopping_complete = false;
             m_shop_review_after_replacements = false;
             m_reviewed_funding_quote.reset();
-            m_shop_reviewed_last_ordinary_coin = false;
+            m_last_coin_equipment_quotes.clear();
             m_purchase_reserved_after_sale.reset();
             m_bench_funding_pair.reset();
             m_spending_reviewed = false;
@@ -3640,15 +4477,55 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             // Clear transient failures at this authoritative HUD transition,
             // not later by comparing an already-updated policy round.
             m_auto_deploy_blocked_names.clear();
+            m_auto_deploy_unchanged_drop_cells.clear();
             m_auto_deploy_suppressed_round = -1;
             m_policy.shop_frozen_this_round = false;
+            m_policy.earlier_round_life_loss = adjacent_preparation ? m_policy.last_round_life_loss : -1;
             m_policy.last_round_life_loss = -1;
             if (state.get("life_known", false)) {
                 const int life = state.get("life", 0);
-                if (m_previous_round_life) {
+                if (adjacent_preparation && m_previous_round_life) {
                     m_policy.last_round_life_loss = std::max(0, *m_previous_round_life - life);
                 }
                 m_previous_round_life = life;
+            }
+            else {
+                m_previous_round_life.reset();
+            }
+            m_policy.primary_with_retained_clean_growth.clear();
+            m_recent_ursus_expired_layers = 0;
+            const auto preceding_battle = std::exchange(m_primary_pact_battle_baseline, std::nullopt);
+            if (preceding_battle && current_round == preceding_battle->round + 1 && !state.get("contradictory", true) &&
+                state.get("life_known", false) && state.get("life", -1) > 0) {
+                const int after = state.get("pact_layers", preceding_battle->pact, -1);
+                if (preceding_battle->pact == "乌萨斯" && preceding_battle->later_battle_layers) {
+                    m_recent_ursus_expired_layers = spa::observed_ursus_expiring_layers(
+                        preceding_battle->layers,
+                        *preceding_battle->later_battle_layers,
+                        after);
+                    if (m_recent_ursus_expired_layers > 0) {
+                        auto observed = basic_info_with_what("SPAUrsusTemporaryLayersExpired");
+                        observed["details"] =
+                            json::object { { "round", current_round },
+                                           { "battle_round", preceding_battle->round },
+                                           { "layers_before_battle", preceding_battle->layers },
+                                           { "layers_during_battle", *preceding_battle->later_battle_layers },
+                                           { "layers_next_preparation", after },
+                                           { "expired_layers_lower_bound", m_recent_ursus_expired_layers } };
+                        callback(AsstMsg::SubTaskExtraInfo, observed);
+                    }
+                }
+                if (state.get("life", -1) == preceding_battle->life && preceding_battle->layers < after &&
+                    after <= 999) {
+                    m_policy.primary_with_retained_clean_growth = preceding_battle->pact;
+                    auto evidence = basic_info_with_what("SPAPrimaryPactCleanGrowthObserved");
+                    evidence["details"] = json::object {
+                        { "round", current_round },           { "battle_round", preceding_battle->round },
+                        { "pact", preceding_battle->pact },   { "layers_before_battle", preceding_battle->layers },
+                        { "layers_next_preparation", after }, { "observed_durability", preceding_battle->life }
+                    };
+                    callback(AsstMsg::SubTaskExtraInfo, evidence);
+                }
             }
             if (m_policy.last_round_life_loss > 5) {
                 auto pressure = basic_info_with_what("SPAEarlyBoardPressure");
@@ -3746,6 +4623,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // operator names in the card row.  This prevents ordinary bounty
         // choices from being routed through the elite selector.
         bool inferred_promotion_window = false;
+        bool inferred_beacon_window = false;
         if (m_pending_promotion.empty() && m_pending_pact_recruitment.empty() &&
             (state.get("page", std::string()) == "bounty_selection" ||
              state.get("page", std::string()) == "preparation")) {
@@ -3777,10 +4655,16 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             int free_slots = 0;
             // Most ordinary shops have no free cards. Reuse the observer's
             // texts as a cheap prefilter before running three numeric OCRs.
-            if (card_names.size() >= 2 && (reward_overlay || possible_free_slots.size() >= 2)) {
+            if (m_auto_run && m_pending_tactical_recruitment.empty() &&
+                (reward_overlay || !possible_free_slots.empty() || m_equipment_candidates.contains("信标") ||
+                 m_pending_beacon_use)) {
+                inferred_beacon_window = spa::observe_beacon_reward_hand(ctrler()->get_image());
+            }
+            if (!inferred_beacon_window && card_names.size() >= 2 &&
+                (reward_overlay || possible_free_slots.size() >= 2)) {
                 const auto promotion_image = ctrler()->get_image();
                 for (int slot = 0; slot < 3; ++slot) {
-                    if (spa::shop_number(promotion_image, Rect(1038 - slot * 162, 510, 24, 30)) == 0) {
+                    if (spa::shop_card_price(promotion_image, slot, true) == 0) {
                         ++free_slots;
                     }
                 }
@@ -3796,6 +4680,58 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                                      { "run_victory_verified", false } };
                 callback(AsstMsg::SubTaskExtraInfo, detected);
             }
+        }
+        const bool pending_beacon_window = m_pending_promotion_reward && m_pending_promotion_reward->beacon_reward;
+        if (pending_beacon_window || inferred_beacon_window) {
+            if (m_pending_beacon_use) {
+                m_policy.round = m_pending_beacon_use->get("round", m_policy.round);
+            }
+            if (handle_promotion_page(false, true)) {
+                m_promotion_retry_count = 0;
+                continue;
+            }
+            if (++m_promotion_retry_count >= 4) {
+                if (lifecycle) {
+                    lifecycle->note_input_reconciliation("SPABeaconChoiceDeferred");
+                }
+                spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/beacon_choice_deferred"), false);
+                return false;
+            }
+            if (!sleep(300)) {
+                return false;
+            }
+            continue;
+        }
+        if (m_pending_beacon_use && !m_beacon_recount_pending) {
+            // Allow the free window one fresh observation before probing
+            // whether the previous touch left both physical sources intact.
+            if (++m_promotion_retry_count >= 2 && state.get("page", std::string()) == "preparation" &&
+                handle_beacon_equipment(state, true)) {
+                m_promotion_retry_count = 0;
+                continue;
+            }
+            if (m_promotion_retry_count >= 3 || !sleep(300)) {
+                if (lifecycle) {
+                    lifecycle->note_input_reconciliation("SPABeaconContactDeferred");
+                }
+                spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/beacon_contact_deferred"), false);
+                return false;
+            }
+            continue;
+        }
+        if (m_beacon_recount_pending && !inferred_promotion_window && m_pending_promotion.empty() &&
+            state.get("page", std::string()) == "preparation") {
+            if (reconcile_beacon_reward_roster(state)) {
+                m_promotion_retry_count = 0;
+                continue;
+            }
+            if (++m_promotion_retry_count >= 2) {
+                if (lifecycle) {
+                    lifecycle->note_input_reconciliation("SPABeaconRosterDeferred");
+                }
+                return false;
+            }
+            continue;
         }
         if (!m_pending_tactical_recruitment.empty() && state.get("page", std::string()) == "preparation") {
             // The tactics overlay can interrupt a pending field verification.
@@ -3957,6 +4893,15 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             callback(AsstMsg::SubTaskExtraInfo, terminal);
             return true;
         }
+        if (page_name == "instruction_replacement") {
+            if (handle_instruction_replacement(state)) {
+                continue;
+            }
+            if (lifecycle) {
+                lifecycle->note_input_reconciliation("SPAStrategyInstructionUnverified");
+            }
+            return false;
+        }
         if (page_name == "bounty_selection" || page_name == "equipment_supply" || page_name == "tactical_decision") {
             const int after_round = std::max(m_policy.round, m_resume_after_round);
             if (handle_reward_page(after_round)) {
@@ -3972,6 +4917,42 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 return false;
             }
             continue;
+        }
+        if (m_mode == "joint" && page_name == "battle") {
+            m_unreadable_joint_round_ready_issued = false;
+        }
+        if (m_mode == "joint" && page_name == "preparation" && m_auto_run && !m_decision_only && !m_round_only &&
+            !m_stop_before_battle && !m_stop_after_deployment && !m_movement_only && !m_verify_layout_identities &&
+            !state.get("contradictory", true) && !state.get("round_known", false) &&
+            state.get("remaining_deployment_known", false) && !state.get("remaining_deployment_inferred", false) &&
+            state.get("preparation_seconds_remaining_known", false) && observation_started &&
+            !m_unreadable_joint_round_ready_issued && !m_pending_spatial_orientation && !m_pending_field_replacement &&
+            !m_pending_cash_equipment && !m_pending_direct_promotion && !m_pending_promotion_reward &&
+            m_pending_promotion.empty() && m_pending_pact_recruitment.empty() && m_unreconciled_sale.empty()) {
+            const int age = static_cast<int>(
+                std::chrono::ceil<std::chrono::seconds>(spa::PreparationDeadline::Clock::now() - *observation_started)
+                    .count());
+            const int remaining = state.get("preparation_seconds_remaining", 0) - age;
+            if (spa::joint_ready_without_round_number(remaining, state.get("remaining_deployment", -1))) {
+                if (const auto texts = state.find<json::array>("texts")) {
+                    for (const auto& text : *texts) {
+                        const int x = text.get("x", -1), y = text.get("y", -1);
+                        if (text.get("text", std::string()) != "准备就绪" || text.get("score", 0.0) < .95 || x < 1100 ||
+                            x >= 1220 || y < 80 || y >= 135) {
+                            continue;
+                        }
+                        m_unreadable_joint_round_ready_issued = ctrler()->click(Point(x + 30, y + 9));
+                        auto receipt = basic_info_with_what("SPAJointFallbackReadyIssued");
+                        receipt["details"] = json::object { { "round_known", false },
+                                                            { "seconds_remaining", remaining },
+                                                            { "input_issued", m_unreadable_joint_round_ready_issued },
+                                                            { "battle_seen", false } };
+                        callback(AsstMsg::SubTaskExtraInfo, receipt);
+                        break;
+                    }
+                }
+                continue;
+            }
         }
         if (state.get("page", std::string()) != "preparation" || !state.get("funds_known", false) ||
             !state.get("round_known", false) || state.get("contradictory", true)) {
@@ -3998,7 +4979,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             m_pending_promotion.empty() && m_pending_pact_recruitment.empty() && m_unreconciled_sale.empty() &&
             state.get("remaining_deployment_known", false) && !state.get("remaining_deployment_inferred", false) &&
             spa::joint_ready_reserves_remaining_time(joint_seconds, state.get("remaining_deployment", -1));
-        if (joint_clock_recheck || (joint_seconds && *joint_seconds <= 8 && !prioritize_joint_ready)) {
+        if (joint_clock_recheck ||
+            (joint_seconds && *joint_seconds <= spa::JointReadyReserveSeconds && !prioritize_joint_ready)) {
             // Stop new transactions, not cancellation or observation of an
             // already issued spatial transaction. Never fall through to new
             // preparation actions even when this reconciliation succeeds.
@@ -4068,6 +5050,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         }
         json::array shop_scan;
         bool bench_capacity_full = false;
+        bool bench_overflow = false;
         for (const auto& text : *texts) {
             const auto name = text.get("text", std::string());
             const int x = text.get("x", -1);
@@ -4079,9 +5062,9 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             if (text.get("score", 0.0) < 0.85) {
                 continue;
             }
-            if (spa::bench_capacity_warning({ name, text.get("score", 0.0), x, y })) {
-                bench_capacity_full = true;
-            }
+            const spa::TextObservation token { name, text.get("score", 0.0), x, y };
+            bench_capacity_full |= spa::bench_capacity_warning(token);
+            bench_overflow |= spa::bench_overflow_warning(token);
             if (x < 300 && y < 70) {
                 std::smatch level;
                 if (m_mode == "quick" && name == "极速模拟") {
@@ -4137,6 +5120,10 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         if (m_pending_spatial_orientation && handle_spatial_reorientation(state)) {
             continue;
         }
+        if (m_auto_run && !m_round_only && !m_decision_only && !prioritize_joint_ready &&
+            handle_private_fund(state, image)) {
+            continue;
+        }
         m_policy.observed_pact_layers.clear();
         if (const auto values = state.find<json::object>("pact_layers")) {
             for (const auto& [pact, value] : *values) {
@@ -4158,24 +5145,83 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // changes are batched after shopping, except when capacity or cash
         // prevents another transaction. An issued replacement is reconciled
         // immediately; it must never be stranded behind this scheduling gate.
+        // The red warning also appears when a scheduled equipment grant has nowhere to go.
+        // Check the bench independently before it can authorize an overflow sale.
         const bool confirmed_full_bench =
             bench_capacity_full || (!m_bench_recount_pending && m_policy.bench_occupied == 10);
+        const bool overflow_needs_space =
+            bench_overflow && confirmed_full_bench && m_last_overflow_sale_round != preparation_round;
+        const bool review_equipment_overflow =
+            bench_overflow && !confirmed_full_bench &&
+            spa::strategy_grants_preparation_equipment(effective_strategy_id(), preparation_round);
         const int available_funds = state.get("funds", -1);
         const int free_field_slots = state.get("remaining_deployment", -1);
+        // A new deployment can reveal a pact's counter for the first time.
+        // Reuse the next preparation observation, after updating pact layers.
+        if (m_shopping_complete && available_funds == 1 && !used_cached_deployment_observation &&
+            !prioritize_joint_ready && !m_pending_field_replacement && !m_pending_spatial_orientation &&
+            state.get("round_known", false) && state.get("funds_known", false) &&
+            state.get("remaining_deployment_known", false) && !m_bench_recount_pending &&
+            (m_policy.bench_occupied == 0 || free_field_slots == 0) && !m_last_coin_equipment_quotes.empty() &&
+            m_last_coin_equipment_reopened_round != preparation_round &&
+            (m_mode != "joint" ||
+             m_joint_preparation_deadline
+                     .observe(preparation_round, std::nullopt, spa::PreparationDeadline::Clock::now())
+                     .value_or(0) >= 30)) {
+            const auto quotes = std::exchange(m_last_coin_equipment_quotes, {});
+            const auto [assignment_context, recipients] = equipment_assignment_inputs();
+            auto candidate = spa::choose_equipment_assignment(assignment_context, quotes, recipients);
+            std::optional<spa::IdentityTagTarget> tag_target;
+            if (!candidate.found && std::ranges::find(quotes, "随身身份牌") != quotes.end()) {
+                tag_target = spa::choose_identity_tag_target(
+                    m_policy.primary_pact,
+                    m_policy.support_pacts,
+                    m_policy.disabled_pacts,
+                    m_policy.observed_pact_layers,
+                    recipients,
+                    true);
+                if (tag_target) {
+                    candidate = { true, "随身身份牌", tag_target->recipient, 42 };
+                }
+            }
+            if (candidate.found) {
+                m_last_coin_equipment_reopened_round = preparation_round;
+                m_last_coin_review_after_deployment_round = -1;
+                m_shopping_complete = false;
+                m_spending_reviewed = false;
+                m_spending_reason.clear();
+                auto review = basic_info_with_what("SPAShopReviewReopenedForNewEquipmentRecipient");
+                review["details"] = json::object { { "round", preparation_round },
+                                                   { "equipment", candidate.equipment },
+                                                   { "recipient", candidate.recipient },
+                                                   { "funds", available_funds },
+                                                   { "recipient_pact", tag_target ? tag_target->pact : "" },
+                                                   { "shop_offers_require_fresh_observation", true } };
+                callback(AsstMsg::SubTaskExtraInfo, review);
+            }
+        }
         const bool equipment_capacity_blocked = m_equipment_capacity_blocked_round == state.get("round", 0);
+        const bool boss_preparation = is_boss_preparation(state);
+        const bool joint_early_boss_layout =
+            boss_preparation && m_auto_run && !m_round_only && !m_decision_only && m_policy.dynamic_decision_mode &&
+            m_joint_boss_spatial_reviewed_round != preparation_round && !m_pending_field_replacement &&
+            !m_pending_spatial_orientation && !m_pending_promotion_reward && !m_pending_cash_equipment &&
+            !m_pending_direct_promotion && m_pending_promotion.empty() && m_pending_pact_recruitment.empty() &&
+            m_unreconciled_sale.empty() && spa::joint_early_boss_layout_window(joint_seconds, free_field_slots) &&
+            m_auto_deploy_positions.size() == static_cast<size_t>(8 - free_field_slots);
         const bool field_finalization = m_shopping_complete || available_funds == 0;
         const bool promotion_due =
             m_pending_direct_promotion && !m_direct_promotion_observed_rounds.contains(preparation_round) &&
             (m_pending_direct_promotion->get("effect_timing", std::string()) == "on_equip" ||
              (m_pending_direct_promotion->get("effect_timing", std::string()) == "next_round_start" &&
               preparation_round > m_pending_direct_promotion->get("contact_round", -1)));
-        const bool field_work_due =
-            field_finalization || confirmed_full_bench || equipment_capacity_blocked || promotion_due;
-        // The joint deadline can consume an entire opening with purchases
-        // alone. Put a small starting board on the field while there is time.
-        const bool joint_opening_deployment = m_mode == "joint" && m_auto_deploy && !field_finalization &&
-                                              preparation_round >= 1 && preparation_round <= 3 && free_field_slots >= 6 &&
-                                              m_policy.bench_occupied > 0 && !m_bench_recount_pending;
+        const bool field_work_due = field_finalization || confirmed_full_bench || equipment_capacity_blocked ||
+                                    review_equipment_overflow || promotion_due;
+        // Ensure there is a defender before shopping on an empty opening
+        // board. Once one is deployed, review the shop before other deployments.
+        const bool joint_opening_deployment =
+            m_mode == "joint" && m_auto_deploy && !field_finalization && preparation_round >= 1 &&
+            preparation_round <= 3 && free_field_slots == 8 && m_policy.bench_occupied > 0 && !m_bench_recount_pending;
         // Clearing equipment space does not free a bench slot. Defer
         // ordinary scans and assignments until the bench trade is resolved.
         const bool prioritize_bench_space = confirmed_full_bench && available_funds > 0 && !field_finalization &&
@@ -4189,7 +5235,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         const bool resume_funding_pair = m_bench_funding_pair && m_bench_funding_pair->round == preparation_round &&
                                          m_bench_funding_pair->funds == available_funds;
         const bool defer_ordinary_equipment = prioritize_bench_space || resume_funded_purchase || resume_funding_pair;
-        const bool ordinary_equipment_due = field_finalization || equipment_capacity_blocked;
+        const bool ordinary_equipment_due =
+            field_finalization || equipment_capacity_blocked || review_equipment_overflow;
         auto scheduling = basic_info_with_what("SPAPreparationSchedulingObserved");
         scheduling["details"] = json::object {
             { "run_id", m_run_id },
@@ -4197,10 +5244,13 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             { "funds", available_funds },
             { "phase",
               m_pending_field_replacement  ? "reconcile_field_transaction"
-              : prioritize_joint_ready    ? "submit_joint_ready"
+              : prioritize_joint_ready     ? "submit_joint_ready"
+              : joint_early_boss_layout    ? "prepare_boss_formation"
+              : overflow_needs_space       ? "resolve_bench_overflow"
               : field_finalization         ? "finalize_formation"
               : confirmed_full_bench       ? "make_bench_space"
               : equipment_capacity_blocked ? "make_equipment_space"
+              : review_equipment_overflow  ? "review_granted_equipment"
                                            : "shop" },
             { "free_field_slots", free_field_slots },
             { "free_bench_slots",
@@ -4208,6 +5258,9 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             { "shopping_complete", m_shopping_complete },
             { "bench_capacity_full", confirmed_full_bench },
             { "bench_capacity_source", bench_capacity_full ? "live_warning" : "reconciled_roster" },
+            { "bench_overflow_warning", bench_overflow },
+            { "review_granted_equipment_for_overflow", review_equipment_overflow },
+            { "bench_overflow_sale_round", m_last_overflow_sale_round },
             { "equipment_capacity_known", equipment_capacity_blocked },
             { "equipment_capacity_full", equipment_capacity_blocked ? json::value(true) : json::value(nullptr) },
             { "deadline_emergency", nullptr },
@@ -4229,33 +5282,65 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         else if (state.get("preparation_seconds_remaining_known", false)) {
             const int remaining = state.get("preparation_seconds_remaining", -1);
             scheduling["details"]["preparation_seconds_remaining"] = remaining;
-            scheduling["details"]["deadline_emergency"] = remaining <= 8;
+            scheduling["details"]["deadline_emergency"] = remaining <= spa::JointReadyReserveSeconds;
         }
         const bool time_for_board_maintenance = m_mode != "joint" ||
                                                 !state.get("preparation_seconds_remaining_known", false) ||
                                                 state.get("preparation_seconds_remaining", 0) > 25;
         scheduling["details"]["time_for_board_maintenance"] = time_for_board_maintenance;
         callback(AsstMsg::SubTaskExtraInfo, scheduling);
-        // Shopping and immediate cash items share this spending horizon. An
-        // unreadable boss health bar must not strand consumable funds in the
-        // scheduled boss preparation.
-        const bool boss_preparation =
-            preparation_round > 0 && (state.get("preparation_boss_bar_visible", false) ||
-                                      (m_spatial_boss_phase && m_spatial_boss_phase_round == preparation_round) ||
-                                      (state.get("round_known", false) && m_expected_boss_round > 0 &&
-                                       preparation_round >= m_expected_boss_round));
-        if (m_auto_run && field_work_due && time_for_board_maintenance) {
-            // A scheduled boss still needs a grid in this preparation. A
-            // missing measured attack area alone does not justify repeated
-            // registration unless the current HUD actually shows a boss.
+        if (joint_early_boss_layout) {
+            // Start the boss formation while there is still time for held-map
+            // recognition and verified moves. Shop transactions may consume
+            // the rest of the preparation window.
+            if (m_joint_boss_spatial_probe_round != preparation_round &&
+                (m_spatial_snapshot_round != preparation_round || !m_spatial_boss_phase ||
+                 m_spatial_boss_phase_round != preparation_round)) {
+                m_joint_boss_spatial_probe_round = preparation_round;
+                refresh_spatial_grid_snapshot(state, true, true);
+                continue; // Registration may change the shop view.
+            }
+            if (m_spatial_snapshot_round == preparation_round && m_spatial_boss_phase &&
+                m_spatial_boss_phase_round == preparation_round && handle_spatial_reorientation(state)) {
+                continue;
+            }
+            m_joint_boss_spatial_reviewed_round = preparation_round;
+        }
+        const bool full_solo_field =
+            m_mode == "independent" && free_field_slots == 0 && m_auto_deploy_positions.size() == 8;
+        const bool verify_resumed_full_field = full_solo_field && m_field_checkpoint_loaded;
+        // Boss terrain can change at the round transition. Register it before
+        // pricing a swap or buying a weapon for this full formation.
+        const bool verify_boss_field_before_shopping = full_solo_field && boss_preparation && available_funds > 0 &&
+                                                       !m_shopping_complete &&
+                                                       m_spatial_snapshot_round != preparation_round;
+        if (m_auto_run && (field_work_due || verify_resumed_full_field || verify_boss_field_before_shopping) &&
+            time_for_board_maintenance) {
+            // Refresh stale geometry and retry an unresolved visible boss.
+            // A current opening target can already guide the formation.
             const bool needs_round_projection =
                 m_spatial_snapshot_round != preparation_round && (boss_preparation || m_pending_direct_promotion);
-            const bool needs_visible_boss_region = boss_preparation && m_boss_attackable_round != preparation_round &&
-                                                   state.get("preparation_boss_bar_visible", false);
+            const bool needs_visible_boss_region = !needs_round_projection && boss_preparation &&
+                                                   state.get("preparation_boss_bar_visible", false) &&
+                                                   boss_opening_target(preparation_round).cells.empty();
             refresh_spatial_grid_snapshot(
                 state,
                 needs_round_projection || needs_visible_boss_region,
                 field_finalization && boss_preparation && needs_round_projection);
+            if (verify_boss_field_before_shopping && m_spatial_snapshot_round == preparation_round) {
+                // Registration can change the shop's expanded state. Refresh
+                // the quotes on the next observation before buying anything.
+                auto registered = basic_info_with_what("SPABossShopFieldRegistered");
+                registered["details"] = json::object { { "round", preparation_round },
+                                                       { "funds", available_funds },
+                                                       { "map_id", m_spatial_map_id },
+                                                       { "fresh_shop_observation_required", true } };
+                callback(AsstMsg::SubTaskExtraInfo, registered);
+                continue;
+            }
+            if (verify_resumed_full_field && !m_field_checkpoint_loaded) {
+                continue;
+            }
         }
         if (m_auto_run && field_work_due && reconcile_direct_promotion_equipment(state)) {
             continue;
@@ -4272,32 +5357,77 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
             continue;
         }
-        // A full-field swap sends the outgoing operator back to the bench.
-        // Finish the shop's sale and purchase decisions before starting one.
-        if (m_auto_run && ((field_finalization && time_for_board_maintenance) || m_pending_field_replacement) &&
-            handle_full_field_replacement(state)) {
+        if (m_auto_run && overflow_needs_space && free_field_slots == 0 && m_policy.bench_occupied > 0 &&
+            !m_pending_field_replacement && !m_pending_spatial_orientation && !m_pending_direct_promotion &&
+            time_for_board_maintenance && !prioritize_joint_ready &&
+            handle_full_bench_sale(state, 0, nullptr, nullptr, nullptr, nullptr, true)) {
             continue;
         }
-        const auto use_known_equipment = [&] {
-            if (m_auto_run && !resume_funded_purchase && !prioritize_joint_ready &&
-                (handle_cash_equipment(state, boss_preparation) || handle_delayed_cash_equipment(state) ||
-                 handle_pact_recruitment_equipment(state) ||
-                 (field_work_due && handle_direct_promotion_equipment(state)))) {
-                return true;
-            }
+        const bool beacon_bench_space_known =
+            !m_bench_recount_pending && m_policy.bench_occupied >= 0 && m_policy.bench_occupied < 10;
+        if (m_auto_run && (!bench_overflow || (review_equipment_overflow && beacon_bench_space_known)) &&
+            !prioritize_joint_ready && !resume_funded_purchase && !resume_funding_pair &&
+            handle_beacon_equipment(state)) {
+            continue;
+        }
+        if (m_auto_run && m_pending_field_replacement && handle_full_field_replacement(state)) {
+            continue;
+        }
+        const auto use_known_consumables = [&] {
+            return m_auto_run && !resume_funded_purchase && !prioritize_joint_ready &&
+                   (handle_cash_equipment(state, boss_preparation) || handle_delayed_cash_equipment(state) ||
+                    handle_pact_recruitment_equipment(state) ||
+                    (field_work_due && handle_direct_promotion_equipment(state)));
+        };
+        const auto equip_for_lineup = [&] {
             return m_auto_run && ordinary_equipment_due && time_for_board_maintenance && !defer_ordinary_equipment &&
                    !prioritize_joint_ready && handle_persistent_equipment(state);
         };
         // A blocked purchase can resume as soon as one known item is
         // equipped. A broad scan is needed only if the known items fail to help.
-        if (equipment_capacity_blocked && use_known_equipment()) {
+        if (equipment_capacity_blocked && (use_known_consumables() || equip_for_lineup())) {
             continue;
         }
-        if (field_work_due && !defer_ordinary_equipment && !prioritize_joint_ready &&
+        // A sole purchased item can be identified during assignment. Leave
+        // discovery pending for unknown or additional visible inventory.
+        if (m_auto_run && m_mode != "joint" && !boss_preparation && ordinary_equipment_due &&
+            time_for_board_maintenance && !defer_ordinary_equipment && !equipment_capacity_blocked &&
+            available_funds == 0 && m_policy.bench_occupied == 0 && !m_bench_recount_pending &&
+            m_equipment_inventory_dirty && !m_equipment_inventory_scan_rounds.contains(preparation_round) &&
+            m_equipment_candidates.size() == 1) {
+            const auto& equipment = *m_equipment_candidates.begin();
+            if (m_persistent_equipment_preparation.has_unassigned_purchase(equipment)) {
+                const auto hint = equipment_source_hint(equipment);
+                const auto visible = spa::equipment_inventory_candidates(image);
+                if (visible.size() == 1 && spa::stable_equipment_source({ hint.x, hint.y }, visible) &&
+                    equip_for_lineup()) {
+                    auto deferred = basic_info_with_what("SPAEquipmentDiscoveryDeferredForAssignment");
+                    deferred["details"] = json::object { { "round", preparation_round },
+                                                         { "visible_source_candidates", visible.size() },
+                                                         { "source_identity_inferred", false } };
+                    callback(AsstMsg::SubTaskExtraInfo, deferred);
+                    continue;
+                }
+            }
+        }
+        const bool defer_summon_discovery = m_summon_inventory_refresh_round == preparation_round;
+        if (field_work_due && !defer_ordinary_equipment && !prioritize_joint_ready && !defer_summon_discovery &&
             refresh_equipment_inventory(state)) {
             continue;
         }
-        if (!equipment_capacity_blocked && use_known_equipment()) {
+        if (!equipment_capacity_blocked && use_known_consumables()) {
+            continue;
+        }
+        // Recruiting and promotion equipment can change the lineup before its first swap.
+        if (m_auto_run && field_finalization && time_for_board_maintenance && !m_pending_field_replacement &&
+            handle_full_field_replacement(state)) {
+            continue;
+        }
+        if (defer_summon_discovery && field_work_due && !defer_ordinary_equipment && !prioritize_joint_ready &&
+            refresh_equipment_inventory(state)) {
+            continue;
+        }
+        if (!equipment_capacity_blocked && equip_for_lineup()) {
             continue;
         }
         if (m_shop_review_after_replacements && !prioritize_joint_ready) {
@@ -4387,7 +5517,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // Keep scanning the rest of the bench in this same preparation phase;
         // suppressing the entire round left a full bench beside unused
         // deployment slots and eventually caused avoidable life loss.
-        m_policy.selected_strategy_id = m_selected_strategy_id;
+        m_policy.selected_strategy_id = effective_strategy_id();
         const std::string opening_gift = m_selected_strategy_id == "band_mech" ? "“暴躁铁皮”" : "";
         // A strategy gift is a discovery hint, not a fabricated owned copy.
         // The named deployment must still verify its live bench identity,
@@ -4661,7 +5791,13 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 !m_auto_deploy_used_cells.contains(std::pair<int, int> { safe_target.x, safe_target.y });
             options["safe_target_x"] = safe_target.x;
             options["safe_target_y"] = safe_target.y;
-            options["excluded_deploy_points"] = deployment_point_snapshot();
+            auto excluded_points = deployment_point_snapshot();
+            for (const auto& [x, y] : m_auto_deploy_unchanged_drop_cells) {
+                if (excluded_points.size() < 100) {
+                    excluded_points.emplace_back(json::object { { "x", x }, { "y", y } });
+                }
+            }
+            options["excluded_deploy_points"] = std::move(excluded_points);
             options["role_aware_deployment"] = true;
             options["primary_pact"] = m_policy.primary_pact;
             options["primary_active"] = m_policy.primary_locked_after_activation;
@@ -4690,7 +5826,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                          m_committed_facings.contains(point)
                                              ? std::string(1, m_committed_facings.at(point))
                                              : std::string() },
-                                       { "field_pose_verified", m_verified_field_pose_points.contains(point) } });
+                                       { "field_pose_verified", m_verified_field_pose_points.contains(point) },
+                                       { "added_pacts", field_added_pacts(name) } });
                 }
             }
             options["placement_units"] = std::move(placement_units);
@@ -4715,11 +5852,31 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             options["funds"] = state.get("funds", -1);
             options["remaining_deployment"] = state.get("remaining_deployment", -1);
             spa::SwapTaskPlugin deploy(m_callback, m_inst, TaskType);
-            deploy.use_bench_identity_hints(m_inventory_operator_hints);
+            deploy.use_bench_identity_hints(
+                m_inventory_operator_hints,
+                inventory_operator_contact(*pending, state.get("round", -1)));
             deploy.set_retry_times(0);
             deploy.set_task_id(m_task_id);
             deploy.set_task_ptr(this);
             const bool configured = deploy.configure(options);
+            if (configured && m_mode == "independent" && m_policy.dynamic_decision_mode &&
+                !is_boss_preparation(state) && !m_policy.primary_locked_after_activation &&
+                m_policy.primary_pact != "阿戈尔" && effective_strategy_id() != "band_amedic") {
+                deploy.set_initial_deployment_model(
+                    [this](const spa::GridPlacementMember& member) -> std::optional<spa::DeploymentUnit> {
+                        const auto owned = m_policy.owned.find(member.name);
+                        const auto forms =
+                            owned == m_policy.owned.end() ? std::nullopt : spa::owned_form_counts(owned->second);
+                        const auto stats = forms && (forms->initial == 0 || forms->elite == 0)
+                                               ? spa::season_combat_stats(member.name, forms->elite > 0)
+                                               : std::nullopt;
+                        if (!stats) {
+                            return std::nullopt;
+                        }
+                        const std::vector<spa::BoardCell> range(stats->basic_range.begin(), stats->basic_range.end());
+                        return describe_deployed_unit(member, range, 0.0);
+                    });
+            }
             if (configured && !m_field_checkpoint_loaded && m_growth_population_poses == m_auto_deploy_positions &&
                 m_population_grid_members.size() == m_auto_deploy_positions.size()) {
                 deploy.set_registered_grid_context(
@@ -4729,6 +5886,12 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
             if (!configured || !deploy.run()) {
                 const auto rejected = deploy.rejected_drop_target();
+                const auto unchanged_drop = deploy.unchanged_preparation_drop_target();
+                // One alternate-cell attempt per preparation. Keep these coordinates
+                // out of the checkpoint because the next round can change the board.
+                const bool retry_unchanged_drop = auto_target && unchanged_drop &&
+                                                  m_auto_deploy_unchanged_drop_cells.empty() &&
+                                                  m_auto_deploy_used_cells.size() < 100;
                 if (auto_target) {
                     // A failed guarded drag does not occupy the cell. Keep it
                     // eligible for the next fresh map scan; only successful
@@ -4740,8 +5903,20 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     if (rejected) {
                         m_auto_deploy_used_cells.emplace(rejected->x, rejected->y);
                     }
+                    if (unchanged_drop) {
+                        m_auto_deploy_unchanged_drop_cells.emplace(unchanged_drop->x, unchanged_drop->y);
+                        auto evidence = basic_info_with_what("SPADeploymentDropReturnedToPreparation");
+                        evidence["details"] =
+                            json::object { { "name", deploy.selected_name() },
+                                           { "round", state.get("round", -1) },
+                                           { "input_x", unchanged_drop->x },
+                                           { "input_y", unchanged_drop->y },
+                                           { "same_preparation_verified", true },
+                                           { "retry_another_cell", retry_unchanged_drop } };
+                        callback(AsstMsg::SubTaskExtraInfo, evidence);
+                    }
                 }
-                if (m_policy.basic_mode && !rejected) {
+                if ((m_policy.basic_mode || (auto_target && unchanged_drop)) && !rejected && !retry_unchanged_drop) {
                     // A failed identity/green-cell/direction reconciliation
                     // must not reopen the same bench card forever.  Defer it
                     // for this run checkpoint and let the fixed shop/round
@@ -4880,6 +6055,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 });
                 if (deploy.field_pose_verified()) {
                     m_verified_field_pose_points.insert(accepted_position);
+                    note_summon_owner_deployment(state.get("round", -1), actual_name);
                     if (const auto facing = deploy.committed_facing()) {
                         m_committed_facings[accepted_position] = *facing;
                     }
@@ -4986,7 +6162,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // A zero wallet goes straight to lineup finalization; a free recruit
         // can still supply a better lineup before that route skips shopping.
         if (m_auto_run && !m_round_only && !m_decision_only && m_mode == "independent" &&
-            m_selected_strategy_id == "band_ursus" && available_funds == 0 &&
+            effective_strategy_id() == "band_ursus" && available_funds == 0 &&
             !m_preparation_instruction_attempts.contains(preparation_round) && spa::active_strategy_ready(image)) {
             const auto pacts = spa::operator_pacts();
             std::vector<spa::RosterUnit> roster;
@@ -5010,7 +6186,9 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 continue;
             }
         }
-        const bool layout_due = !prioritize_joint_ready &&
+        // A verified last-coin refresh still needs its one offer review before Ready.
+        const bool review_probed_shop = available_funds == 0 && m_last_coin_freeze_probe_round == preparation_round;
+        const bool layout_due = !prioritize_joint_ready && !review_probed_shop &&
                                 (!m_auto_run || m_shopping_complete || state.get("funds", -1) == 0 || m_movement_only ||
                                  m_verify_layout_identities);
         if (!layout_due) {
@@ -5109,19 +6287,34 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 handle_spatial_reorientation(state)) {
                 continue;
             }
-            if (!prioritize_joint_ready && boss_preparation && (m_shopping_complete || state.get("funds", -1) == 0)) {
-                review_boss_opening_coverage(state);
-            }
             if (!prioritize_joint_ready && (m_shopping_complete || available_funds == 0) &&
                 handle_preparation_summons(state)) {
                 continue;
             }
             if (m_auto_run && !prioritize_joint_ready && (m_shopping_complete || state.get("funds", -1) == 0) &&
-                (handle_temporary_elite_instruction(state) || handle_fear_trap_instruction(state))) {
+                (handle_temporary_elite_instruction(state) || handle_fear_trap_instruction(state) ||
+                 handle_revival_instruction(state))) {
                 continue;
             }
             const bool configured_layout = m_layout_supplied;
+            const int reviewed_round = state.get("round", -1);
+            const bool registered_layout = has_registered_deployment_review(reviewed_round, boss_preparation);
+            const bool grid_reused = registered_layout && m_spatial_snapshot_round != reviewed_round;
             const auto review = spa::review_deployment(m_layout_units, m_layout_lanes, m_deployable_cells);
+            const auto air_routes = registered_layout && !boss_preparation
+                                        ? registered_regulation_air_routes(reviewed_round, grid_reused)
+                                        : spa::AirRoutes {};
+            const auto air_review = spa::review_air_routes(m_layout_units, air_routes);
+            json::array registered_positions;
+            if (registered_layout) {
+                for (const auto& unit : m_layout_units) {
+                    registered_positions.emplace_back(
+                        json::object { { "name", unit.id },
+                                       { "col", unit.cell.first },
+                                       { "row", unit.cell.second },
+                                       { "committed_facing", unit.facing_known ? std::string(1, unit.facing) : "" } });
+                }
+            }
             json::array lanes;
             for (const auto& lane : review.lanes) {
                 json::array healing;
@@ -5136,17 +6329,39 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 for (const auto& problem : lane.problems) {
                     problems.emplace_back(problem);
                 }
+                json::value gate_guard;
+                if (!boss_preparation && (registered_layout || configured_layout) && lane.nominal_gate_guard_cell) {
+                    const auto guard =
+                        std::ranges::find(m_layout_units, *lane.nominal_gate_guard_cell, &spa::DeploymentUnit::cell);
+                    if (guard != m_layout_units.end()) {
+                        gate_guard = json::object { { "name", guard->id },
+                                                    { "col", guard->cell.first },
+                                                    { "row", guard->cell.second } };
+                    }
+                }
                 lanes.emplace_back(
-                    json::object { { "lane", lane.lane },
-                                   { "blocker", lane.blocker },
-                                   { "block_capacity", lane.block_capacity },
-                                   { "healers", std::move(healing) },
-                                   { "damage_support", std::move(output) },
-                                   { "approach_cells_covered", lane.covered_approach_cells },
-                                   { "approach_cells_required", lane.required_approach_cells },
-                                   { "has_supported_reserve", lane.has_supported_reserve },
-                                   { "ready", lane.ready },
-                                   { "problems", std::move(problems) } });
+                    json::object {
+                        { "lane", lane.lane },
+                        { "blocker", lane.blocker },
+                        { "block_capacity", lane.block_capacity },
+                        { "modeled_path_count", lane.modeled_path_count },
+                        { "coverage_limited_by_alternate_path", lane.coverage_limited_by_alternate_path },
+                        { "healers", std::move(healing) },
+                        { "damage_support", std::move(output) },
+                        { "approach_cells_covered", lane.covered_approach_cells },
+                        { "modeled_engagement_attack_weight", lane.engagement_attack_weight },
+                        { "approach_cells_available", lane.available_approach_cells },
+                        { "approach_cells_required", lane.required_approach_cells },
+                        { "has_gate_reserve",
+                          !boss_preparation && (registered_layout || configured_layout) && lane.has_gate_reserve },
+                        { "has_single_block_gate_guard",
+                          !boss_preparation && (registered_layout || configured_layout) &&
+                              lane.has_single_block_gate_guard },
+                        { "nominal_gate_guard", std::move(gate_guard) },
+                        { "has_supported_reserve", lane.has_supported_reserve },
+                        { "supported_reserve_block_capacity", lane.supported_reserve_block_capacity },
+                        { "ready", lane.ready },
+                        { "problems", std::move(problems) } });
             }
             json::array problems;
             for (const auto& problem : review.problems) {
@@ -5155,6 +6370,11 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             auto layout_info = basic_info_with_what("SPAAutomationLayoutReview");
             layout_info["details"] =
                 json::object { { "complete", review.complete },
+                               { "round", reviewed_round },
+                               { "boss_preparation", boss_preparation },
+                               { "map_id", registered_layout ? m_spatial_map_id : "" },
+                               { "registered_positions", std::move(registered_positions) },
+                               { "modeled_weakest_lane_attack_weight", review.weakest_lane_attack_weight },
                                { "static_constraints_met", review.static_constraints_met },
                                { "unique_route_block_capacity", review.unique_route_block_capacity },
                                { "balanced_block_capacity", review.balanced_block_capacity },
@@ -5163,10 +6383,20 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                { "lanes", std::move(lanes) },
                                { "problems", std::move(problems) },
                                { "pose_source",
-                                 m_dynamic_layout_observed ? "registered_field_grid" : "configured_coordinates" },
-                               { "vision_positions_verified", m_dynamic_layout_observed },
+                                 registered_layout   ? "registered_field_grid"
+                                 : configured_layout ? "configured_coordinates"
+                                                     : "unknown" },
+                               { "vision_positions_verified", registered_layout },
+                               { "registered_grid_reused", grid_reused },
                                { "enemy_paths_observed", false },
-                               { "routes_from_client_terrain", m_dynamic_layout_observed },
+                               { "routes_from_client_terrain", registered_layout },
+                               { "air_template_routes", air_routes.size() },
+                               { "uncovered_air_approaches", air_review.uncovered_approaches },
+                               { "uncovered_air_exits", air_review.uncovered_exits },
+                               { "air_exits_without_backup", air_review.exits_without_backup },
+                               { "air_waypoints_covered", air_review.covered_waypoints },
+                               { "weakest_air_sampled_attack_weight", air_review.weakest_sampled_attack_weight },
+                               { "total_air_sampled_attack_weight", air_review.total_sampled_attack_weight },
                                { "battle_authorized", false } };
             callback(AsstMsg::SubTaskExtraInfo, layout_info);
             const auto proposal = m_layout_supplied
@@ -5256,7 +6486,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // reviewed balance instead of being trapped waiting for zero.
         const bool equipment_discount_window =
             m_auto_run && !m_round_only && !m_decision_only && m_policy.dynamic_decision_mode &&
-            m_selected_strategy_id == "band_price" &&
+            effective_strategy_id() == "band_price" &&
             (m_mode != "joint" || state.get("preparation_seconds_remaining", 0) >= 30);
         const bool review_free_equipment = equipment_discount_window && !m_shopping_complete &&
                                            state.get("funds", -1) == 0 &&
@@ -5272,6 +6502,19 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                           state.get("funds", -1),
                                           m_spending_reviewed,
                                           m_spending_reason)) {
+            std::vector<spa::RosterUnit> battle_roster;
+            battle_roster.reserve(m_policy.owned.size());
+            for (const auto& [name, unit] : m_policy.owned) {
+                battle_roster.push_back({ name, unit.deployed, field_added_pacts(name), unit.elite });
+            }
+            const auto battle_formation = spa::evaluate_formation(
+                battle_roster,
+                spa::operator_pacts(),
+                spa::pact_requirements(),
+                spa::enabled_formation_pacts(m_enabled_core_pacts, m_policy.disabled_pacts));
+            const bool boss_attack_geometry_confirmed =
+                boss_preparation && !prioritize_joint_ready &&
+                review_boss_opening_coverage(state, battle_formation.active_pacts);
             if (m_stop_before_battle) {
                 auto prepared = basic_info_with_what("SPAPreparationCompletedBeforeBattle");
                 prepared["details"] = json::object { { "run_id", m_run_id },
@@ -5293,16 +6536,6 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             // evidence, not an opening hard gate.  A normal run must be able
             // to spend its early rounds with bridge operators and let later
             // shop levels provide the real layer engine and terminal carry.
-            std::vector<spa::RosterUnit> battle_roster;
-            battle_roster.reserve(m_policy.owned.size());
-            for (const auto& [name, unit] : m_policy.owned) {
-                battle_roster.push_back({ name, unit.deployed, field_added_pacts(name), unit.elite });
-            }
-            const auto battle_formation = spa::evaluate_formation(
-                battle_roster,
-                spa::operator_pacts(),
-                spa::pact_requirements(),
-                spa::enabled_formation_pacts(m_enabled_core_pacts, m_policy.disabled_pacts));
             const bool primary_active_for_battle =
                 battle_formation.complete &&
                 std::find(
@@ -5366,6 +6599,20 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             const auto reviewed = configured_layout
                                       ? spa::review_deployment(m_layout_units, m_layout_lanes, m_deployable_cells)
                                       : spa::DeploymentReview {};
+            if (m_auto_run && m_mode == "independent" && m_policy.dynamic_decision_mode && boss_preparation &&
+                !boss_attack_geometry_confirmed) {
+                auto reconcile = basic_info_with_what("SPABossFormationReconciliationRequired");
+                reconcile["details"] = json::object { { "round", preparation_round },
+                                                      { "roster", roster_snapshot() },
+                                                      { "field_positions", field_position_snapshot() },
+                                                      { "battle_authorized", false } };
+                callback(AsstMsg::SubTaskExtraInfo, reconcile);
+                spa::save_evidence(ctrler()->get_image(), utils::path("debug/SPA/boss_formation_unresolved"), false);
+                if (lifecycle) {
+                    lifecycle->note_input_reconciliation("SPABossFormationReconciliationRequired");
+                }
+                return false;
+            }
             // A setup receipt with a verified formation is already a valid
             // game-side layout.  Static lane review is required only when the
             // caller supplied a coordinate layout for us to validate.
@@ -5432,7 +6679,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 observed_deployed == 0 && m_auto_run && !m_round_only && m_mode != "joint" &&
                 !state.get("remaining_deployment_inferred", false) && state.get("funds", -1) == 0 &&
                 !m_bench_recount_pending && !bench_capacity_full && m_policy.bench_occupied == 0 &&
-                battle_roster.empty() && spa::strategy_defers_opening_income(m_selected_strategy_id, preparation_round);
+                battle_roster.empty() &&
+                spa::strategy_defers_opening_income(effective_strategy_id(), preparation_round);
             if (observed_deployed <= 0 && !deferred_income_empty_opening) {
                 auto blocked = basic_info_with_what("SPAAutomationBattleBlocked");
                 blocked["details"] =
@@ -5501,7 +6749,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                    { "battle_authorized", false } };
                 callback(AsstMsg::SubTaskExtraInfo, blocked);
                 m_spending_reviewed = true;
-                m_spending_reason = spa::round_balance_review_reason(m_selected_strategy_id, state.get("funds", -1));
+                m_spending_reason = spa::round_balance_review_reason(effective_strategy_id(), state.get("funds", -1));
                 if (!sleep(250)) {
                     return false;
                 }
@@ -5536,6 +6784,11 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 }
                 continue;
             }
+            const bool registered_layout =
+                layout_due && has_registered_deployment_review(preparation_round, boss_preparation);
+            const auto observed_layout =
+                registered_layout ? spa::review_deployment(m_layout_units, m_layout_lanes, m_deployable_cells)
+                                  : reviewed;
             auto authorized = basic_info_with_what("SPAAutomationBattleAuthorized");
             authorized["details"] =
                 json::object { { "round", state.get("round", -1) },
@@ -5543,24 +6796,34 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                { "remaining_deployment", state.get("remaining_deployment", -1) },
                                { "bench_occupied", m_policy.bench_occupied },
                                { "deployment_deferred_count", static_cast<int>(m_auto_deploy_blocked_names.size()) },
-                               { "static_constraints_met", layout_ready },
+                               { "layout_ready", layout_ready },
+                               { "static_constraints_known", observed_layout.complete },
+                               { "static_constraints_met",
+                                 observed_layout.complete ? json::value(observed_layout.static_constraints_met)
+                                                          : json::value(nullptr) },
+                               { "field_checkpoint_revalidation_pending", m_field_checkpoint_loaded },
+                               { "registered_grid_reused",
+                                 registered_layout && m_spatial_snapshot_round != preparation_round },
                                { "layout_source",
-                                 m_phase_one_game_layout
-                                     ? "phase_one_game_formation"
-                                     : (configured_layout ? "configured_coordinates" : "setup_receipt") },
+                                 registered_layout         ? "registered_field_grid"
+                                 : configured_layout       ? "configured_coordinates"
+                                 : m_phase_one_game_layout ? "phase_one_game_formation"
+                                                           : "setup_receipt" },
                                { "primary_activation_verified", primary_active_for_battle },
                                { "primary_roles_verified", primary_roles.complete() },
                                { "joint_deadline_ready_priority", prioritize_joint_ready },
+                               { "shop_review_completed", m_shopping_complete },
                                { "deferred_income_empty_opening", deferred_income_empty_opening },
                                { "combat_strength_verified", false },
                                { "battle_authorized", true } };
             callback(AsstMsg::SubTaskExtraInfo, authorized);
             round.track_primary_pact(m_policy.primary_pact);
-            round.allow_joint_emote_probe(m_joint_emote_probe);
-            const bool round_ok = round.run();
-            m_joint_emote_probe = m_joint_emote_probe && !round.joint_emote_probe_attempted();
-            m_lifecycle_battle_seen = m_lifecycle_battle_seen || round.battle_seen();
             const int fought_round = state.get("round", -1);
+            if (m_joint_emote_probe) {
+                round.set_joint_emote_budget(m_joint_emote_budget);
+            }
+            const bool round_ok = round.run();
+            m_lifecycle_battle_seen = m_lifecycle_battle_seen || round.battle_seen();
             if (m_mode == "joint" && fought_round > 0 && round.next_round() == fought_round + 1) {
                 auto& observed = m_policy.observed_teammate_core_pacts;
                 std::erase_if(observed, [fought_round](const auto& item) {
@@ -5572,6 +6835,20 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
             if (round_ok && round.battle_seen()) {
                 m_last_observed_automated_battle_round = fought_round;
+            }
+            if (m_mode == "independent" && round_ok && fought_round > 0 && round.battle_seen() &&
+                (round.next_round() == fought_round + 1 || round.post_battle_choice_seen()) &&
+                primary_active_for_battle && state.get("life_known", false) && !state.get("contradictory", true)) {
+                const auto before = m_policy.observed_pact_layers.find(m_policy.primary_pact);
+                const int life = state.get("life", -1);
+                if (before != m_policy.observed_pact_layers.end() && before->second >= 0 && before->second <= 999 &&
+                    life > 0) {
+                    m_primary_pact_battle_baseline = PrimaryPactBattleBaseline { m_policy.primary_pact,
+                                                                                 fought_round,
+                                                                                 before->second,
+                                                                                 life,
+                                                                                 round.latest_primary_layers() };
+                }
             }
             if (round_ok && fought_round > 0 && round.battle_seen() &&
                 (round.next_round() == fought_round + 1 || round.post_battle_choice_seen()) &&
@@ -5726,17 +7003,17 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
 
         // Deployment, movement and round transitions do not depend on unrelated shop prices.
         for (const auto& text : *texts) {
-            const auto name = text.get("text", std::string());
             const int x = text.get("x", -1);
             const int y = text.get("y", -1);
-            if (text.get("score", 0.0) < 0.85) {
+            if (text.get("score", 0.0) < 0.85 || y < 630 || y > 690) {
                 continue;
             }
+            const std::string name(spa::canonical_shop_card_name(text.get("text", std::string())));
             if (m_blocked_purchases.contains({ state.get("round", -1), name }) ||
                 (m_pending_direct_promotion && m_pending_direct_promotion->get("operator", std::string()) == name)) {
                 continue;
             }
-            if (y >= 630 && y <= 690 && catalog.contains(name)) {
+            if (catalog.contains(name)) {
                 const auto slot = spa::shop_column_from_right(x);
                 if (!slot) {
                     // A transient OCR coordinate on one card must not end a
@@ -5744,15 +7021,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     // observation retry it.
                     continue;
                 }
-                auto price = spa::shop_number(image, Rect(1050 - *slot * 162, 515, 24, 25));
-                // Free reward cards center the zero badge 12 px left of the
-                // paid shop badge.  The purchase plugin already uses that
-                // geometry for price 0; probe it here as a bounded fallback
-                // so phase one buys the free card instead of refreshing past
-                // an actionable offer.
-                if (!price) {
-                    price = spa::shop_number(image, Rect(1038 - *slot * 162, 515, 24, 25));
-                }
+                const auto price = spa::shop_card_price(image, *slot);
                 if (!price) {
                     shop_scan.emplace_back(
                         json::object { { "name", name },
@@ -5775,7 +7044,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                    { "price", *price },
                                    { "catalog_match", true } });
             }
-            else if (y >= 630 && y <= 690 && !name.empty()) {
+            else if (!name.empty()) {
                 const auto& profiles = spa::equipment_profiles();
                 const auto profile =
                     std::find_if(profiles.begin(), profiles.end(), [&](const auto& item) { return item.name == name; });
@@ -5791,7 +7060,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     scanned["price_unknown"] = true;
                     if (const auto slot = spa::shop_column_from_right(x)) {
                         scanned["slot"] = *slot;
-                        if (const auto price = spa::equipment_shop_price(image, *slot)) {
+                        if (const auto price = spa::shop_card_price(image, *slot)) {
                             scanned["price"] = *price;
                             scanned["price_unknown"] = false;
                             auto priced = *profile;
@@ -5828,8 +7097,38 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         const int round = state.get("round", -1);
         m_strategy_context.round = round;
         m_policy.round = round;
+        // The HUD-only observer can miss the free badges of a synthesis
+        // reward while the expanded shop scan reads all three prices. Route
+        // that hand through the selector before any purchase, upgrade or refresh.
+        const auto& visible_operator_offers = confirmed_full_bench ? capacity_blocked_offers : offers;
+        if (equipment_slots.empty() && spa::is_promotion_reward_hand(visible_operator_offers)) {
+            if (m_promotion_retry_count == 0) {
+                auto reward = basic_info_with_what("SPAPromotionWindowDetected");
+                reward["details"] = json::object { { "round", round },
+                                                   { "free_price_slots", 3 },
+                                                   { "source_known", false },
+                                                   { "price_source", "expanded_shop_scan" } };
+                callback(AsstMsg::SubTaskExtraInfo, reward);
+            }
+            if (handle_promotion_page()) {
+                m_promotion_retry_count = 0;
+                continue;
+            }
+            if (++m_promotion_retry_count >= 8) {
+                if (lifecycle) {
+                    lifecycle->note_input_reconciliation("SPAPromotionDeferred");
+                }
+                spa::save_evidence(image, utils::path("debug/SPA/promotion_pending"), false);
+                return false;
+            }
+            if (!sleep(400)) {
+                return false;
+            }
+            continue;
+        }
         m_policy.current_life = state.get("life_known", false) ? state.get("life", -1) : -1;
         m_policy.boss_preparation = boss_preparation;
+        m_policy.mimetic_material_available = m_equipment_candidates.contains("拟态物质");
         m_policy.growth_scenario_horizon_round = m_expected_boss_round;
         m_policy.allow_freeze = !boss_preparation;
         // Freeze persists in the game UI across observations and may carry
@@ -5847,42 +7146,55 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
         }
         m_policy.free_refreshes = state.get("free_refreshes", 0);
+        const int refresh_quote = state.get("paid_refresh_price", 0);
+        m_policy.observed_paid_refresh_price = state.get("paid_refresh_price_known", false) && refresh_quote > 0
+                                                   ? std::optional(refresh_quote)
+                                                   : std::nullopt;
         m_policy.deployed_population =
             state.get("remaining_deployment_known", false) ? 8 - state.get("remaining_deployment", 8) : -1;
         int blockers = 0, ranged = 0, healers = 0;
-        bool has_anti_air_recruit = false;
+        int anti_air_recruits = 0;
+        bool has_healer_recruit = false;
         const bool deployment_vacancy = m_policy.deployed_population >= 0 && m_policy.deployed_population < 8;
         for (const auto& [name, unit] : m_policy.owned) {
-            if (!has_anti_air_recruit && (unit.deployed || (deployment_vacancy && unit.copies > 0))) {
-                has_anti_air_recruit = spa::operator_can_attack_air(name);
+            if (unit.deployed || (deployment_vacancy && (unit.copies > 0 || unit.elite))) {
+                anti_air_recruits += spa::operator_can_attack_air(name);
+            }
+            const auto role = spa::operator_placement_role(name);
+            if (role == spa::PlacementRole::Healer &&
+                (unit.deployed || (deployment_vacancy && (unit.copies > 0 || unit.elite)))) {
+                has_healer_recruit = true;
             }
             if (!unit.deployed) {
                 continue;
             }
-            const auto role = spa::operator_placement_role(name);
             const int count = std::max(1, static_cast<int>(m_auto_deploy_positions.count(name)));
             blockers += role == spa::PlacementRole::Frontline ? count : 0;
             ranged += role == spa::PlacementRole::Ranged ? count : 0;
             healers += role == spa::PlacementRole::Healer ? count : 0;
         }
+        const bool has_anti_air_recruit = anti_air_recruits > 0;
+        m_policy.opening_anti_air_count = anti_air_recruits;
+        // The third independent regulation wave can saturate one early shooter.
+        m_policy.opening_anti_air_target =
+            m_mode == "independent" && m_difficulty >= 1 && m_difficulty <= 20 && round == 3 ? 2 : 1;
         m_policy.early_frontline_count = blockers;
         m_policy.early_board_ready = blockers >= 2 && m_policy.deployed_population >= 4;
         m_policy.early_board_scores.clear();
         m_policy.opening_anti_air_recruits.clear();
+        m_policy.opening_healer_recruits.clear();
         for (const auto& [name, pacts] : catalog) {
-            const bool fills_anti_air_gap = !has_anti_air_recruit && spa::operator_can_attack_air(name);
-            if (fills_anti_air_gap) {
+            const auto role = spa::operator_placement_role(name);
+            if (!has_healer_recruit && blockers >= 2 && role == spa::PlacementRole::Healer) {
+                m_policy.opening_healer_recruits.insert(name);
+            }
+            const bool can_attack_air = spa::operator_can_attack_air(name);
+            if (anti_air_recruits < m_policy.opening_anti_air_target && can_attack_air) {
                 m_policy.opening_anti_air_recruits.insert(name);
             }
             m_policy.early_board_scores.emplace(
                 name,
-                spa::early_recruit_score(
-                    spa::operator_placement_role(name),
-                    blockers,
-                    ranged,
-                    healers,
-                    fills_anti_air_gap,
-                    has_anti_air_recruit));
+                spa::early_recruit_score(role, blockers, ranged, healers, can_attack_air, has_anti_air_recruit));
         }
         if (m_policy.free_refreshes < 0) {
             return false;
@@ -5986,7 +7298,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             m_policy.committed_joint_primary_pact = m_policy.primary_pact;
         }
         if (m_dynamic_primary_pact) {
-            m_policy.selected_strategy_id = m_selected_strategy_id;
+            m_policy.selected_strategy_id = effective_strategy_id();
             const auto dynamic = spa::choose_dynamic_primary_pact(m_policy, offers, catalog, funds);
             if (m_mode == "joint" && dynamic.valid && m_policy.committed_joint_primary_pact.empty()) {
                 const auto selected = std::ranges::find(dynamic.ranking, dynamic.primary_pact, &spa::DynamicPactSignal::pact);
@@ -6143,14 +7455,21 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
 
         // Compute the current offers before both upgrade and purchase policy.
         m_policy.full_field_offer_improvements.clear();
+        m_policy.full_field_tier_only_offers.clear();
         m_policy.first_healer_replacement_offers.clear();
         m_policy.boss_damage_replacement_offers.clear();
         m_policy.boss_promotion_attack_gains.clear();
         if (m_policy.dynamic_decision_mode && m_policy.deployed_population == 8 && !m_pending_field_replacement) {
-            const auto [field, bench] = replacement_inputs();
+            auto [field, bench] = replacement_inputs();
             if (field.size() == 8) {
                 const auto opening = boss_opening_target(round);
-                const spa::ReplacementBossTargets boss { opening.cells, opening.movement_waypoints };
+                const spa::ReplacementBossTargets boss { opening.cells,
+                                                         opening.movement_waypoints,
+                                                         boss_preparation,
+                                                         opening.estimated_core_cells };
+                const auto geometries = replacement_receiver_geometries(field);
+                const auto air_routes = registered_regulation_air_routes(round, true);
+                const auto protected_lanes = replacement_lane_review(field, m_policy);
                 const bool healer_available = std::ranges::any_of(
                                                   field,
                                                   [](const auto& member) {
@@ -6161,6 +7480,44 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                                   return member.role == spa::PlacementRole::Healer;
                                               });
                 const auto& visible_operators = confirmed_full_bench ? capacity_blocked_offers : offers;
+                const auto screen_exchange = [&](const auto& lineup,
+                                                 const std::vector<spa::ReplacementMember>& candidates,
+                                                 bool purchase) {
+                    return m_failed_replacements.size() < 3
+                               ? spa::choose_replacement(
+                                     m_policy.primary_pact,
+                                     lineup,
+                                     candidates,
+                                     m_failed_replacements,
+                                     [&](const auto& candidate) {
+                                         return replacement_lineup_context_value(candidate, protected_lanes);
+                                     },
+                                     m_visited_replacement_lineups,
+                                     m_policy.disabled_pacts,
+                                     m_completed_replacement_exchanges,
+                                     boss,
+                                     m_unverified_replacement_receivers,
+                                     [&](const auto& incoming, const auto& outgoing) {
+                                         return replacement_preview_unavailable(
+                                             incoming,
+                                             outgoing,
+                                             geometries,
+                                             round,
+                                             purchase);
+                                     },
+                                     false,
+                                     air_routes)
+                               : spa::ReplacementChoice {};
+                };
+                spa::ReplacementChoice owned_reinforcement;
+                if (m_mode == "independent" && m_auto_run && !m_pending_spatial_orientation &&
+                    !m_purchase_reserved_after_sale && !m_bench_funding_pair && !m_bench_recount_pending &&
+                    !m_field_checkpoint_loaded && spa::has_urgent_field_reinforcement_window(m_policy)) {
+                    std::erase_if(bench, [&](const auto& member) {
+                        return m_unavailable_replacement_sources.contains(member.name);
+                    });
+                    owned_reinforcement = screen_exchange(field, bench, false);
+                }
                 for (const auto& offer : visible_operators) {
                     if (boss_preparation && (!boss.opening.empty() || !boss.waypoints.empty()) &&
                         m_auto_deploy_positions.count(offer.name) == 1 &&
@@ -6178,20 +7535,33 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                         }
                     }
                     const auto incoming = replacement_member(offer.name, spa::OwnedOperator { 1, false, false });
-                    const auto exchange =
-                        m_failed_replacements.size() < 3
-                            ? spa::choose_replacement(
-                                  m_policy.primary_pact,
-                                  field,
-                                  { incoming },
-                                  m_failed_replacements,
-                                  [this](const auto& lineup) { return replacement_lineup_context_value(lineup); },
-                                  m_visited_replacement_lineups,
-                                  m_policy.disabled_pacts,
-                                  m_completed_replacement_exchanges,
-                                  boss)
-                            : spa::ReplacementChoice {};
+                    auto exchange = screen_exchange(field, { incoming }, true);
+                    if (!confirmed_full_bench && !m_policy.owned.contains(offer.name) &&
+                        spa::owned_reinforcement_reserves_receiver(owned_reinforcement, exchange)) {
+                        // Evaluate a paid recruit on the remaining positions while the shop stays open.
+                        auto unreserved = field;
+                        for (auto& receiver : unreserved) {
+                            if (receiver.name == owned_reinforcement.outgoing && receiver.x == owned_reinforcement.x &&
+                                receiver.y == owned_reinforcement.y) {
+                                receiver.replaceable = false;
+                            }
+                        }
+                        exchange = screen_exchange(unreserved, { incoming }, true);
+                    }
                     m_policy.full_field_offer_improvements[offer.name] = exchange.found ? exchange.improvement : 0;
+                    if (m_mode == "independent" && exchange.found && exchange.improvement > 0 &&
+                        !exchange.restores_strategy_core && !exchange.heals_frontline && !boss_preparation) {
+                        const auto outgoing = std::ranges::find_if(field, [&](const auto& unit) {
+                            return unit.name == exchange.outgoing && unit.x == exchange.x && unit.y == exchange.y;
+                        });
+                        if (outgoing != field.end() && outgoing->route_membership_registered &&
+                            incoming.role != spa::PlacementRole::Unknown && incoming.role == outgoing->role &&
+                            spa::replacement_blocks_ground(incoming) == spa::replacement_blocks_ground(*outgoing) &&
+                            exchange.improvement <= (incoming.egir_material_tier - outgoing->egir_material_tier) *
+                                                        spa::ReplacementTierValue) {
+                            m_policy.full_field_tier_only_offers.insert(offer.name);
+                        }
+                    }
                     if (exchange.found && exchange.improvement > 0 && exchange.boss_attack_weight_gain > 0 &&
                         !m_policy.owned.contains(offer.name)) {
                         m_policy.boss_damage_replacement_offers.insert(offer.name);
@@ -6200,6 +7570,23 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                         !m_policy.owned.contains(offer.name)) {
                         m_policy.first_healer_replacement_offers.insert(offer.name);
                     }
+                }
+                if (confirmed_full_bench && owned_reinforcement.found &&
+                    spa::prefer_owned_urgent_reinforcement(
+                        m_policy,
+                        funds,
+                        visible_operators,
+                        catalog,
+                        owned_reinforcement.improvement) &&
+                    handle_full_field_replacement(state)) {
+                    auto evidence = basic_info_with_what("SPAOwnedReinforcementWindowUsed");
+                    evidence["details"] = json::object { { "round", round },
+                                                         { "funds_before_field_work", funds },
+                                                         { "bench_full", true },
+                                                         { "preferred_owned_candidate", owned_reinforcement.incoming },
+                                                         { "modeled_gain", owned_reinforcement.improvement } };
+                    callback(AsstMsg::SubTaskExtraInfo, evidence);
+                    continue;
                 }
             }
         }
@@ -6213,6 +7600,15 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             std::all_of(m_auto_deploy_positions.begin(), m_auto_deploy_positions.end(), [&](const auto& item) {
                 return m_verified_field_pose_points.contains(item.second);
             });
+        const bool stable_field_poses = field_poses_complete && !m_field_checkpoint_loaded &&
+                                        !m_bench_recount_pending && !m_pending_field_replacement &&
+                                        !m_pending_spatial_orientation;
+        m_policy.verified_field_copies.clear();
+        if (stable_field_poses) {
+            for (const auto& [name, pose] : m_auto_deploy_positions) {
+                ++m_policy.verified_field_copies[name];
+            }
+        }
         if (confirmed_full_bench && funds > 0 && field_poses_complete && field_population == 8 &&
             !m_field_checkpoint_loaded && !m_pending_spatial_orientation && !m_bench_recount_pending &&
             !m_purchase_reserved_after_sale && !resume_funding_pair && m_auto_run &&
@@ -6246,7 +7642,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             if (trade && handle_full_bench_sale(state, 0, &*trade)) {
                 continue;
             }
-            if (m_policy.primary_locked_after_activation && m_policy.allow_refresh &&
+            if (!boss_preparation && m_policy.primary_locked_after_activation && m_policy.allow_refresh &&
                 funds > m_policy.minimum_recruit_price && handle_full_bench_sale(state)) {
                 continue;
             }
@@ -6303,10 +7699,24 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     return primary_field_members.contains(member.first);
                 }));
         }
+        const auto victoria_tiers = field_poses_complete && m_policy.primary_pact == "维多利亚"
+                                        ? spa::victoria_tier_population(modeled_roster, catalog)
+                                        : std::nullopt;
+        const auto kazimierz_bench = stable_field_poses && m_policy.primary_pact == "卡西米尔"
+                                         ? reconciled_growth_bench_population(field_population)
+                                         : std::nullopt;
         json::object population_counts;
         for (const auto& [name, unit] : m_policy.owned) {
             if (unit.copies > 0 || unit.elite) {
                 spa::GrowthSource source { name, unit.elite, unit.deployed };
+                if (const auto count = m_policy.verified_field_copies.find(name);
+                    unit.deployed && count != m_policy.verified_field_copies.end() && count->second > 1) {
+                    const auto forms = spa::owned_form_counts(unit);
+                    if (forms && ((forms->initial >= count->second && forms->elite == 0) ||
+                                  (forms->elite >= count->second && forms->initial == 0))) {
+                        source.fixed_preparation_end_copies = count->second;
+                    }
+                }
                 if (m_policy.primary_pact == "乌萨斯" &&
                     (name == "烈夏" || name == "折桠" || name == "乌啾" || name == "塔露拉")) {
                     const auto forms = spa::owned_form_counts(unit);
@@ -6318,6 +7728,13 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 if (unit.deployed && field_poses_complete && !(unit.elite && unit.copies > 1)) {
                     if (name == "涤火杰西卡") {
                         source.eligible_population = equipped_population;
+                    }
+                    else if (name == "维娜·维多利亚" || name == "焰尾") {
+                        const auto forms = spa::owned_form_counts(unit);
+                        if (forms && (forms->initial == 0 || forms->elite == 0)) {
+                            source.elite = forms->elite > 0;
+                            source.eligible_population = name == "维娜·维多利亚" ? victoria_tiers : kazimierz_bench;
+                        }
                     }
                     else if (name == "罗比菈塔" && m_growth_population_poses == m_auto_deploy_positions) {
                         if (const auto count = m_row_growth_populations.find(name);
@@ -6413,6 +7830,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
               growth.ursus_cycle.minimum_temporary_layers_per_qualifying_defeat },
             { "ursus_converted_with_one_qualifying_defeat", growth.ursus_cycle.converted_with_one_qualifying_defeat },
             { "ursus_recent_battle_layer_increase_observed", m_last_ursus_battle_with_layer_growth == round - 1 },
+            { "ursus_recent_expired_layers_lower_bound", m_recent_ursus_expired_layers },
             { "ursus_one_defeat_scenario_available_for_replacement",
               m_policy.primary_pact == "乌萨斯" && primary_active_verified && round < m_expected_boss_round &&
                   m_policy.last_round_life_loss == 0 && m_last_ursus_battle_with_layer_growth == round - 1 },
@@ -6427,16 +7845,14 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         // This horizon is a planning scenario, never a verified future wave.
         // Use the current reconciled field and same-frame layer observation;
         // a checkpoint or pending mutation cannot justify a new reservation.
-        m_policy.growth_primary_active_verified = primary_active_verified && field_poses_complete &&
-                                                  !m_field_checkpoint_loaded && !m_bench_recount_pending &&
-                                                  !m_pending_field_replacement && !m_pending_spatial_orientation;
+        m_policy.growth_primary_active_verified = primary_active_verified && stable_field_poses;
         // Banking a spare coin is a purchase of an intentionally idle body,
         // not a deployment or an assumed future credit. Keep it out of an
         // incomplete/recovered board and out of a presently visible boss round.
-        const auto balance_retention = spa::round_balance_retention(m_selected_strategy_id, funds);
+        const auto balance_retention = spa::round_balance_retention(effective_strategy_id(), funds);
         const bool ordinary_balance_rule_known = balance_retention && !balance_retention->carries;
         m_policy.economy_scenario_horizon_round = m_expected_boss_round;
-        m_policy.one_coin_bank_allowed = ordinary_balance_rule_known && m_selected_strategy_id != "band_substitute" &&
+        m_policy.one_coin_bank_allowed = ordinary_balance_rule_known && effective_strategy_id() != "band_substitute" &&
                                          field_poses_complete && field_population == 8 && !m_field_checkpoint_loaded &&
                                          !m_bench_recount_pending && !m_pending_spatial_orientation &&
                                          state.get("free_refreshes_known", false) && m_failed_replacements.empty() &&
@@ -6482,6 +7898,8 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 m_bench_funding_pair.reset();
             }
         }
+        std::optional<spa::PreparationChoice> immediate_equipment;
+        std::optional<spa::PreparationChoice> reserved_refresh;
         if (m_policy.dynamic_decision_mode && state.get("upgrade_price_known", false) &&
             !m_purchase_reserved_after_sale && !m_bench_funding_pair &&
             !m_dynamic_upgrade_done_rounds.contains(round)) {
@@ -6491,27 +7909,152 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             std::optional<spa::ShopUpgradeHold> shop_hold;
             const bool upgrade_window_needed =
                 spa::should_upgrade_dynamic_shop(m_policy, funds, upgrade_price, offers, catalog, &shop_hold);
+            std::string equipment_recipient;
+            if (upgrade_window_needed && upgrade_price > 0 && m_mode == "independent" && m_auto_run &&
+                !m_decision_only && !boss_preparation && confirmed_full_bench && field_poses_complete &&
+                field_population == 8 && m_policy.current_life > 0 &&
+                m_policy.current_life <= m_policy.last_round_life_loss && !m_bench_recount_pending &&
+                !m_field_checkpoint_loaded && !m_pending_field_replacement && !m_pending_spatial_orientation &&
+                !equipment_offers.empty()) {
+                m_persistent_equipment_preparation.begin_round(round);
+                if (m_persistent_equipment_preparation.within_attempt_budget(false)) {
+                    const auto [context, recipients] = equipment_assignment_inputs();
+                    auto actionable_equipment = equipment_offers;
+                    std::erase_if(actionable_equipment, [&](const auto& quote) {
+                        return !equipment_slots.contains(quote.name) ||
+                               !m_persistent_equipment_preparation.may_try(quote.name);
+                    });
+                    const spa::EquipmentContext shop { .funds = funds,
+                                                       .round = round,
+                                                       .boss_round =
+                                                           m_expected_boss_round > 0 ? m_expected_boss_round : 20,
+                                                       .shop_level = current_level };
+                    const auto assignment = spa::choose_combat_equipment_before_upgrade(
+                        shop,
+                        upgrade_price,
+                        context,
+                        actionable_equipment,
+                        recipients,
+                        m_persistent_equipment_preparation.rejected_pairs());
+                    if (assignment.found) {
+                        const auto& quote = *std::ranges::find(
+                            actionable_equipment,
+                            assignment.equipment,
+                            &spa::EquipmentProfile::name);
+                        shop_hold = spa::ShopUpgradeHold {
+                            "Preserve an equipable combat purchase before a potentially fatal wave"
+                        };
+                        equipment_recipient = assignment.recipient;
+                        immediate_equipment = spa::PreparationChoice { spa::PreparationAction::Buy,
+                                                                       quote.name,
+                                                                       quote.price,
+                                                                       equipment_slots.at(quote.name),
+                                                                       shop_hold->reason,
+                                                                       m_policy.primary_pact,
+                                                                       false,
+                                                                       true };
+                    }
+                }
+            }
+            if (upgrade_window_needed && !immediate_equipment && m_mode == "independent" && m_auto_run &&
+                !m_decision_only && !boss_preparation && !m_equipment_candidates.contains("定期存折")) {
+                const auto passbook = std::ranges::find(equipment_offers, "定期存折", &spa::EquipmentProfile::name);
+                if (passbook != equipment_offers.end() && equipment_slots.contains(passbook->name) &&
+                    std::ranges::count(equipment_offers, passbook->name, &spa::EquipmentProfile::name) == 1 &&
+                    spa::reserve_passbook_before_upgrade(
+                        round,
+                        m_expected_boss_round,
+                        funds,
+                        upgrade_price,
+                        passbook->price) &&
+                    !equipment_assignment_inputs().second.empty()) {
+                    shop_hold = spa::ShopUpgradeHold {
+                        "Reserve the profitable passbook before an upgrade would exhaust its budget"
+                    };
+                    immediate_equipment = spa::PreparationChoice { spa::PreparationAction::Buy,
+                                                                   passbook->name,
+                                                                   passbook->price,
+                                                                   equipment_slots.at(passbook->name),
+                                                                   shop_hold->reason,
+                                                                   m_policy.primary_pact,
+                                                                   false,
+                                                                   true };
+                }
+            }
+            if (upgrade_window_needed && !immediate_equipment && m_mode == "independent" && m_auto_run &&
+                !m_decision_only && !boss_preparation && ordinary_balance_rule_known && stable_field_poses &&
+                m_policy.last_round_life_loss == 0 && !equipment_capacity_blocked && !m_pending_delayed_cash_equipment &&
+                !m_delayed_cash_equipment_attempted_rounds.contains(round) &&
+                !std::ranges::any_of(m_equipment_candidates, spa::is_deferred_cash_equipment)) {
+                const spa::EquipmentContext context { .funds = funds,
+                                                      .round = round,
+                                                      .boss_round = m_expected_boss_round,
+                                                      .target_deployed = true,
+                                                      .shop_level = current_level };
+                const auto toy = std::ranges::find_if(equipment_offers, [&](const auto& quote) {
+                    return equipment_slots.contains(quote.name) &&
+                           std::ranges::count(equipment_offers, quote.name, &spa::EquipmentProfile::name) == 1 &&
+                           spa::reserve_recurring_cash_before_upgrade(context, upgrade_price, quote);
+                });
+                if (toy != equipment_offers.end()) {
+                    const auto recipients = equipment_assignment_inputs().second;
+                    const auto target = std::ranges::find_if(recipients, spa::has_equipment_slot);
+                    if (target != recipients.end()) {
+                        shop_hold = spa::ShopUpgradeHold {
+                            "Buy the usable recurring-income toy before upgrading would make it unaffordable"
+                        };
+                        equipment_recipient = target->name;
+                        immediate_equipment = spa::PreparationChoice { spa::PreparationAction::Buy,
+                                                                       toy->name,
+                                                                       toy->price,
+                                                                       equipment_slots.at(toy->name),
+                                                                       shop_hold->reason,
+                                                                       m_policy.primary_pact,
+                                                                       false,
+                                                                       true };
+                    }
+                }
+            }
             if (shop_hold) {
+                if (shop_hold->reserved_refresh) {
+                    const auto& quote = *shop_hold->reserved_refresh;
+                    if (quote.free_refresh || m_policy.observed_paid_refresh_price == quote.price ||
+                        spa::paid_shop_refresh_price(image) == quote.price) {
+                        reserved_refresh = quote;
+                    }
+                }
                 if (shop_hold->next_round_upgrade_price) {
                     m_policy.shop_discount_wait_level = current_level;
                     m_policy.shop_discount_wait_round = round;
                 }
                 auto deferred = basic_info_with_what("SPAShopUpgradeTimingReviewed");
-                deferred["details"] =
-                    json::object { { "round", round },
-                                   { "primary_pact", m_policy.primary_pact },
-                                   { "shop_level", current_level },
-                                   { "funds", funds },
-                                   { "observed_upgrade_price", upgrade_price },
-                                   { "estimated_next_round_upgrade_price",
-                                     shop_hold->next_round_upgrade_price.value_or(-1) },
-                                   { "promotion_target", shop_hold->promotion_target },
-                                   { "promotion_recruit_budget", shop_hold->promotion_recruit_budget },
-                                   { "promotion_reward_tier", std::min(6, current_level + 1) },
-                                   { "reason", shop_hold->reason } };
+                deferred["details"] = json::object {
+                    { "round", round },
+                    { "primary_pact", m_policy.primary_pact },
+                    { "shop_level", current_level },
+                    { "funds", funds },
+                    { "observed_upgrade_price", upgrade_price },
+                    { "estimated_next_round_upgrade_price", shop_hold->next_round_upgrade_price.value_or(-1) },
+                    { "promotion_target", shop_hold->promotion_target },
+                    { "promotion_recruit_budget", shop_hold->promotion_recruit_budget },
+                    { "promotion_reward_tier", std::min(6, current_level + 1) },
+                    { "projected_refresh_layers_current_book",
+                      shop_hold->projected_refresh_layers_current_book
+                          ? json::value(*shop_hold->projected_refresh_layers_current_book)
+                          : json::value(nullptr) },
+                    { "projected_refresh_layers_after_upgrade",
+                      shop_hold->projected_refresh_layers_after_upgrade
+                          ? json::value(*shop_hold->projected_refresh_layers_after_upgrade)
+                          : json::value(nullptr) },
+                    { "reason", shop_hold->reason },
+                    { "refresh_reserved", reserved_refresh.has_value() },
+                    { "reserved_equipment", immediate_equipment ? immediate_equipment->name : std::string() },
+                    { "reserved_equipment_price", immediate_equipment ? immediate_equipment->price : -1 },
+                    { "planned_equipment_recipient", equipment_recipient }
+                };
                 callback(AsstMsg::SubTaskExtraInfo, deferred);
             }
-            if (upgrade_window_needed) {
+            if (upgrade_window_needed && !immediate_equipment) {
                 spa::ShopTaskPlugin upgrade(m_callback, m_inst, TaskType);
                 upgrade.set_fast_mode(m_policy.basic_mode || m_policy.dynamic_decision_mode);
                 upgrade.set_retry_times(0);
@@ -6558,7 +8101,9 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
         }
         m_reviewed_funding_quote.reset();
-        auto decision = spa::choose_preparation(m_policy, funds, offers, catalog);
+        auto decision = immediate_equipment ? *immediate_equipment
+                        : reserved_refresh  ? *reserved_refresh
+                                            : spa::choose_preparation(m_policy, funds, offers, catalog);
         bool purchase_reserved_after_sale = false;
         if (m_purchase_reserved_after_sale) {
             const auto& [sold_round, reserved] = *m_purchase_reserved_after_sale;
@@ -6696,6 +8241,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             auto fit = basic_info_with_what("SPAFullFieldOfferFit");
             fit["details"] = json::object { { "round", round },
                                             { "improvements", std::move(improvements) },
+                                            { "tier_only_candidates", m_policy.full_field_tier_only_offers },
                                             { "first_healer_candidates", m_policy.first_healer_replacement_offers },
                                             { "boss_damage_candidates", m_policy.boss_damage_replacement_offers },
                                             { "boss_promotion_attack_gains", m_policy.boss_promotion_attack_gains },
@@ -6713,11 +8259,11 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             return discount_ready && quoted_price > 0 ? quoted_price - 1 : quoted_price;
         };
         std::optional<spa::IdentityTagTarget> identity_tag_target;
+        std::vector<std::string> last_coin_equipment_quotes;
         if ((decision.action == spa::PreparationAction::Review || decision.action == spa::PreparationAction::Freeze ||
              before_refresh || decision.banked_value_purchase) &&
             (funds > 0 || review_free_equipment) && !equipment_offers.empty()) {
-            // Operators remain the first purchase. A reviewed, affordable
-            // persistent item is preferable to discarding the final coin.
+            // Recruit first. Recheck the last coin if a deployment makes a previously unusable offer useful.
             const auto [assignment_context, recipients] = equipment_assignment_inputs();
             if (!m_equipment_candidates.contains("随身身份牌") &&
                 (m_mode != "joint" || state.get("preparation_seconds_remaining", 0) >= 25)) {
@@ -6729,6 +8275,23 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     recipients,
                     (ordinary_balance_rule_known && funds == 1) || review_free_equipment);
             }
+            if (funds == 1 && ordinary_balance_rule_known && field_population >= 0 && field_population < 8 &&
+                m_policy.bench_occupied > 0 && !equipment_capacity_blocked &&
+                m_last_coin_equipment_reopened_round != round) {
+                for (const auto& offer : equipment_offers) {
+                    if (offer.price != 1) {
+                        continue;
+                    }
+                    const bool identity_tag_needs_recipient = offer.name == "随身身份牌" && !identity_tag_target &&
+                                                              !m_equipment_candidates.contains(offer.name);
+                    const bool persistent_gear_needs_recipient =
+                        !offer.consumable && offer.role != spa::EquipmentRole::Unknown &&
+                        !spa::choose_equipment_assignment(assignment_context, { offer.name }, recipients).found;
+                    if (identity_tag_needs_recipient || persistent_gear_needs_recipient) {
+                        last_coin_equipment_quotes.push_back(offer.name);
+                    }
+                }
+            }
             const auto pager_target = std::find_if(recipients.begin(), recipients.end(), [&](const auto& target) {
                 return spa::safe_pact_recruitment_recipient(
                     target.name,
@@ -6738,10 +8301,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             });
             const bool pager_usable = m_policy.primary_pact != "auto" && !m_policy.primary_pact.empty() &&
                                       m_policy.bench_occupied <= 8 && pager_target != recipients.end();
-            const auto toy_target = std::find_if(recipients.begin(), recipients.end(), [](const auto& target) {
-                return target.slots_known &&
-                       target.equipped.size() < static_cast<size_t>(spa::equipment_capacity(target.name, target.elite));
-            });
+            const auto toy_target = std::ranges::find_if(recipients, spa::has_equipment_slot);
             const int equipment_boss_round = state.get("preparation_boss_bar_visible", false) ||
                                                      (m_spatial_boss_phase && m_spatial_boss_phase_round == round)
                                                  ? round
@@ -6756,6 +8316,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             const auto profitable_toy_use_round = [&](const spa::EquipmentProfile& item,
                                                       int price) -> std::optional<int> {
                 if (toy_target == recipients.end() || m_expected_boss_round <= round ||
+                    (before_refresh && spa::next_wave_may_be_lethal(m_policy)) ||
                     m_equipment_candidates.contains(item.name) ||
                     (!delayed_cash_ready && !(hold_one_cash_toy && item.name == "见钱眼开玩偶"))) {
                     return std::nullopt;
@@ -6778,6 +8339,34 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                            !state.get("preparation_boss_bar_visible", false) &&
                                            !m_equipment_candidates.contains("博士投影") &&
                                            !m_direct_promotion_attempted_rounds.contains(round);
+            bool growth_letter_reserved = false;
+            if (before_refresh && !decision.free_refresh && ordinary_balance_rule_known && !boss_preparation &&
+                m_policy.last_round_life_loss == 0 && m_policy.growth_primary_active_verified &&
+                !m_equipment_candidates.contains("卫戍推荐信")) {
+                const auto letter = std::ranges::find(equipment_offers, "卫戍推荐信", &spa::EquipmentProfile::name);
+                if (letter != equipment_offers.end()) {
+                    const auto assignment =
+                        spa::choose_equipment_assignment(assignment_context, { letter->name }, recipients);
+                    const auto target = std::ranges::find(recipients, assignment.recipient, &spa::EquipmentRecipient::name);
+                    const spa::EquipmentContext context { .funds = funds,
+                                                          .round = round,
+                                                          .boss_round = m_expected_boss_round,
+                                                          .target_deployed = assignment.found,
+                                                          .primary_active = target != recipients.end() &&
+                                                                            target->active_primary_pact };
+                    auto quote = *letter;
+                    quote.price = prospective_equipment_price(letter->price);
+                    growth_letter_reserved = spa::prefer_growth_letter_before_refresh(
+                        context,
+                        quote,
+                        decision.expected_refresh_layers,
+                        layers);
+                }
+            }
+            const bool recent_leak_could_end_run =
+                m_mode == "independent" && !boss_preparation && m_policy.current_life > 0 &&
+                std::max(m_policy.last_round_life_loss, m_policy.earlier_round_life_loss) >= m_policy.current_life;
+            std::set<std::string> reserved_blocking_gear;
             std::erase_if(equipment_offers, [&](const auto& item) {
                 const int quoted_price = prospective_equipment_price(item.price);
                 const bool bank_coin = item.name == "盟约之币" && round < equipment_boss_round;
@@ -6795,9 +8384,22 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     (item.name == "谢拉格不融冰" || item.role == spa::EquipmentRole::SkillRecovery);
                 const bool uses_expiring_balance =
                     ordinary_balance_rule_known && quoted_price > 0 && quoted_price == funds && !decision.free_refresh;
+                const bool growth_letter = growth_letter_reserved && item.name == "卫戍推荐信";
+                bool blocking_gear = false;
+                if (before_refresh && recent_leak_could_end_run && quoted_price <= funds &&
+                    spa::equipment_base_block_delta(item.name) > 0 && !m_equipment_candidates.contains(item.name)) {
+                    const auto assignment =
+                        spa::choose_equipment_assignment(assignment_context, { item.name }, recipients);
+                    const auto target =
+                        std::ranges::find(recipients, assignment.recipient, &spa::EquipmentRecipient::name);
+                    blocking_gear = assignment.found && target != recipients.end() && target->frontline_contact;
+                    if (blocking_gear) {
+                        reserved_blocking_gear.insert(item.name);
+                    }
+                }
                 return (before_refresh && !refresh_strands_last_coin && !bank_coin && !pager && !reviewed_egir_blade &&
                         !toy && !projection && !passbook && !uses_expiring_balance && !boss_damage &&
-                        !freeze_equipment) ||
+                        !freeze_equipment && !growth_letter && !blocking_gear) ||
                        (item.consumable && !bank_coin && !pager && !toy && !projection && !tag && !passbook) ||
                        item.role == spa::EquipmentRole::Unknown ||
                        (!bank_coin && !pager && !toy && !projection && !tag && !passbook &&
@@ -6880,6 +8482,10 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                     : spa::is_deferred_cash_equipment(gear.name)
                         ? (delayed_cash_ready ? "Convert this purchase into future income with a verified toy use"
                                               : "Spend the final expiring coin on a second toy for a later preparation")
+                    : reserved_blocking_gear.contains(gear.name)
+                        ? "Add blocking to a verified lane contact before refreshing after a dangerous leak"
+                    : growth_letter_reserved && gear.name == "卫戍推荐信"
+                        ? "Secure an assignable growth letter before a lower-return paid refresh"
                     : refresh_strands_last_coin
                         ? "Buy usable equipment before a paid refresh leaves only one ordinary coin"
                     : before_refresh
@@ -6887,6 +8493,22 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                         : "Use remaining funds for reviewed equipment";
                 decision.is_equipment = true;
                 decision.banked_value_purchase = false;
+            }
+        }
+        if (m_mode == "independent" && m_auto_run && !boss_preparation &&
+            decision.action == spa::PreparationAction::Refresh && stable_field_poses && field_population == 8 &&
+            primary_activation_required == 3 && modeled_formation.complete && !primary_active_by_formation &&
+            !purchase_reserved_after_sale && !m_bench_funding_pair && m_policy.bench_occupied > 0 &&
+            m_policy.bench_occupied < 10 && m_failed_replacements.empty()) {
+            const int projected_layers = spa::project_first_refresh_layers_after_activation(m_policy);
+            if (projected_layers > 0 && handle_full_field_replacement(state, true)) {
+                auto reserved = basic_info_with_what("SPAPrimaryActivationBeforeFirstRefresh");
+                reserved["details"] = json::object { { "round", round },
+                                                     { "primary_pact", m_policy.primary_pact },
+                                                     { "projected_layers_if_activated", projected_layers },
+                                                     { "refresh_input_issued", false } };
+                callback(AsstMsg::SubTaskExtraInfo, reserved);
+                continue;
             }
         }
         const bool can_defer_shop_search =
@@ -6957,6 +8579,23 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                 };
             }
         }
+        const bool last_coin_freeze_probe =
+            m_mode == "independent" && m_auto_run && m_last_coin_freeze_probe_round != round &&
+            decision.action == spa::PreparationAction::Review && !offers.empty() && !confirmed_full_bench &&
+            last_coin_equipment_quotes.empty() && !resume_funded_purchase && !resume_funding_pair &&
+            !m_bench_recount_pending && !m_pending_field_replacement && !m_pending_spatial_orientation &&
+            spa::can_search_before_funds_expire(m_policy, funds) && spa::paid_shop_refresh_price(image) == 1;
+        if (last_coin_freeze_probe) {
+            decision = { spa::PreparationAction::Refresh,
+                         "刷新",
+                         1,
+                         -1,
+                         "Inspect one shop before the last coin expires; freeze only a scored offer",
+                         m_policy.primary_pact };
+        }
+        if (review_probed_shop) {
+            m_last_coin_freeze_probe_round = -1;
+        }
         const auto planned_support_pacts = spa::planning_support_pacts(m_policy, offers, catalog);
         auto info = basic_info_with_what("SPAAutomationDecision");
         info["details"] = json::object {
@@ -7006,8 +8645,12 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             { "free_refresh", decision.free_refresh },
             { "full_bench_refresh_quote_source", full_bench_refresh_quote_source },
             { "full_bench_refresh_attempts_before_decision", full_bench_attempts },
+            { "last_coin_freeze_probe", last_coin_freeze_probe },
+            { "review_of_last_coin_probe", review_probed_shop },
             { "banked_value_purchase", decision.banked_value_purchase },
             { "banking_board_verified", m_policy.one_coin_bank_allowed },
+            { "opening_anti_air_count", m_policy.opening_anti_air_count },
+            { "opening_anti_air_target", m_policy.opening_anti_air_target },
             { "economy_scenario_horizon_round", m_policy.economy_scenario_horizon_round },
             { "free_refreshes_remaining", m_policy.free_refreshes }
         };
@@ -7015,7 +8658,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         if (m_decision_only) {
             return true;
         }
-        if (m_auto_run && m_selected_strategy_id == "band_ursus" && !resume_funded_purchase && !resume_funding_pair &&
+        if (m_auto_run && effective_strategy_id() == "band_ursus" && !resume_funded_purchase && !resume_funding_pair &&
             !purchase_reserved_after_sale) {
             const bool primary_active = modeled_formation.complete &&
                                         std::ranges::find(modeled_formation.active_pacts, m_policy.primary_pact) !=
@@ -7092,15 +8735,14 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             m_spending_reviewed = true;
             m_spending_reason = confirmed_full_bench && funds > 0
                                     ? "Full bench has no verified safe trade. " +
-                                          spa::round_balance_review_reason(m_selected_strategy_id, funds)
-                                    : spa::round_balance_review_reason(m_selected_strategy_id, funds);
+                                          spa::round_balance_review_reason(effective_strategy_id(), funds)
+                                    : spa::round_balance_review_reason(effective_strategy_id(), funds);
             m_shopping_complete = true;
+            m_last_coin_equipment_quotes = std::move(last_coin_equipment_quotes);
             if (m_mode == "independent" && m_policy.dynamic_decision_mode && ordinary_balance_rule_known && funds > 0 &&
                 funding && funding->deficit == 1 && exact_funding_quote) {
                 m_reviewed_funding_quote = std::pair(round, funding->offer);
             }
-            m_shop_reviewed_last_ordinary_coin = m_policy.dynamic_decision_mode && funds == 1 &&
-                                                ordinary_balance_rule_known && m_policy.free_refreshes == 0;
             if (funds == 1 && ordinary_balance_rule_known && m_policy.dynamic_decision_mode && field_population >= 0 &&
                 field_population < 8 && round > 0 && round < m_expected_boss_round &&
                 state.get("free_refreshes_known", false) &&
@@ -7123,6 +8765,19 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             }
             continue;
         }
+        if (m_mode == "joint") {
+            const auto remaining =
+                m_joint_preparation_deadline.observe(round, std::nullopt, spa::PreparationDeadline::Clock::now());
+            if (remaining && *remaining <= spa::JointReadyReserveSeconds) {
+                auto deferred = basic_info_with_what("SPAJointShopDeadline");
+                deferred["details"] = json::object { { "round", round },
+                                                     { "funds", funds },
+                                                     { "seconds_remaining", *remaining },
+                                                     { "new_transaction_issued", false } };
+                callback(AsstMsg::SubTaskExtraInfo, deferred);
+                continue;
+            }
+        }
         spa::ShopTaskPlugin shop(m_callback, m_inst, TaskType);
         shop.set_fast_mode(
             (m_policy.basic_mode || m_policy.dynamic_decision_mode) && !(decision.is_equipment && decision.price == 0));
@@ -7131,7 +8786,7 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
         shop.set_task_id(m_task_id);
         shop.set_task_ptr(this);
         if (spa::prefer_higher_tier_strategy_refresh(
-                m_selected_strategy_id,
+                effective_strategy_id(),
                 m_policy.shop_level,
                 funds,
                 m_strategy_refresh_attempts[round],
@@ -7264,6 +8919,17 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
                                                  { "source_identity_verified", false } };
                 callback(AsstMsg::SubTaskExtraInfo, hint);
             }
+            if (immediate_equipment && immediate_equipment->name == decision.name &&
+                !spa::is_immediate_cash_equipment(decision.name)) {
+                auto after_purchase = state;
+                after_purchase["funds"] = funds - decision.price;
+                if (spa::is_deferred_cash_equipment(decision.name)) {
+                    handle_delayed_cash_equipment(after_purchase);
+                }
+                else {
+                    handle_persistent_equipment(after_purchase, decision.name);
+                }
+            }
             observer.expect_unchanged_preparation(round);
             continue;
         }
@@ -7333,6 +8999,9 @@ bool asst::StrongholdProtocolTask::run_session(spa::LifecycleTaskPlugin* lifecyc
             observer.expect_unchanged_preparation(round);
         }
         else if (decision.action == spa::PreparationAction::Refresh) {
+            if (last_coin_freeze_probe) {
+                m_last_coin_freeze_probe_round = round;
+            }
             if (m_policy.ordinary_refreshes_this_round) {
                 ++*m_policy.ordinary_refreshes_this_round;
             }

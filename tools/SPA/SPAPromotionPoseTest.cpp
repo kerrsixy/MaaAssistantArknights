@@ -27,5 +27,16 @@ int main()
     assert(retain_promoted_elite_poses({ 1, 0 }, prior, first).empty());
     assert(retain_promoted_elite_poses({ -1, 1 }, prior, first).empty());
     assert(retain_promoted_elite_poses({ 18, 1 }, prior, first).empty());
-    std::cout << "Promotion pose retention: 13 cases passed\n";
+    // Travelbone and Civilight Eterna each had one field location before
+    // successive rewards. Keep both anchors for later probes, without
+    // recording either as verified while the next reward hand is visible.
+    const Points travelbone { { 552, 438 } };
+    const Points civilight { { 556, 300 } };
+    assert(unique_promoted_field_candidate({ 0, 1 }, travelbone) == travelbone.front());
+    assert(unique_promoted_field_candidate({ 0, 1 }, civilight) == civilight.front());
+    assert(!unique_promoted_field_candidate({ 0, 1 }, prior));
+    assert(!unique_promoted_field_candidate({ 1, 1 }, first));
+    assert(!unique_promoted_field_candidate({ 0, 2 }, first));
+    assert(!unique_promoted_field_candidate({ 0, 1 }, {}));
+    std::cout << "Promotion pose retention: 19 cases passed\n";
 }

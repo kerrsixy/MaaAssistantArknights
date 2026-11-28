@@ -1,4 +1,6 @@
 #include "Task/MiniGame/SPA/SPAFormation.h"
+#include "Task/MiniGame/SPA/SPAGrowth.h"
+#include "Task/MiniGame/SPA/SPAObservation.h"
 #include "Task/MiniGame/SPA/SPAPreparationPolicy.h"
 #include <cassert>
 #include <iostream>
@@ -27,8 +29,102 @@ static PreparationPolicy active_iberia()
     return policy;
 }
 
+static void verify_victoria_shop_label_before_paid_upgrade()
+{
+    static_assert(canonical_shop_card_name("Miss.Christinę") == "Miss.Christine");
+    static_assert(canonical_shop_card_name("Miss.Christine") == "Miss.Christine");
+    static_assert(canonical_shop_card_name("Miss.Christin") == "Miss.Christin");
+    static_assert(canonical_shop_card_name("Miss.Christinęx") == "Miss.Christinęx");
+
+    const auto catalog = operator_pacts();
+    PreparationPolicy policy;
+    policy.primary_pact = "维多利亚";
+    policy.selected_strategy_id = "band_jenga";
+    policy.dynamic_decision_mode = true;
+    policy.dynamic_primary_pact = true;
+    policy.shop_level = 2;
+    policy.round = 4;
+    policy.current_life = 25;
+    policy.last_round_life_loss = 0;
+    policy.early_board_ready = true;
+    policy.deployed_population = 5;
+    policy.economy_scenario_horizon_round = 14;
+    policy.growth_scenario_horizon_round = 14;
+    policy.minimum_recruit_price = 1;
+    policy.disabled_pacts = { "乌萨斯", "莱塔尼亚", "伊比利亚", "谢拉格", "卡西米尔",
+                              "精准",   "远见",     "奇迹",     "突袭",   "奥术" };
+    policy.owned = { { "慕斯", { 2, false, true } },
+                     { "夏栎", { 1, false, true } },
+                     { "摆渡人", { 1, false, true } },
+                     { "霜叶", { 1, false, true } } };
+    std::vector<ShopOffer> offers { { "夏栎", 2, 3 }, { "复奏", 3, 1 }, { "星源", 3, 0 } };
+    assert(should_upgrade_dynamic_shop(policy, 8, 7, offers, catalog));
+    offers.push_back({ std::string(canonical_shop_card_name("Miss.Christinę")), 3, 2 });
+    const auto choice = choose_preparation(policy, 8, offers, catalog);
+    assert(choice.action == PreparationAction::Buy && choice.name == "Miss.Christine" && choice.right_slot == 2);
+    std::optional<ShopUpgradeHold> hold;
+    assert(!should_upgrade_dynamic_shop(policy, 8, 7, offers, catalog, &hold));
+    assert(hold && hold->reason.find("Miss.Christine") != std::string::npos);
+}
+
+static void verify_kazimierz_screened_reinforcement_after_one_large_loss()
+{
+    const auto pacts = operator_pacts();
+    PreparationPolicy policy;
+    policy.primary_pact = "卡西米尔";
+    policy.selected_strategy_id = "band_substitute";
+    policy.primary_locked_after_activation = true;
+    policy.dynamic_decision_mode = true;
+    policy.allow_refresh = true;
+    policy.shop_level = 4;
+    policy.round = 9;
+    policy.early_board_ready = true;
+    policy.deployed_population = 8;
+    policy.bench_occupied = 2;
+    policy.current_life = 15;
+    policy.last_round_life_loss = 5;
+    policy.earlier_round_life_loss = 0;
+    policy.economy_scenario_horizon_round = 14;
+    policy.growth_scenario_horizon_round = 14;
+    policy.growth_primary_active_verified = true;
+    policy.observed_pact_layers["卡西米尔"] = 14;
+    policy.owned = {
+        { "卡涅利安", { 1, false, true } }, { "历阵锐枪芬", { 1, false, true } }, { "摆渡人", { 1, false, true } },
+        { "水灯心", { 1, false, true } },   { "渡桥", { 1, false, true } },       { "砾", { 1, false, true } },
+        { "莎草", { 1, false, true } },     { "野鬃", { 1, true, true } },        { "陨星", { 1, false, false } },
+        { "霜叶", { 1, false, false } },
+    };
+    policy.full_field_offer_improvements = { { "寒檀", 1320 },
+                                             { "山", 120 },
+                                             { "白铁", 120 },
+                                             { "波登可", 0 },
+                                             { "野鬃", 0 } };
+    const std::vector<ShopOffer> offers {
+        { "寒檀", 3, 0 }, { "野鬃", 2, 1 }, { "白铁", 3, 2 }, { "山", 3, 3 }, { "波登可", 3, 4 },
+    };
+    std::optional<ShopUpgradeHold> hold;
+    const auto purchase = choose_preparation(policy, 13, offers, pacts);
+    assert(purchase.action == PreparationAction::Buy && purchase.name == "寒檀" && purchase.price == 3);
+    assert(purchase.selected_pact == "卡西米尔" && purchase.right_slot == 0);
+    assert(!should_upgrade_dynamic_shop(policy, 13, 11, offers, pacts, &hold));
+    assert(hold && hold->reason.find("寒檀") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(policy, 14, 11, offers, pacts));
+    assert(should_upgrade_dynamic_shop(policy, 13, 0, offers, pacts));
+
+    policy.current_life = 16;
+    assert(should_upgrade_dynamic_shop(policy, 13, 11, offers, pacts));
+    policy.current_life = 15;
+    policy.earlier_round_life_loss = -1;
+    assert(should_upgrade_dynamic_shop(policy, 13, 11, offers, pacts));
+    policy.earlier_round_life_loss = 0;
+    policy.full_field_offer_improvements = { { "寒檀", 0 } };
+    assert(should_upgrade_dynamic_shop(policy, 13, 11, offers, pacts));
+}
+
 int main()
 {
+    verify_victoria_shop_label_before_paid_upgrade();
+    verify_kazimierz_screened_reinforcement_after_one_large_loss();
     const auto pacts = operator_pacts();
     const std::vector<ShopOffer> deep { { "深靛", 2, 0 } };
     auto policy = active_iberia();
@@ -86,6 +182,50 @@ int main()
     assert(!fixed_growth_purchase_reservation(blocked, 9, 8, deep, pacts));
     blocked.owned["深靛"].copies = 2;
     assert(!should_upgrade_dynamic_shop(blocked, 9, 8, deep, pacts));
+
+    // N12 R8: the loss response was buying every fitted off-pact recruit,
+    // leaving the two initial Deep Indigo copies unpromoted despite the 2-gold quote.
+    auto injured = active_iberia();
+    injured.round = 8;
+    injured.growth_scenario_horizon_round = 14;
+    injured.current_life = 15;
+    injured.last_round_life_loss = 10;
+    injured.deployed_population = 8;
+    injured.bench_occupied = 2;
+    injured.observed_pact_layers["伊比利亚"] = 10;
+    injured.owned["深靛"] = { 2, false, true, OperatorFormCounts { 2, 0 } };
+    injured.verified_field_copies["深靛"] = 2;
+    injured.full_field_offer_improvements = { { "仇白", 360 },
+                                              { "华法琳", 3060 },
+                                              { "深靛", 1200 },
+                                              { "耶拉", 240 },
+                                              { "锡人", 120 } };
+    const std::vector<ShopOffer> injured_quotes { { "华法琳", 3, 5 },
+                                                  { "仇白", 3, 4 },
+                                                  { "深靛", 2, 3 },
+                                                  { "锡人", 3, 2 },
+                                                  { "耶拉", 3, 1 } };
+    const auto result = choose_preparation(injured, 11, injured_quotes, pacts);
+    assert(result.action == PreparationAction::Buy && result.name == "深靛" && result.price == 2);
+    assert(result.reason.find("preserving the emergency recruit budget") != std::string::npos);
+    assert(choose_preparation(injured, 5, injured_quotes, pacts).name == "深靛");
+    assert(choose_preparation(injured, 4, injured_quotes, pacts).name == "华法琳");
+    const auto both = project_primary_growth("伊比利亚", 8, 14, true, { { "深靛", false, true, std::nullopt, 2 } });
+    const auto promoted = project_primary_growth("伊比利亚", 8, 14, true, { { "深靛", true, true } });
+    assert(both.valid && promoted.valid && both.fixed_phase_additions == 28 && promoted.fixed_phase_additions == 28);
+    injured.verified_field_copies.clear();
+    assert(choose_preparation(injured, 11, injured_quotes, pacts).name == "华法琳");
+    injured.verified_field_copies["深靛"] = 1;
+    assert(choose_preparation(injured, 11, injured_quotes, pacts).name == "深靛");
+    injured.bench_occupied = 9;
+    assert(choose_preparation(injured, 11, injured_quotes, pacts).name == "华法琳");
+    injured.bench_occupied = 2;
+    injured.owned["深靛"].deployed = false;
+    assert(choose_preparation(injured, 11, injured_quotes, pacts).name == "华法琳");
+    injured.owned["深靛"].deployed = true;
+    assert(add_initial_copies(injured.owned["深靛"]));
+    assert(promote_initial_copies(injured.owned["深靛"], 3));
+    assert(choose_preparation(injured, 9, injured_quotes, pacts).name == "华法琳");
 
     // The current preparation-end trigger is still ahead at the horizon.
     auto terminal = policy;

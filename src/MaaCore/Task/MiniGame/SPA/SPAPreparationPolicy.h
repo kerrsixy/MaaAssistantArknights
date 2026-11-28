@@ -33,7 +33,10 @@ bool restore_owned_operator(const json::value& row, OwnedOperator& owned);
 json::object owned_operator_snapshot(const std::string& name, const OwnedOperator& owned);
 // Aggregate quantity from the reconciled roster and a fresh field HUD, not
 // an independent visual census or a proof of per-body field identities.
-std::optional<int> bench_population_from_roster(const std::map<std::string, OwnedOperator>& owned, int field_count);
+std::optional<int> bench_population_from_roster(
+    const std::map<std::string, OwnedOperator>& owned,
+    int field_count,
+    const std::string& pending_beacon_recipient = {});
 
 struct ShopOffer
 {
@@ -43,6 +46,7 @@ struct ShopOffer
 };
 
 bool is_one_coin_bank_offer(const ShopOffer& offer);
+bool is_promotion_reward_hand(const std::vector<ShopOffer>& offers);
 
 inline constexpr int UnclassifiedEarlyBoardScore = 100;
 
@@ -104,6 +108,7 @@ struct PreparationPolicy
     // Unknown after attaching in the middle of a preparation or an
     // unreconciled refresh. Free ordinary refreshes also count.
     std::optional<int> ordinary_refreshes_this_round;
+    std::optional<int> observed_paid_refresh_price;
     bool shop_frozen_this_round = false;
     bool allow_freeze = true;
     // Phase-1 runner: prefer the cheapest verified affordable card and basic
@@ -116,20 +121,26 @@ struct PreparationPolicy
     int early_frontline_count = 0;
     int deployed_population = -1;
     int last_round_life_loss = -1;
+    int earlier_round_life_loss = -1;
     int current_life = -1;
     bool boss_preparation = false;
+    bool mimetic_material_available = false;
     int shop_discount_wait_level = 0;
     int shop_discount_wait_round = 0;
     // Immediate board value from observed roles; pair bonuses are applied
     // only to cards actually offered, never by paying to force a pair.
     std::map<std::string, int> early_board_scores;
-    // Verified basic attacks can hit aerial targets, and the opening roster
-    // has no such operator deployed or available to fill the open field.
+    // Count distinct owned shooters who are deployed or can fill an open slot.
+    int opening_anti_air_count = 0;
+    int opening_anti_air_target = 1;
     std::set<std::string> opening_anti_air_recruits;
+    std::set<std::string> opening_healer_recruits;
     // At eight deployed units, the native controller evaluates actual
     // replacement targets for visible offers. Missing means not evaluated;
     // zero means no executable positive exchange in the current field model.
     std::map<std::string, int> full_field_offer_improvements;
+    // The projected exchange preserves the role and gains no more than its raw tier difference.
+    std::set<std::string> full_field_tier_only_offers;
     // Fresh shop offers that could put the first healer in range of a route blocker.
     std::set<std::string> first_healer_replacement_offers;
     // Visible Boss-round offers with positive attack coverage in a safe exchange.
@@ -138,12 +149,16 @@ struct PreparationPolicy
     std::map<std::string, int> boss_promotion_attack_gains;
     // Same-frame HUD readings only. Missing pacts remain unknown, never zero.
     std::map<std::string, int> observed_pact_layers;
+    // The previous solo battle used this active primary, retained more layers
+    // at the next preparation, and had the same observed durability.
+    std::string primary_with_retained_clean_growth;
     // Verified equipment on an individually located operator. A virtual
     // lineup only inherits the source while that recipient stays deployed.
     std::set<std::string> kjerag_ice_carriers;
     // Set from the same preparation's verified formation. A historical
     // activation lock or a positive layer counter alone is insufficient.
     bool growth_primary_active_verified = false;
+    std::map<std::string, int> verified_field_copies;
     // A planning horizon, not proof of the actual boss round. Zero is unknown.
     int growth_scenario_horizon_round = 0;
     // The native controller opts in only after a complete full-field check,
@@ -299,7 +314,22 @@ struct ShopUpgradeHold
     std::string promotion_target;
     int promotion_recruit_budget = 0;
     std::optional<int> next_round_upgrade_price;
+    std::optional<int> projected_refresh_layers_current_book;
+    std::optional<int> projected_refresh_layers_after_upgrade;
+    std::optional<PreparationChoice> reserved_refresh;
 };
+
+bool next_wave_may_be_lethal(const PreparationPolicy& policy);
+bool has_urgent_field_reinforcement_window(const PreparationPolicy& policy);
+int project_first_refresh_layers_after_activation(const PreparationPolicy& policy);
+int project_current_refresh_growth_at_ready(const PreparationPolicy& policy);
+
+bool prefer_owned_urgent_reinforcement(
+    const PreparationPolicy& policy,
+    int funds,
+    const std::vector<ShopOffer>& offers,
+    const std::map<std::string, std::vector<std::string>>& pacts,
+    int owned_improvement);
 
 bool should_upgrade_dynamic_shop(
     const PreparationPolicy& policy,
@@ -343,6 +373,12 @@ struct PromotionRewardRank
     int score = 0;
 };
 
+bool beacon_reward_name_corroborated(
+    const std::string& name,
+    int expected_tier,
+    const std::set<std::string>& observed_pacts,
+    const std::map<std::string, std::vector<std::string>>& pacts);
+
 // Only the observed free choices are ranked. A full bench or zero balance
 // cannot turn a synthesis reward into an ordinary-shop refresh decision.
 std::vector<PromotionRewardRank> rank_promotion_rewards(
@@ -350,7 +386,35 @@ std::vector<PromotionRewardRank> rank_promotion_rewards(
     const std::vector<std::string>& choices,
     const std::map<std::string, std::vector<std::string>>& pacts);
 
+std::optional<PromotionRewardRank> choose_beacon_recipient(
+    const PreparationPolicy& policy,
+    const std::set<std::string>& unequipped_bench,
+    const std::map<std::string, std::vector<std::string>>& pacts,
+    std::string_view previously_unverified = {});
+
 bool promotion_reward_starts_chain(const PreparationPolicy& policy, const std::string& reward);
+
+// A missed confirmation can be retried once after the same verified free
+// offer and control have persisted on two fresh observations.
+class PromotionConfirmationRetry
+{
+public:
+    bool observe(bool original_confirmation_visible)
+    {
+        m_matching_frames = original_confirmation_visible ? m_matching_frames + 1 : 0;
+        if (m_used || m_matching_frames < 2) {
+            return false;
+        }
+        m_used = true;
+        return true;
+    }
+
+    bool used() const { return m_used; }
+
+private:
+    int m_matching_frames = 0;
+    bool m_used = false;
+};
 
 bool promotion_reward_chain_observed(
     bool expected,
@@ -365,6 +429,8 @@ std::optional<std::string> choose_pending_deployment(
     const PreparationPolicy& policy,
     int remaining,
     const std::vector<std::string>& target_names);
+bool can_search_before_funds_expire(const PreparationPolicy& policy, int funds);
+
 PreparationChoice choose_preparation(
     const PreparationPolicy& policy,
     int funds,

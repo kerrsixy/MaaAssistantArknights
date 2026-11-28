@@ -3,6 +3,7 @@
 #include "Task/MiniGame/SPA/SPAProjection.h"
 #include "Task/MiniGame/SPA/SPASetupSelection.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -62,12 +63,72 @@ int main()
     check(
         strategy_portrait_similarity(strategy, detail) >= StrategyPortraitHintThreshold,
         "opening detail panel translation preserves the portrait");
+    cv::Mat report_offset;
+    cv::warpAffine(
+        strategy,
+        report_offset,
+        cv::Matx23d(1, 0, 0, 0, 1, 2),
+        strategy.size(),
+        cv::INTER_LINEAR,
+        cv::BORDER_REPLICATE);
+    check(
+        strategy_portrait_similarity(report_offset, opening) >= StrategyPortraitHintThreshold,
+        "a two-pixel normalized report row offset still ranks the actual opening tile");
     check(
         strategy_portrait_similarity(strategy, unrelated) < StrategyPortraitHintThreshold,
         "unrelated opening portrait does not receive the same hint");
     check(
         strategy_portrait_similarity(strategy, cv::Mat::zeros(24, 24, CV_8UC1)) == 0.0,
         "blank locked portrait cannot rank as a visual hint");
+    cv::Mat tile_a(24, 24, CV_8UC1), tile_b(tile_a.size(), tile_a.type());
+    for (int y = 0; y < tile_a.rows; ++y) {
+        for (int x = 0; x < tile_a.cols; ++x) {
+            const auto radius = (x - 12) * (x - 12) + (y - 10) * (y - 10);
+            const auto backdrop = 25 + 175 * std::exp(-radius / 125.0);
+            const int checker = (x / 2 + y / 2) % 2 == 0 ? 15 : -15;
+            const int bands = x / 2 % 2 == 0 ? 15 : -15;
+            tile_a.at<unsigned char>(y, x) = cv::saturate_cast<unsigned char>(backdrop + checker);
+            tile_b.at<unsigned char>(y, x) = cv::saturate_cast<unsigned char>(backdrop + bands);
+        }
+    }
+    cv::Mat raw_similarity;
+    cv::matchTemplate(tile_a, tile_b, raw_similarity, cv::TM_CCOEFF_NORMED);
+    check(raw_similarity.at<float>(0, 0) >= StrategyPortraitHintThreshold, "shared backdrop reproduces a false hint");
+    check(
+        strategy_portrait_similarity(tile_a, tile_b) < StrategyPortraitHintThreshold,
+        "a shared backdrop cannot outrank different portrait detail");
+    check(opening_strategy_inspection_seconds(68) == 38, "default search keeps its inspection limit");
+    check(opening_strategy_inspection_seconds(68, true) == 60, "specific solo search uses the visible countdown");
+    check(opening_strategy_inspection_seconds(12, true) == 4, "specific solo search still reserves confirmation time");
+    check(opening_strategy_inspection_seconds(std::nullopt, true) == 16, "unreadable countdown keeps a short budget");
+    const std::vector<TextObservation> replacement {
+        { "更换指令", .997, 178, 29 },
+        { "选定后将无法更改", .999, 365, 55 },
+        { "加急调派", .999, 454, 309 },
+        { "意志鼓舞", .999, 797, 309 },
+    };
+    const std::vector<StrategyIdentity> identities { { "band_emperor", "加急调派", "大帝" },
+                                                     { "band_survive", "意志鼓舞", "百炼嘉维尔" } };
+    const auto options = instruction_replacement_titles(replacement, identities);
+    check(observe_page(replacement, {}).page == Page::InstructionReplacement, "recorded instruction prompt page");
+    check(options.size() == 2 && options.back().text == "意志鼓舞", "read both observed instruction cards");
+    auto entering = replacement;
+    entering[2].y = entering[3].y = 395;
+    check(
+        observe_page(entering, {}).page == Page::InstructionReplacement &&
+            instruction_replacement_titles(entering, identities).empty(),
+        "the title alone can precede both cards reaching the selectable band");
+    auto confirmation = replacement;
+    confirmation.push_back({ "确认选择", .99, 780, 475 });
+    check(
+        !instruction_replacement_confirmation(confirmation, options.front()),
+        "a different choice cannot borrow the confirmation button");
+    check(
+        instruction_replacement_confirmation(confirmation, options.back()).has_value(),
+        "the selected choice owns its aligned confirmation button");
+    auto shop = replacement;
+    shop.erase(shop.begin() + 1);
+    check(!instruction_replacement_page(shop), "instruction title alone does not admit a click");
     const std::vector<TextObservation> scrolled_strategy { { "2/3 选择策略", .965129, 562, 21 },
                                                            { "请选择策略", .999861, 934, 14 },
                                                            { "决策中", .98, 214, 381 } };

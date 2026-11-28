@@ -4,6 +4,7 @@
 #include "SPABoardGeometry.h"
 #include "SPAConsumablePolicy.h"
 #include "SPAControlEvidence.h"
+#include "SPADeploymentReview.h"
 #include "SPAObservation.h"
 #include "SPAPlacementPolicy.h"
 #include "SPAPreparationEvidence.h"
@@ -65,14 +66,25 @@ public:
 
     void set_spatial_hold_guard(std::function<bool()> guard) { m_spatial_hold_guard = std::move(guard); }
 
+    void set_initial_deployment_model(std::function<std::optional<DeploymentUnit>(const GridPlacementMember&)> model)
+    {
+        m_initial_deployment_model = std::move(model);
+    }
+
     bool set_spatial_reconciliation_context(int round, int funds, int remaining);
 
-    bool set_registered_grid_context(const cv::Mat& reference, const cv::Mat& projection, const std::string& map_id);
+    bool set_registered_grid_context(
+        const cv::Mat& reference,
+        const cv::Mat& projection,
+        const std::string& map_id,
+        bool verified_boss_phase = false);
 
     struct EquipmentInventoryInspection
     {
         bool probes_complete = false;
         bool preparation_frame_reusable = false;
+        bool deferred_after_beacon = false;
+        std::map<std::string, int> operator_probe_contacts;
     };
 
     EquipmentInventoryInspection inspect_equipment_inventory(
@@ -80,18 +92,39 @@ public:
         int funds,
         int remaining,
         std::vector<InventoryOperatorHint>& hints,
-        const std::function<bool()>& may_start_probe);
+        const std::function<bool()>& may_start_probe,
+        bool prioritize_beacon);
     std::optional<std::vector<std::pair<std::string, bool>>> inspect_bench_operator_forms(
         int round,
         int funds,
         int remaining,
         const std::map<std::string, bool>& unchanged_forms,
-        const std::map<std::string, std::vector<std::string>>& expected_equipment = {});
+        const std::map<std::string, std::vector<std::string>>& expected_equipment = {},
+        std::optional<size_t> expected_operator_count = std::nullopt);
+    // An empty callback only verifies the original identities after an uncertain drag.
+    bool use_bench_beacon(
+        const std::string& recipient,
+        Point beacon_hint,
+        int round,
+        int funds,
+        int remaining,
+        const std::function<void(const std::string&)>& before_contact,
+        const std::string& fallback_recipient = {});
+    bool beacon_source_anchor_unverified() const { return m_beacon_source_anchor_unverified; }
+
+    const std::string& unverified_beacon_recipient() const { return m_unverified_beacon_recipient; }
+
+    std::optional<int> cancelled_beacon_recipient_preview_x() const { return m_cancelled_beacon_recipient_preview_x; }
+
     bool strategy_copy_contact_attempted() const { return m_strategy_copy_contact_attempted; }
 
     void set_temporary_elite_description_verified(bool verified) { m_temporary_elite_description_verified = verified; }
 
     bool temporary_elite_description_verified() const { return m_temporary_elite_description_verified; }
+    void set_revival_description_verified(bool verified) { m_revival_description_verified = verified; }
+
+    bool revival_description_verified() const { return m_revival_description_verified; }
+
     std::optional<bool> inspect_field_operator_form(
         const std::string& name,
         const Point& point,
@@ -111,7 +144,13 @@ public:
         int remaining,
         std::optional<SummonTarget>& verified_target);
 
-    void use_bench_identity_hints(std::vector<InventoryOperatorHint>& hints) { m_bench_identity_hints = &hints; }
+    void use_bench_identity_hints(
+        std::vector<InventoryOperatorHint>& hints,
+        std::optional<int> observed_contact_x = std::nullopt)
+    {
+        m_bench_identity_hints = &hints;
+        m_observed_bench_contact_x = observed_contact_x;
+    }
 
     const std::vector<std::pair<std::string, Point>>& inspected_equipment() const { return m_inspected_equipment; }
 
@@ -153,7 +192,9 @@ public:
         int round,
         int funds,
         int remaining,
-        bool verify_all_identities);
+        bool verify_all_identities,
+        bool verified_boss_phase,
+        const std::string& verified_map_id);
 
     // Inspect only a previously verified field location after synthesis.
     // This never drags, sells or changes the selected unit's direction.
@@ -161,7 +202,8 @@ public:
         const std::string& name,
         const Point& point,
         int round,
-        std::optional<bool> expected_elite = std::nullopt);
+        std::optional<bool> expected_elite = std::nullopt,
+        std::optional<std::vector<std::string>>* equipment = nullptr);
 
     std::optional<char> committed_facing() const
     {
@@ -173,9 +215,13 @@ public:
 
     std::optional<Point> rejected_drop_target() const { return m_rejected_drop_target; }
 
+    std::optional<Point> unchanged_preparation_drop_target() const { return m_unchanged_preparation_drop_target; }
+
     bool replacement_committed() const { return m_replacement_committed; }
 
     bool replacement_target_unavailable() const { return m_replacement_target_unavailable; }
+
+    bool replacement_receiver_preview_rejected() const { return m_replacement_receiver_preview_rejected; }
 
     bool replacement_direction_unverified() const { return m_replacement_direction_unverified; }
 
@@ -246,6 +292,7 @@ private:
     std::vector<std::pair<std::string, Point>> m_inspected_equipment;
     std::vector<std::pair<std::string, Point>> m_inspected_summons;
     std::vector<InventoryOperatorHint>* m_bench_identity_hints = nullptr;
+    std::optional<int> m_observed_bench_contact_x;
     bool m_joint_deployment = false;
     std::optional<cv::Point> m_joint_named_bench_slot;
     std::vector<InventoryOperatorHint> m_joint_named_bench_sprite;
@@ -259,6 +306,7 @@ private:
     cv::Mat m_registered_grid_reference;
     cv::Mat m_registered_grid_projection;
     std::string m_registered_grid_map_id;
+    bool m_registered_grid_boss_phase = false;
     bool preparation_matches();
     bool preparation_matches(const cv::Mat& image);
     bool restore_preparation();
@@ -267,8 +315,10 @@ private:
     std::optional<std::string> m_last_panel_identity;
     std::optional<std::string> selected_identity_any(const Point& point);
     bool current_equipment(const std::string& name);
-    std::optional<std::vector<std::string>>
-        selected_equipment_names(size_t expected_count, const std::string& equipment_owner = {});
+    std::optional<std::vector<std::string>> selected_equipment_names(
+        size_t expected_count,
+        const std::string& equipment_owner = {},
+        const cv::Mat& initial_frame = {});
     bool selected_identity(const Point& point, const std::string& name, cv::Mat* verified_panel = nullptr);
     bool selected_field_identity(const Point& point, const std::string& name, cv::Mat& verified_panel);
     std::optional<std::string> bench_identity(
@@ -290,10 +340,18 @@ private:
         bool expanded,
         cv::Mat* already_visible_frame,
         const cv::Mat& initial_frame = {},
-        bool* toggle_input_issued = nullptr);
+        bool* toggle_input_issued = nullptr,
+        bool allow_toggle = true);
     bool reacquire_cash_equipment_source(const Point& verified_source, bool search_relocated = false);
     std::optional<int> read_selected_cash_equipment_credit(const cv::Mat& frame) const;
     bool held_drag();
+    std::optional<std::pair<Point, char>> plan_initial_deployment(
+        const BoardRegistration& board,
+        const std::vector<GridPlacementMember>& field,
+        const std::vector<BoardCell>& legal,
+        Point initial,
+        char facing,
+        const std::vector<PlacementPreference>& preferences);
     bool select_direction(const Point& center);
     bool cancel_direction_modal(const cv::Mat& image);
     bool drag_direction_only(const Point& center);
@@ -317,6 +375,7 @@ private:
     std::optional<cv::Point> m_reorientation_destination;
     std::function<void(const Point&)> m_spatial_target_callback;
     std::function<bool()> m_spatial_hold_guard;
+    std::function<std::optional<DeploymentUnit>(const GridPlacementMember&)> m_initial_deployment_model;
     bool m_spatial_hold_deferred = false;
     std::vector<PlacementMember> m_reoriented_field_members;
     std::function<bool()> m_reorientation_reconcile;
@@ -328,6 +387,7 @@ private:
     Point m_drag_target;
     std::optional<Point> m_settled_held_target;
     std::optional<Point> m_rejected_drop_target;
+    std::optional<Point> m_unchanged_preparation_drop_target;
     std::string m_name;
     std::string m_inspect_tab = "特质";
     std::string m_replaced;
@@ -346,6 +406,7 @@ private:
     bool m_replacement_reconcile_only = false;
     bool m_replacement_committed = false;
     bool m_replacement_target_unavailable = false;
+    bool m_replacement_receiver_preview_rejected = false;
     bool m_replacement_direction_unverified = false;
     bool m_replacement_postconditions_ready = false;
     bool m_replacement_original_preserved = false;
@@ -359,6 +420,9 @@ private:
     std::vector<PlacementMember> m_placement_members;
     std::vector<cv::Point> m_verified_preview_feet;
     std::map<char, int> m_replacement_growth_bonuses;
+    char m_replacement_attack_facing = '\0';
+    bool m_replacement_air_facing = false;
+    bool m_replacement_lineup_facing = false;
     Point m_safe_target { 680, 360 };
     std::vector<Point> m_excluded_deploy_points;
     bool m_find_bench_source = false;
@@ -377,6 +441,9 @@ private:
     bool m_equipment_committed = false;
     std::string m_identity_tag_pact;
     bool m_equipment_contact_attempted = false;
+    bool m_beacon_source_anchor_unverified = false;
+    std::string m_unverified_beacon_recipient;
+    std::optional<int> m_cancelled_beacon_recipient_preview_x;
     int m_equipment_cash_credit = 0;
     int m_minimum_cash_credit = 1;
     int m_equipment_next_round_credit_quote = 0;
@@ -405,12 +472,13 @@ private:
     bool m_sale_committed = false;
     bool m_strategy_only = false;
     bool m_strategy_target_on_field = false;
+    bool m_revival_description_verified = false;
     bool m_temporary_elite_description_verified = false;
     bool m_strategy_copy_contact_attempted = false;
     int m_layers_before = -1;
     bool m_target_elite = false;
     bool m_verify_source_form = false;
-    bool selected_form_matches(const cv::Mat& image, const std::string& name);
+    bool selected_form_matches(const cv::Mat& image, const std::string& name, bool* form_known = nullptr);
     std::map<std::string, int> m_pact_baselines;
     int m_sale_credit = 0;
     int m_minimum_sale_credit = 1;

@@ -26,9 +26,11 @@ inline std::optional<int> opening_strategy_countdown_seconds(std::string_view te
     return seconds;
 }
 
-inline int opening_strategy_inspection_seconds(std::optional<int> countdown)
+inline int opening_strategy_inspection_seconds(std::optional<int> countdown, bool specific_solo_strategy = false)
 {
-    return std::clamp(countdown.value_or(24) - 8, 0, 38);
+    // Explicit solo selections can use the measured preparation timer.
+    // Default and joint searches keep the shorter inspection limit.
+    return std::clamp(countdown.value_or(24) - 8, 0, specific_solo_strategy ? 64 : 38);
 }
 
 inline std::optional<int> opening_strategy_display_countdown(const cv::Mat& frame)
@@ -112,7 +114,7 @@ inline cv::Mat strategy_portrait(const cv::Mat& frame, const cv::Rect& tile)
 
 inline double strategy_portrait_similarity(const cv::Mat& reference, const cv::Mat& candidate)
 {
-    if (reference.empty() || candidate.empty() || reference.size() != candidate.size()) {
+    if (reference.size() != cv::Size(24, 24) || candidate.size() != reference.size()) {
         return 0.0;
     }
     cv::Scalar mean, reference_deviation, candidate_deviation;
@@ -121,14 +123,44 @@ inline double strategy_portrait_similarity(const cv::Mat& reference, const cv::M
     if (reference_deviation[0] < 4 || candidate_deviation[0] < 4) {
         return 0.0;
     }
-    cv::Mat score;
-    cv::matchTemplate(candidate, reference, score, cv::TM_CCOEFF_NORMED);
-    return score.at<float>(0, 0);
+    const auto detail = [](const cv::Mat& portrait) {
+        cv::Mat values, background;
+        portrait.convertTo(values, CV_32F);
+        cv::GaussianBlur(values, background, {}, 3);
+        values -= background;
+        return values;
+    };
+    // Report tiles can be vertically offset from their detected row marker.
+    // Compare both signals at the same alignment, allowing only a few pixels
+    // of displacement in the normalized thumbnail.
+    const cv::Rect interior(1, 3, 22, 18);
+    cv::Mat brightness_scores, detail_scores;
+    cv::matchTemplate(candidate, reference(interior), brightness_scores, cv::TM_CCOEFF_NORMED);
+    cv::matchTemplate(detail(candidate), detail(reference)(interior), detail_scores, cv::TM_CCOEFF_NORMED);
+    const cv::Mat scores = brightness_scores * .35 + detail_scores * .65;
+    double best = 0;
+    cv::minMaxLoc(scores, nullptr, &best);
+    return best;
 }
 
 inline int opening_strategy_scrollbar_x(bool details_open)
 {
     return details_open ? 956 : 1220;
+}
+
+enum class OpeningStrategyView
+{
+    Next,
+    Bottom,
+    Previous,
+};
+
+inline OpeningStrategyView opening_strategy_next_view(int viewport, bool sampled_bottom, std::optional<int> thumb)
+{
+    if (viewport == 0 && thumb) {
+        return OpeningStrategyView::Bottom;
+    }
+    return sampled_bottom ? OpeningStrategyView::Previous : OpeningStrategyView::Next;
 }
 
 inline std::optional<int> opening_strategy_scrollbar_center(const cv::Mat& frame, bool details_open)
@@ -139,9 +171,10 @@ inline std::optional<int> opening_strategy_scrollbar_center(const cv::Mat& frame
     const int x = opening_strategy_scrollbar_x(details_open);
     int first = -1;
     std::optional<int> center;
-    for (int y = 105; y < 700; ++y) {
+    constexpr int track_end = 700;
+    for (int y = 105; y <= track_end; ++y) {
         int thumb_pixels = 0;
-        for (int dx = -2; dx <= 2; ++dx) {
+        for (int dx = -2; y < track_end && dx <= 2; ++dx) {
             const auto pixel = frame.at<cv::Vec3b>(y, x + dx);
             const auto [darkest, brightest] = std::minmax({ pixel[0], pixel[1], pixel[2] });
             thumb_pixels += darkest > 105 && brightest - darkest < 26;
@@ -160,7 +193,7 @@ inline std::optional<int> opening_strategy_scrollbar_center(const cv::Mat& frame
         }
         first = -1;
     }
-    return first < 0 ? center : std::nullopt;
+    return center;
 }
 
 inline bool strategy_unavailable_label(std::string_view compact_text)

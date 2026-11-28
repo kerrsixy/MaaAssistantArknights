@@ -27,8 +27,10 @@ std::optional<std::pair<int, double>> pact_hud_number(const cv::Mat& image, int 
 // low-confidence tokens are never inferred as the usual one-fund price.
 std::optional<std::pair<int, double>> sale_credit_number(const cv::Mat& image, int button_x, int button_y);
 std::optional<int> shop_number(const cv::Mat& image, const Rect& roi, double minimum_confidence = .40);
+bool observe_beacon_reward_hand(const cv::Mat& image);
 std::optional<int> paid_shop_refresh_price(const cv::Mat& image);
-std::optional<int> equipment_shop_price(const cv::Mat& image, int slot);
+std::optional<int> shop_card_price(const cv::Mat& image, int slot, bool prefer_free_badge = false);
+std::optional<TextObservation> ordinary_round_badge(const cv::Mat& image, double confidence = .65);
 std::optional<TextObservation> match_hidden_round_badge(const cv::Mat& image);
 std::optional<int> preparation_round_number(const cv::Mat& image, int expected_round, double confidence = .40);
 std::optional<int> defence_life_number(const cv::Mat& image);

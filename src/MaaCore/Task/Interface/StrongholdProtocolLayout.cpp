@@ -1,10 +1,12 @@
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Controller/Controller.h"
 #include "StrongholdProtocolTask.h"
+#include "Task/MiniGame/SPA/SPAAirRoutes.h"
 #include "Task/MiniGame/SPA/SPABattleRole.h"
 #include "Task/MiniGame/SPA/SPABossPolicy.h"
 #include "Task/MiniGame/SPA/SPACombatRole.h"
 #include "Task/MiniGame/SPA/SPACombatStats.h"
+#include "Task/MiniGame/SPA/SPAEgirPolicy.h"
 #include "Task/MiniGame/SPA/SPAEngagementPolicy.h"
 #include "Task/MiniGame/SPA/SPAFormation.h"
 #include "Task/MiniGame/SPA/SPAImageEvidence.h"
@@ -20,6 +22,7 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
+#include <utility>
 
 void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     const json::value& state,
@@ -27,6 +30,7 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     bool finalizing_boss_formation)
 {
     const int round = state.get("round", -1);
+    const int relocation_snapshot_round = std::exchange(m_boss_relocation_snapshot_round, -1);
     const auto unverified_poses =
         std::count_if(m_auto_deploy_positions.begin(), m_auto_deploy_positions.end(), [&](const auto& item) {
             return !m_verified_field_pose_points.contains(item.second);
@@ -48,10 +52,27 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
         (!require_fresh_projection && !needs_grid_recovery && !has_unknown_facing)) {
         return;
     }
+    // A confirmed Boss relocation already checked the full field on a clean
+    // frame. The next action still registers the live camera and held target.
+    if (relocation_snapshot_round == round && m_spatial_snapshot_round == round && !needs_grid_recovery &&
+        !finalizing_boss_formation && !m_pending_direct_promotion && m_spatial_boss_phase &&
+        m_spatial_boss_phase_round == round && (m_shopping_complete || state.get("funds", -1) == 0)) {
+        auto reuse = basic_info_with_what("SPABossFormationSnapshotReused");
+        reuse["details"] =
+            json::object { { "round", round },
+                           { "field_members", m_auto_deploy_positions.size() },
+                           { "boss_region_verified",
+                             m_boss_attackable_round == round && m_boss_attackable_map_id == m_spatial_map_id } };
+        callback(AsstMsg::SubTaskExtraInfo, reuse);
+        return;
+    }
     std::vector<spa::PlacementMember> members;
     std::optional<std::size_t> unchecked_member;
+    // A transient registration failure limits probes of this board in this round.
+    // The next round can expose different terrain or a clearer camera frame.
+    const bool boss_phase = m_spatial_boss_phase && m_spatial_boss_phase_round == round;
     std::string bootstrap_failure_key =
-        "grid-bootstrap:" + m_spatial_map_id + (m_spatial_boss_phase ? "#boss" : "#normal");
+        "grid-bootstrap:" + std::to_string(round) + ":" + m_spatial_map_id + (boss_phase ? "#boss" : "#normal");
     for (const auto& [name, point] : m_auto_deploy_positions) {
         if (!m_verified_field_pose_points.contains(point)) {
             unchecked_member = members.size();
@@ -74,8 +95,7 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     // Exhausting the old field's budget must not suppress observation of the
     // new physical field. Funds, bench purchases and inventory changes alone
     // do not reset this bounded identity/pose/form context.
-    const auto refresh_context = std::to_string(round) + ":" + bootstrap_failure_key;
-    auto& refresh = m_spatial_grid_refresh_attempts[refresh_context];
+    auto& refresh = m_spatial_grid_refresh_attempts[bootstrap_failure_key];
     // A clean frame already tried the unknown chevrons for this physical
     // field. A turn-in-place on a different slot should not recheck them.
     // Earlier captures may have failed while the roster or shop was changing.
@@ -92,7 +112,11 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     probe.set_task_ptr(this);
     const bool recheck_identities = m_field_checkpoint_loaded || has_unverified_pose;
     if (!m_spatial_grid_reference.empty() && !m_spatial_grid_projection.empty() && !m_spatial_map_id.empty()) {
-        if (!probe.set_registered_grid_context(m_spatial_grid_reference, m_spatial_grid_projection, m_spatial_map_id)) {
+        if (!probe.set_registered_grid_context(
+                m_spatial_grid_reference,
+                m_spatial_grid_projection,
+                m_spatial_map_id,
+                m_spatial_boss_phase && m_spatial_boss_phase_round == round)) {
             return;
         }
     }
@@ -110,14 +134,28 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
                                          m_spatial_snapshot_round == round && !m_spatial_grid_reference.empty() &&
                                          !m_spatial_grid_projection.empty() && unchecked_member &&
                                          observe_grid(unchecked_member);
-    const bool observed = bootstrap ? single_member_recovered || probe.probe_registered_grid(
-                                                                     members,
-                                                                     round,
-                                                                     state.get("funds", -1),
-                                                                     state.get("remaining_deployment", -1),
-                                                                     recheck_identities)
-                                    : observe_grid();
-    if (bootstrap && probe.field_pose_verified() && probe.reoriented_field_members().size() == members.size()) {
+    const auto probe_current_board = [&] {
+        return probe.probe_registered_grid(
+            members,
+            round,
+            state.get("funds", -1),
+            state.get("remaining_deployment", -1),
+            recheck_identities,
+            boss_phase,
+            m_spatial_map_id.empty() ? m_resume_verified_map_id : m_spatial_map_id);
+    };
+    bool observed = bootstrap ? single_member_recovered || probe_current_board() : observe_grid();
+    // The normal field and the boss field can have different visible terrain.
+    // Rebuild the current grid once if the old camera cannot certify it.
+    const bool boss_transition_probe = !observed && !bootstrap && m_spatial_snapshot_round != round &&
+                                       m_spatial_boss_phase && m_spatial_boss_phase_round == round &&
+                                       !refresh.boss_transition_probe_attempted;
+    if (boss_transition_probe) {
+        refresh.boss_transition_probe_attempted = true;
+        observed = probe_current_board();
+    }
+    if ((bootstrap || boss_transition_probe) && probe.field_pose_verified() &&
+        probe.reoriented_field_members().size() == members.size()) {
         m_field_checkpoint_loaded = false;
         m_auto_deploy_positions.clear();
         m_verified_field_pose_points.clear();
@@ -184,13 +222,17 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
                                          { "fresh_identity_probes", bootstrap && recheck_identities },
                                          { "single_member_identity_rechecked", single_member_recovered },
                                          { "bootstrap", bootstrap },
+                                         { "boss_transition_probe", boss_transition_probe },
+                                         { "registered_map_id", m_spatial_map_id },
+                                         { "registered_snapshot_round", m_spatial_snapshot_round },
                                          { "board_changed", false },
                                          { "battle_blocked", false } };
     callback(AsstMsg::SubTaskExtraInfo, evidence);
 }
 
-asst::spa::PrimaryDamageBonuses
-    asst::StrongholdProtocolTask::observed_primary_damage_bonuses(const std::string& name) const
+asst::spa::PrimaryDamageBonuses asst::StrongholdProtocolTask::observed_primary_damage_bonuses(
+    const std::string& name,
+    bool model_incoming_native) const
 {
     if (m_mode != "independent" || !m_spatial_boss_phase || m_spatial_boss_phase_round != m_policy.round ||
         m_spatial_snapshot_round != m_policy.round || m_field_checkpoint_loaded ||
@@ -209,34 +251,47 @@ asst::spa::PrimaryDamageBonuses
                   m_auto_deploy_positions,
                   [&](const auto& item) { return m_verified_field_pose_points.contains(item.second); }))
             : 0;
-    const auto bonus =
-        spa::season_primary_damage_bonuses(m_policy.primary_pact, layers->second, verified_opening_deployments);
-    if (bonus.attack_basis_points == 0 && bonus.outgoing_damage_basis_points == 0) {
-        return {};
-    }
+    const bool victoria = m_policy.primary_pact == "维多利亚";
     static const auto catalogue = spa::operator_pacts();
-    const auto is_native_member = [&](const std::string& member) {
+    const auto is_native = [&](const std::string& member) {
         const auto pacts = catalogue.find(member);
         return pacts != catalogue.end() &&
                std::ranges::find(pacts->second, m_policy.primary_pact) != pacts->second.end();
     };
-    if (!is_native_member(name)) {
-        return {};
-    }
     std::set<std::string> members;
     for (const auto& [unit, point] : m_auto_deploy_positions) {
-        if (m_verified_field_pose_points.contains(point) && is_native_member(unit)) {
+        if (m_verified_field_pose_points.contains(point) &&
+            (is_native(unit) || (victoria && std::ranges::count(field_added_pacts(unit), m_policy.primary_pact) > 0))) {
             members.insert(unit);
         }
     }
-    return members.size() >= 3 ? bonus : spa::PrimaryDamageBonuses {};
+    const bool recipient_verified = members.contains(name);
+    int confirmed_items = 0;
+    if (victoria && recipient_verified) {
+        const auto equipped = m_equipped_items.find(name);
+        const auto owned = m_policy.owned.find(name);
+        const auto forms = owned == m_policy.owned.end() ? std::nullopt : spa::owned_form_counts(owned->second);
+        if (forms && forms->initial + forms->elite == 1 && m_auto_deploy_positions.count(name) == 1 &&
+            equipped != m_equipped_items.end()) {
+            confirmed_items = static_cast<int>(equipped->second.size());
+        }
+    }
+    return spa::season_lineup_primary_damage_bonuses(
+        m_policy.primary_pact,
+        layers->second,
+        static_cast<int>(members.size()),
+        recipient_verified,
+        model_incoming_native && !victoria && is_native(name),
+        confirmed_items,
+        verified_opening_deployments);
 }
 
 asst::spa::DeploymentUnit asst::StrongholdProtocolTask::describe_deployed_unit(
     const spa::GridPlacementMember& member,
     const std::vector<spa::BoardCell>& range,
-    bool boss_round) const
+    double boss_skill_window_seconds) const
 {
+    const bool boss_round = boss_skill_window_seconds > 0;
     spa::DeploymentUnit unit;
     const bool unique = m_auto_deploy_positions.count(member.name) == 1;
     unit.id = unique ? member.name : member.name + "#" + std::to_string(member.col) + "." + std::to_string(member.row);
@@ -249,14 +304,26 @@ asst::spa::DeploymentUnit asst::StrongholdProtocolTask::describe_deployed_unit(
     const bool elite = owned != m_policy.owned.end() && owned->second.elite;
     const auto baseline = spa::season_combat_stats(member.name, elite);
     unit.block_count = baseline ? baseline->block_count : 1;
+    const auto items = m_equipped_items.find(member.name);
+    if (baseline && unique && !m_field_checkpoint_loaded && owned != m_policy.owned.end() && owned->second.deployed &&
+        items != m_equipped_items.end()) {
+        const auto forms = spa::owned_form_counts(owned->second);
+        const auto position = m_auto_deploy_positions.find(member.name)->second;
+        if (forms && forms->initial + forms->elite == 1 && m_verified_field_pose_points.contains(position)) {
+            for (const auto& item : items->second) {
+                unit.block_count += spa::equipment_base_block_delta(item);
+            }
+            unit.block_count = std::max(0, unit.block_count);
+        }
+    }
     if (baseline && baseline->attack_interval > 0) {
         const auto forms = elite ? spa::owned_form_counts(owned->second) : std::nullopt;
         const bool confirmed_elite = forms && forms->initial == 0 && forms->elite > 0;
-        unit.boss_basic_attack_weight = std::max(
+        unit.basic_attack_weight = std::max(
             1,
             spa::season_basic_attack_weight(
                 *baseline,
-                m_selected_strategy_id,
+                effective_strategy_id(),
                 confirmed_elite,
                 boss_round ? observed_primary_damage_bonuses(member.name) : spa::PrimaryDamageBonuses {}));
     }
@@ -271,19 +338,17 @@ asst::spa::DeploymentUnit asst::StrongholdProtocolTask::describe_deployed_unit(
             unit.block_count = 0;
         }
         unit.damage_output = unit.damage_output && spa::has_basic_attack(props->role, props->sub_role);
+        unit.can_attack_air = spa::can_attack_air_with_basic_attack(props->role, props->sub_role);
         unit.accepts_direct_healing = spa::accepts_direct_healing(props->sub_role);
         unit.provides_regeneration = props->sub_role == battle::SubRole::Support_Bard;
     }
     unit.local_range = range;
     if (boss_round && unit.range_known) {
-        // Compare plausible early boss coverage from the season default,
-        // including the time spent on the basic range before activation.
-        constexpr double early_boss_window_seconds = 30.0;
-        const auto attack = spa::conditional_skill_attack_window(member.name, elite, early_boss_window_seconds);
+        const auto attack = spa::conditional_skill_attack_window(member.name, elite, boss_skill_window_seconds);
         if (attack.possible) {
             unit.boss_skill_attack_range.assign(attack.attack_range.begin(), attack.attack_range.end());
             unit.boss_skill_attack_uptime_percent =
-                static_cast<int>(attack.active_seconds * 100 / early_boss_window_seconds);
+                static_cast<int>(attack.active_seconds * 100 / boss_skill_window_seconds);
         }
         const auto skill = spa::season_default_skill(member.name, elite);
         if (skill && skill->id == "skchr_shu_3") {
@@ -291,6 +356,21 @@ asst::spa::DeploymentUnit asst::StrongholdProtocolTask::describe_deployed_unit(
         }
     }
     return unit;
+}
+
+bool asst::StrongholdProtocolTask::is_boss_preparation(const json::value& state) const
+{
+    const int round = state.get("round", -1);
+    return round > 0 &&
+           (state.get("preparation_boss_bar_visible", false) ||
+            (m_spatial_boss_phase && m_spatial_boss_phase_round == round) ||
+            (state.get("round_known", false) && m_expected_boss_round > 0 && round >= m_expected_boss_round));
+}
+
+const std::string& asst::StrongholdProtocolTask::boss_family_for_round(int round) const
+{
+    return round == m_enemy_preview_boss_round && !m_enemy_preview_boss_family.empty() ? m_enemy_preview_boss_family
+                                                                                       : m_advertised_boss_family;
 }
 
 asst::StrongholdProtocolTask::BossOpeningTarget asst::StrongholdProtocolTask::boss_opening_target(int round) const
@@ -321,13 +401,29 @@ asst::StrongholdProtocolTask::BossOpeningTarget asst::StrongholdProtocolTask::bo
         const auto terrain = spa::terrain_layout_model(m_spatial_map_id, true);
         if (terrain && !terrain->lanes.empty() && !terrain->lanes.front().path.empty()) {
             const auto boss = spa::boss_objective(
-                m_advertised_boss_family,
+                boss_family_for_round(round),
                 terrain->lanes.front().path.back(),
                 m_difficulty,
                 m_spatial_boss_hidden_variant);
             target.movement_waypoints = boss.movement_waypoints;
+            target.splash_stun = std::ranges::any_of(boss.possible_enemy_ids, [](const auto& id) {
+                return id == "enemy_9013_acstmk" || id == "enemy_9013_acstmk_2";
+            });
+            if (boss.stationary_route && boss.variant_known && boss.time_limit_seconds > 0) {
+                target.skill_window_seconds = boss.time_limit_seconds;
+            }
             if (m_spatial_boss_hidden_variant == false) {
                 target.interception = spa::boss_interception_for_solo(boss, m_spatial_map_id, terrain->ground_route);
+                if (!target.measured && boss.stationary_route && boss.possible_cells.size() == 1) {
+                    auto edge = spa::estimate_stationary_boss_edge_footprint(
+                        terrain->buildable,
+                        boss.possible_cells.front(),
+                        true);
+                    if (!edge.empty()) {
+                        target.cells = std::move(edge);
+                        target.source = "stationary_footprint_from_registered_deployable_edge";
+                    }
+                }
             }
             if (target.cells.empty()) {
                 const auto spawn =
@@ -344,29 +440,56 @@ asst::StrongholdProtocolTask::BossOpeningTarget asst::StrongholdProtocolTask::bo
                                                               : "moving_boss_opening_cell_from_client_route";
                 }
             }
+            if (!target.measured && boss.stationary_route && boss.possible_cells.size() == 1) {
+                const auto spawn = boss.possible_cells.front();
+                target.estimated_core_cells = spa::estimated_stationary_boss_core(target.cells, spawn);
+                if (m_spatial_boss_hidden_variant == true && !target.estimated_core_cells.empty()) {
+                    target.estimated_stationary_spawn = spawn;
+                }
+            }
         }
     }
     return target;
 }
 
-void asst::StrongholdProtocolTask::review_boss_opening_coverage(const json::value& state)
+bool asst::StrongholdProtocolTask::review_boss_opening_coverage(
+    const json::value& state,
+    const std::vector<std::string>& active_pacts)
 {
     const int round = state.get("round", -1);
     const auto target = boss_opening_target(round);
     const int population =
         state.get("remaining_deployment_known", false) ? 8 - state.get("remaining_deployment", 8) : -1;
-    const bool board_known = population > 0 && m_population_grid_members.size() == static_cast<size_t>(population) &&
+    const bool board_known = m_spatial_snapshot_round == round && population > 0 &&
+                             m_population_grid_members.size() == static_cast<size_t>(population) &&
                              m_population_grid_members.size() == m_auto_deploy_positions.size() &&
                              m_growth_population_poses == m_auto_deploy_positions && !m_pending_spatial_orientation &&
-                             !m_pending_field_replacement && !m_field_checkpoint_loaded;
+                             !m_pending_field_replacement && !m_field_checkpoint_loaded &&
+                             std::ranges::all_of(m_auto_deploy_positions, [&](const auto& member) {
+                                 return m_verified_field_pose_points.contains(member.second);
+                             });
+    auto members = m_population_grid_members;
+    for (auto& member : members) {
+        if (m_auto_deploy_positions.count(member.name) == 1) {
+            const auto facing = m_committed_facings.find(m_auto_deploy_positions.find(member.name)->second);
+            member.facing = facing == m_committed_facings.end() ? '\0' : facing->second;
+        }
+    }
+    const bool egir_active = std::ranges::find(active_pacts, "阿戈尔") != active_pacts.end();
+    spa::EgirConsumptionProjection devour;
+    if (board_known && egir_active) {
+        const bool harmony_active = std::ranges::find(active_pacts, "调和") != active_pacts.end();
+        const auto six_member_rule = effective_strategy_id() == "band_egir" ? spa::EgirSixMemberRule::ReplaceFromBench
+                                                                            : spa::EgirSixMemberRule::Revive;
+        devour =
+            spa::project_egir_mark_closure(registered_egir_entities(members, harmony_active), true, six_member_rule);
+    }
     std::vector<spa::DeploymentUnit> units;
+    std::set<std::string> potentially_consumed;
+    std::set<std::string> damage_output_before_marks;
     spa::PrimaryDamageBonuses primary_bonus;
     if (board_known && !target.cells.empty()) {
-        for (auto member : m_population_grid_members) {
-            if (m_auto_deploy_positions.count(member.name) == 1) {
-                const auto facing = m_committed_facings.find(m_auto_deploy_positions.find(member.name)->second);
-                member.facing = facing == m_committed_facings.end() ? '\0' : facing->second;
-            }
+        for (const auto& member : members) {
             const auto owned = m_policy.owned.find(member.name);
             if (owned == m_policy.owned.end()) {
                 continue;
@@ -384,7 +507,17 @@ void asst::StrongholdProtocolTask::review_boss_opening_coverage(const json::valu
                     range.emplace_back(point.x, point.y);
                 }
             }
-            units.push_back(describe_deployed_unit(member, range, true));
+            units.push_back(describe_deployed_unit(member, range, target.skill_window_seconds));
+            auto& unit = units.back();
+            if (unit.damage_output) {
+                damage_output_before_marks.insert(unit.id);
+            }
+            const auto physical_id = member.name + "#" + std::to_string(member.col) + "." + std::to_string(member.row);
+            if (spa::egir_marked_for_consumption(devour, physical_id)) {
+                potentially_consumed.insert(unit.id);
+                unit.damage_output = false;
+                unit.boss_skill_attack_uptime_percent = 0;
+            }
             const auto applied = observed_primary_damage_bonuses(member.name);
             primary_bonus.attack_basis_points =
                 std::max(primary_bonus.attack_basis_points, applied.attack_basis_points);
@@ -392,38 +525,154 @@ void asst::StrongholdProtocolTask::review_boss_opening_coverage(const json::valu
                 std::max(primary_bonus.outgoing_damage_basis_points, applied.outgoing_damage_basis_points);
         }
     }
-    const bool coverage_available =
-        board_known && !target.cells.empty() && units.size() == m_population_grid_members.size();
+    const bool coverage_available = board_known && !target.cells.empty() &&
+                                    units.size() == m_population_grid_members.size() &&
+                                    (!egir_active || devour.complete);
     const bool coverage_known = coverage_available && std::ranges::all_of(units, [](const auto& unit) {
         return unit.range_known && unit.facing_known;
     });
     const int count = coverage_available ? spa::stationary_boss_attackers(units, target.cells) : -1;
     const int weight = coverage_available ? spa::stationary_boss_attack_weight(units, target.cells) : -1;
+    bool movement_damage_covered = false;
+    json::array opening_cells, movement_cells, estimated_core_cells, field_coverage;
+    for (const auto& [col, row] : target.cells) {
+        opening_cells.emplace_back(json::object { { "col", col }, { "row", row } });
+    }
+    for (const auto& [col, row] : target.movement_waypoints) {
+        movement_cells.emplace_back(json::object { { "col", col }, { "row", row } });
+    }
+    for (const auto& [col, row] : target.estimated_core_cells) {
+        estimated_core_cells.emplace_back(json::object { { "col", col }, { "row", row } });
+    }
+    if (coverage_available) {
+        for (const auto& unit : units) {
+            const bool opening = spa::boss_basic_attack_covers(unit, target.cells);
+            json::array basic_range;
+            for (const auto& [x, y] : unit.local_range) {
+                basic_range.emplace_back(json::object { { "x", x }, { "y", y } });
+            }
+            const auto reachable_waypoints = std::ranges::count_if(target.movement_waypoints, [&](const auto& cell) {
+                return spa::boss_basic_attack_covers(unit, std::span(&cell, 1));
+            });
+            movement_damage_covered |= reachable_waypoints > 0;
+            field_coverage.emplace_back(
+                json::object {
+                    { "unit", unit.id },
+                    { "col", unit.cell.first },
+                    { "row", unit.cell.second },
+                    { "facing", unit.facing_known ? std::string(1, unit.facing) : "" },
+                    { "range_known", unit.range_known },
+                    { "basic_range_local_y_up", std::move(basic_range) },
+                    { "holds_position", unit.holds_position },
+                    { "egir_opening_consumption_risk", potentially_consumed.contains(unit.id) },
+                    { "basic_damage_output", unit.damage_output },
+                    { "basic_damage_output_before_egir_marks", damage_output_before_marks.contains(unit.id) },
+                    { "modeled_basic_attack_weight", unit.basic_attack_weight.value_or(1) },
+                    { "opening_basic_coverage_lower_bound", opening },
+                    { "estimated_core_basic_coverage",
+                      spa::boss_basic_attack_covers(unit, target.estimated_core_cells) },
+                    { "opening_conditional_skill_coverage", spa::boss_conditional_skill_covers(unit, target.cells) },
+                    { "modeled_skill_uptime_percent", unit.boss_skill_attack_uptime_percent },
+                    { "reachable_movement_waypoints_lower_bound", static_cast<int>(reachable_waypoints) } });
+        }
+    }
     auto objective = basic_info_with_what("SPABossPreparationObjectiveReviewed");
-    objective["details"] =
-        json::object { { "round", round },
-                       { "boss_region_verified", target.measured },
-                       { "boss_target_source", target.source },
-                       { "catalogue_hidden_variant",
-                         m_spatial_boss_hidden_variant ? json::value(*m_spatial_boss_hidden_variant)
-                                                       : json::value(nullptr) },
-                       { "registered_board_known", board_known },
-                       { "boss_attackers_known", coverage_known && target.measured },
-                       { "boss_opening_attackers", target.measured && coverage_known ? count : -1 },
-                       { "boss_opening_basic_attack_weight", target.measured && coverage_known ? weight : -1 },
-                       { "boss_opening_attackers_lower_bound", target.measured ? count : -1 },
-                       { "boss_opening_basic_attack_weight_lower_bound", target.measured ? weight : -1 },
-                       { "estimated_boss_opening_attackers", !target.measured && coverage_known ? count : -1 },
-                       { "estimated_boss_opening_basic_attack_weight", !target.measured && coverage_known ? weight : -1 },
-                       { "estimated_boss_opening_attackers_lower_bound", !target.measured ? count : -1 },
-                       { "estimated_boss_opening_basic_attack_weight_lower_bound", !target.measured ? weight : -1 },
-                       { "skill_uptime_or_consumption_applied", false },
-                       { "boss_defeat_verified", false },
-                       { "replacement_reconciliation_pending", m_pending_field_replacement.has_value() } };
+    objective["details"] = json::object {
+        { "round", round },
+        { "boss_region_verified", target.measured },
+        { "boss_target_source", target.source },
+        { "modeled_skill_window_seconds", target.skill_window_seconds },
+        { "boss_opening_cells", std::move(opening_cells) },
+        { "boss_movement_waypoints", std::move(movement_cells) },
+        { "registered_field_basic_coverage", std::move(field_coverage) },
+        { "catalogue_hidden_variant",
+          m_spatial_boss_hidden_variant ? json::value(*m_spatial_boss_hidden_variant) : json::value(nullptr) },
+        { "registered_board_known", board_known },
+        { "registered_snapshot_round", m_spatial_snapshot_round },
+        { "egir_opening_consumption_projected", egir_active && devour.complete },
+        { "boss_attackers_known", coverage_known && target.measured },
+        { "boss_opening_attackers", target.measured && coverage_known ? count : -1 },
+        { "boss_opening_basic_attack_weight", target.measured && coverage_known ? weight : -1 },
+        { "boss_opening_attackers_lower_bound", target.measured ? count : -1 },
+        { "boss_opening_basic_attack_weight_lower_bound", target.measured ? weight : -1 },
+        { "estimated_boss_opening_attackers", !target.measured && coverage_known ? count : -1 },
+        { "estimated_boss_opening_basic_attack_weight", !target.measured && coverage_known ? weight : -1 },
+        { "estimated_boss_opening_attackers_lower_bound", !target.measured ? count : -1 },
+        { "estimated_boss_opening_basic_attack_weight_lower_bound", !target.measured ? weight : -1 },
+        { "estimated_boss_core_cells", std::move(estimated_core_cells) },
+        { "estimated_boss_core_attackers",
+          target.estimated_core_cells.empty() || !coverage_known
+              ? -1
+              : spa::stationary_boss_attackers(units, target.estimated_core_cells) },
+        { "skill_uptime_applied", false },
+        { "boss_defeat_verified", false },
+        { "replacement_reconciliation_pending", m_pending_field_replacement.has_value() }
+    };
     objective["details"]["primary_attack_bonus_basis_points_in_weight"] = primary_bonus.attack_basis_points;
     objective["details"]["primary_outgoing_damage_bonus_basis_points_in_weight"] =
         primary_bonus.outgoing_damage_basis_points;
+    const bool attack_geometry_confirmed = coverage_available && (count > 0 || movement_damage_covered);
+    objective["details"]["attack_geometry_confirmed"] = attack_geometry_confirmed;
+    if (attack_geometry_confirmed && m_stop_before_battle && m_mode == "independent" && !m_run_id.empty() &&
+        round > 1 && !m_spatial_map_id.empty() && m_spatial_grid_reference.size() == cv::Size(1280, 720) &&
+        m_spatial_grid_reference.type() == CV_8UC3 && m_spatial_grid_projection.size() == cv::Size(3, 3) &&
+        cv::checkRange(m_spatial_grid_projection)) {
+        const auto directory = UserDir.get() / utils::path("debug/SPA/registered_boss_grid");
+        const auto path = directory / utils::path(MAA_NS::format_now_for_filename() + "_boss.png");
+        std::error_code error;
+        std::filesystem::create_directories(directory, error);
+        if (!error && path.is_absolute() && MAA_NS::imwrite(path, m_spatial_grid_reference)) {
+            cv::Mat matrix;
+            m_spatial_grid_projection.convertTo(matrix, CV_64F);
+            json::array coefficients;
+            for (int row = 0; row < 3; ++row) {
+                for (int col = 0; col < 3; ++col) {
+                    coefficients.emplace_back(matrix.at<double>(row, col));
+                }
+            }
+            objective["details"]["run_id"] = m_run_id;
+            objective["details"]["resume_verified_map_id"] = m_spatial_map_id;
+            objective["details"]["registered_grid"] = json::object {
+                { "round", round },
+                { "map_id", m_spatial_map_id },
+                { "reference_file", utils::path_to_utf8_string(path) },
+                { "projection", std::move(coefficients) },
+            };
+        }
+    }
     callback(AsstMsg::SubTaskExtraInfo, objective);
+    return attack_geometry_confirmed;
+}
+
+bool asst::StrongholdProtocolTask::can_reuse_ordinary_field_grid(int round) const
+{
+    return m_mode == "independent" && round > 0 && round < m_expected_boss_round && !m_spatial_boss_phase &&
+           !m_field_checkpoint_loaded && !m_spatial_map_id.empty() && !m_spatial_grid_projection.empty() &&
+           !m_auto_deploy_positions.empty() && m_growth_population_poses == m_auto_deploy_positions &&
+           m_population_grid_members.size() == m_auto_deploy_positions.size() &&
+           std::ranges::all_of(
+               m_auto_deploy_positions,
+               [&](const auto& member) { return m_verified_field_pose_points.contains(member.second); });
+}
+
+bool asst::StrongholdProtocolTask::has_registered_deployment_review(int round, bool boss_preparation) const
+{
+    return m_dynamic_layout_observed && round > 0 && !m_field_checkpoint_loaded && !m_pending_field_replacement &&
+           !m_pending_spatial_orientation && m_growth_population_poses == m_auto_deploy_positions &&
+           m_layout_units.size() == m_auto_deploy_positions.size() &&
+           (m_spatial_snapshot_round == round || (!boss_preparation && can_reuse_ordinary_field_grid(round)));
+}
+
+asst::spa::AirRoutes
+    asst::StrongholdProtocolTask::registered_regulation_air_routes(int round, bool reuse_verified_ordinary_board) const
+{
+    if (m_mode != "independent" || m_difficulty < 1 || m_difficulty > 20 || m_spatial_boss_phase ||
+        round >= m_expected_boss_round ||
+        (m_spatial_snapshot_round != round &&
+         !(reuse_verified_ordinary_board && can_reuse_ordinary_field_grid(round)))) {
+        return {};
+    }
+    return spa::solo_regulation_air_routes(round);
 }
 
 std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_layout_step(
@@ -436,11 +685,11 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
     const auto terrain = spa::terrain_layout_model(m_spatial_map_id, m_spatial_boss_phase);
     const bool boss_round = m_spatial_boss_phase && m_spatial_boss_phase_round == round;
     const int layout_action_budget = boss_round ? 8 : 3;
-    if (m_layout_supplied || !terrain || m_dynamic_layout_attempts[round] >= layout_action_budget) {
+    if (m_layout_supplied || !terrain) {
         return std::nullopt;
     }
     std::optional<spa::DeploymentUnit> field_medical_support;
-    if (m_mode == "independent" && m_selected_strategy_id == "band_amedic") {
+    if (m_mode == "independent" && effective_strategy_id() == "band_amedic") {
         int confirmed_elites = 0;
         int unknown_forms = 0;
         for (const auto& member : members) {
@@ -454,7 +703,7 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
             }
         }
         field_medical_support =
-            spa::solo_field_medical_support(m_selected_strategy_id, confirmed_elites, unknown_forms);
+            spa::solo_field_medical_support(effective_strategy_id(), confirmed_elites, unknown_forms);
     }
     const int available_input_steps = layout_action_budget - m_dynamic_layout_attempts[round];
     const auto map_context = m_spatial_map_id + (boss_round ? "#boss" : "#normal");
@@ -491,6 +740,12 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         if (key && m_failed_spatial_actions.contains(*key)) {
             return true;
         }
+        const auto receiver = review_vacant_previews
+                                  ? spa::spatial_receiver_failure_key(map_context, move, members, preview_forms)
+                                  : std::nullopt;
+        if (receiver && m_failed_spatial_actions.contains(*receiver)) {
+            return true;
+        }
         const auto preview = review_vacant_previews
                                  ? spa::spatial_preview_failure_key(map_context, round, move, members, preview_forms)
                                  : std::nullopt;
@@ -499,27 +754,60 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
     std::vector<spa::DeploymentUnit> current;
     std::map<std::string, std::string> names;
     std::map<std::string, spa::PlacementRole> roles;
+    std::map<std::string, std::vector<std::string>> added_pacts;
     std::set<std::string> directions_known;
     const auto fixed_boss_unit = m_boss_layout_fixed_unit.find(round);
+    m_layout_lanes = spa::active_preparation_lanes(*terrain, round);
+    const auto can_repair_unknown_facing = [&](const std::string& name) {
+        if (m_spatial_orientation_attempts.contains({ round, name }) || m_auto_deploy_positions.count(name) != 1) {
+            return false;
+        }
+        const auto forms = spa::owned_form_counts(m_policy.owned.at(name));
+        return forms && forms->initial + forms->elite == 1 &&
+               m_verified_field_pose_points.contains(m_auto_deploy_positions.find(name)->second);
+    };
     for (const auto& member : members) {
         static const std::vector<spa::BoardCell> empty_range;
         const auto range = ranges.find(member.name);
-        auto unit = describe_deployed_unit(member, range == ranges.end() ? empty_range : range->second, boss_round);
+        const auto& local_range = range == ranges.end() ? empty_range : range->second;
+        auto unit = describe_deployed_unit(member, local_range, boss_round ? boss_target.skill_window_seconds : 0.0);
+        const bool can_plan_ordinary_frontline_facing =
+            !boss_round && !m_spatial_boss_phase && round < m_expected_boss_round && !member.facing && unit.frontline &&
+            unit.block_count > 1 && !local_range.empty() && can_repair_unknown_facing(member.name) &&
+            std::ranges::any_of(m_layout_lanes, [&](const auto& lane) {
+                return std::ranges::find(lane.path, unit.cell) != lane.path.end();
+            });
+        if (can_plan_ordinary_frontline_facing) {
+            auto modeled_member = member;
+            modeled_member.facing = 'E';
+            unit = describe_deployed_unit(modeled_member, local_range, 0.0);
+            unit.facing_known = false;
+        }
         const bool healer_already_adjusted = !boss_round && member.role == spa::PlacementRole::Healer &&
                                              m_spatial_orientation_attempts.contains({ round, member.name });
-        const bool can_plan_boss_facing = boss_round && (!boss_cells.empty() || !movement_waypoints.empty()) &&
-                                          unit.range_known && (unit.damage_output || unit.healer);
+        const bool can_plan_boss_facing =
+            boss_round && (!boss_cells.empty() || !movement_waypoints.empty()) && unit.range_known &&
+            (unit.damage_output || unit.healer || unit.boss_skill_attack_uptime_percent > 0);
         const bool fixed_after_held_failure =
             boss_round && fixed_boss_unit != m_boss_layout_fixed_unit.end() && fixed_boss_unit->second == member.name;
-        unit.movable = m_auto_deploy_positions.count(member.name) == 1 && (member.facing || can_plan_boss_facing) &&
+        unit.movable = m_auto_deploy_positions.count(member.name) == 1 &&
+                       (member.facing || can_plan_boss_facing || can_plan_ordinary_frontline_facing) &&
                        !healer_already_adjusted && !fixed_after_held_failure;
         names[unit.id] = member.name;
         roles[unit.id] = member.role;
+        added_pacts.emplace(unit.id, member.added_pacts);
         if (member.facing) {
             directions_known.insert(unit.id);
         }
-        unit.placement_cells = unit.movable ? (unit.frontline ? terrain->ground_route : terrain->buildable)
-                                            : std::vector<spa::BoardCell> { unit.cell };
+        // Until its first confirmed turn, a frontline with unknown facing
+        // should hold contact. The existing gate exchange may still move it.
+        const bool may_change_cell =
+            unit.movable &&
+            (!can_plan_ordinary_frontline_facing || std::ranges::any_of(m_layout_lanes, [&](const auto& lane) {
+                return lane.path.size() >= 3 && lane.path[lane.path.size() - 2] == unit.cell;
+            }));
+        unit.placement_cells = may_change_cell ? (unit.frontline ? terrain->ground_route : terrain->buildable)
+                                               : std::vector<spa::BoardCell> { unit.cell };
         std::erase_if(unit.placement_cells, [&](const auto& cell) { return rejected_vacant_drop(unit, cell); });
         if (std::find(unit.placement_cells.begin(), unit.placement_cells.end(), unit.cell) ==
             unit.placement_cells.end()) {
@@ -530,13 +818,18 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         current.push_back(std::move(unit));
     }
     m_layout_units = current;
-    m_layout_lanes = spa::active_preparation_lanes(*terrain, round);
     m_deployable_cells = terrain->buildable;
     m_dynamic_layout_observed = true;
-    const auto boss_mobility = spa::boss_family_mobility(m_advertised_boss_family, m_spatial_boss_hidden_variant);
+    if (available_input_steps <= 0) {
+        return std::nullopt;
+    }
+    const auto boss_mobility = spa::boss_family_mobility(boss_family_for_round(round), m_spatial_boss_hidden_variant);
     std::string boss_context;
     for (const auto& [col, row] : boss_cells) {
         boss_context += "#boss-cell:" + std::to_string(col) + "." + std::to_string(row);
+    }
+    for (const auto& [col, row] : boss_target.estimated_core_cells) {
+        boss_context += "#boss-estimated-core:" + std::to_string(col) + "." + std::to_string(row);
     }
     for (const auto& [col, row] : movement_waypoints) {
         boss_context += "#boss-waypoint:" + std::to_string(col) + "." + std::to_string(row);
@@ -601,9 +894,6 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         m_dynamic_layout_context = context;
         m_failed_layout_context.clear();
     }
-    if (m_failed_layout_context == context + std::to_string(round)) {
-        return std::nullopt;
-    }
     if (!boss_round && !m_dynamic_layout_target.empty()) {
         for (const auto& unit : current) {
             if (roles.at(unit.id) != spa::PlacementRole::Healer ||
@@ -623,23 +913,48 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
             goal->movable = false;
         }
     }
-    const auto healing_repair = [&]() -> std::optional<spa::DeploymentStep> {
+    const auto previously_failed = [&](const spa::DeploymentStep& step) {
+        if (m_failed_spatial_actions.empty()) {
+            return false;
+        }
+        std::map<std::string, bool> forms;
+        for (const auto& member : members) {
+            forms.emplace(member.name, m_policy.owned.at(member.name).elite);
+        }
+        const auto action = spa::spatial_action_failure_key(map_context, step, members, forms);
+        const auto receiver = spa::spatial_receiver_failure_key(map_context, step, members, forms);
+        return !action || m_failed_spatial_actions.contains(*action) || !receiver ||
+               m_failed_spatial_actions.contains(*receiver);
+    };
+    const bool other_layout_failed = m_failed_layout_context == context + std::to_string(round);
+    const auto healing_repair =
+        [&](std::span<const spa::BoardCell> protected_contacts = {}) -> std::optional<spa::DeploymentStep> {
+        const bool frontline_facing_first = !protected_contacts.empty();
         for (auto unit : current) {
             if (roles.at(unit.id) != spa::PlacementRole::Healer || m_auto_deploy_positions.count(unit.id) != 1 ||
-                m_spatial_orientation_attempts.contains({ round, unit.id })) {
+                m_spatial_orientation_attempts.contains({ round, unit.id }) ||
+                (frontline_facing_first && (unit.facing_known || !can_repair_unknown_facing(unit.id)))) {
                 continue;
             }
             unit.healer = true;
-            auto legal = terrain->buildable;
+            auto legal = frontline_facing_first ? std::vector<spa::BoardCell> { unit.cell } : terrain->buildable;
             std::erase_if(legal, [&](const auto& cell) { return rejected_vacant_drop(unit, cell); });
             if (std::find(legal.begin(), legal.end(), unit.cell) == legal.end()) {
                 legal.push_back(unit.cell);
             }
-            if (auto action =
-                    spa::repair_healing_coverage(unit, current, m_layout_lanes, legal, field_medical_support)) {
+            if (auto action = spa::repair_healing_coverage(
+                    unit,
+                    current,
+                    m_layout_lanes,
+                    legal,
+                    field_medical_support,
+                    protected_contacts);
+                action && (!frontline_facing_first || !previously_failed(*action))) {
                 auto decision = basic_info_with_what("SPAHealingCoverageRepair");
                 decision["details"] = json::object { { "round", round },
                                                      { "name", unit.id },
+                                                     { "frontline_facing_first", frontline_facing_first },
+                                                     { "after_other_layout_failure", other_layout_failed },
                                                      { "from_col", action->from.first },
                                                      { "from_row", action->from.second },
                                                      { "to_col", action->to.first },
@@ -654,6 +969,35 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         }
         return std::nullopt;
     };
+    // Recover uncovered route contacts before spending the remaining input
+    // budget on attack or growth preferences. This only turns a verified
+    // medic in place, so the plan cannot open a lane or relocate a blocker.
+    if (m_mode == "independent" && !boss_round && round < m_expected_boss_round && m_dynamic_layout_target.empty() &&
+        std::ranges::any_of(current, [&](const auto& unit) {
+            return !unit.facing_known && roles.at(unit.id) == spa::PlacementRole::Healer &&
+                   can_repair_unknown_facing(unit.id);
+        })) {
+        const auto review = spa::review_deployment(current, m_layout_lanes, terrain->buildable, field_medical_support);
+        std::vector<spa::BoardCell> contacts;
+        for (const auto& lane : review.lanes) {
+            if (!lane.healers.empty() || lane.blocker.empty()) {
+                continue;
+            }
+            const auto blocker = std::ranges::find(current, lane.blocker, &spa::DeploymentUnit::id);
+            if (blocker != current.end()) {
+                contacts.push_back(blocker->cell);
+            }
+        }
+        if (!contacts.empty()) {
+            if (auto repair = healing_repair(contacts)) {
+                return repair;
+            }
+        }
+    }
+    // A failed optional move still permits the registered same-cell medic repair.
+    if (other_layout_failed) {
+        return std::nullopt;
+    }
     if (!m_dynamic_layout_target.empty()) {
         auto continuation = spa::continue_deployment_plan(
             current,
@@ -706,7 +1050,9 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
                   unit.cell.second,
                   roles.at(unit.id),
                   names.at(unit.id),
-                  unit.facing_known ? unit.facing : '\0' });
+                  unit.facing_known ? unit.facing : '\0',
+                  unit.accepts_direct_healing,
+                  added_pacts.at(unit.id) });
         }
         return grid;
     };
@@ -758,6 +1104,32 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
             }
         }
     }
+    if (m_mode == "independent" && !freeze_stackers.empty()) {
+        std::set<std::string> eligible_stackers;
+        for (const auto& member : members) {
+            if (!member.facing && freeze_stackers.contains(member.name) && can_repair_unknown_facing(member.name)) {
+                eligible_stackers.insert(member.name);
+            }
+        }
+        if (const auto repair = spa::freeze_stacker_facing_repair(
+                current,
+                m_layout_lanes,
+                cold_sources,
+                freeze_stackers,
+                skill_freeze_sources,
+                eligible_stackers);
+            repair && !previously_failed(*repair)) {
+            auto decision = basic_info_with_what("SPAKjeragFreezeFacingRepair");
+            decision["details"] = json::object { { "round", round },
+                                                 { "name", repair->unit },
+                                                 { "col", repair->from.first },
+                                                 { "row", repair->from.second },
+                                                 { "direction", std::string(1, repair->facing) },
+                                                 { "input_issued", false } };
+            callback(AsstMsg::SubTaskExtraInfo, decision);
+            return repair;
+        }
+    }
     const auto trait_preference = [&](const std::vector<spa::DeploymentUnit>& candidate) {
         const auto grid = layout_grid(candidate);
         int engagement = 0;
@@ -793,7 +1165,7 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
                placeable_summons(candidate, grid) * 900;
     };
     std::function<int(const std::vector<spa::DeploymentUnit>&)> preparation_growth;
-    if (!boss_round && round < m_expected_boss_round && m_policy.last_round_life_loss == 0 &&
+    if (!boss_round && round < m_expected_boss_round && m_policy.last_round_life_loss >= 0 &&
         std::find(active_pacts.begin(), active_pacts.end(), m_policy.primary_pact) != active_pacts.end() &&
         std::any_of(
             members.begin(),
@@ -803,6 +1175,50 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
             return spa::primary_preparation_adjacency_value(layout_grid(candidate), m_policy.primary_pact);
         };
     }
+    if (review_vacant_previews && available_input_steps > 0 && !boss_cells.empty() &&
+        spa::stationary_boss_attackers(current, boss_cells) == 0) {
+        // Establish opening fire with one reversible turn when possible.
+        // A larger move sequence can then build on the actual facing.
+        auto held_cells = current;
+        for (auto& unit : held_cells) {
+            unit.placement_cells = { unit.cell };
+            unit.movable = unit.movable && !m_spatial_orientation_attempts.contains({ round, unit.id });
+        }
+        const auto opening_turn = spa::propose_deployment(
+            held_cells,
+            m_layout_lanes,
+            terrain->buildable,
+            64,
+            trait_preference,
+            boss_cells,
+            movement_waypoints,
+            {},
+            1,
+            field_medical_support,
+            false,
+            boss_target.interception);
+        if (opening_turn.boss_coverage_improvement > 0 && opening_turn.unblocked_lanes_improvement >= 0) {
+            const auto sequence = spa::sequence_deployment(held_cells, opening_turn.units);
+            if (sequence.complete && sequence.steps.size() == 1 &&
+                sequence.steps.front().kind == spa::DeploymentStepKind::Face) {
+                const auto& step = sequence.steps.front();
+                auto review = basic_info_with_what("SPABossOpeningFacingPrioritized");
+                review["details"] = json::object { { "round", round },
+                                                    { "name", step.unit },
+                                                    { "col", step.from.first },
+                                                    { "row", step.from.second },
+                                                    { "direction", std::string(1, step.facing) },
+                                                    { "boss_region_verified", boss_target.measured },
+                                                    { "attack_weight_gain", opening_turn.boss_coverage_improvement },
+                                                    { "input_issued", false } };
+                callback(AsstMsg::SubTaskExtraInfo, review);
+                return step;
+            }
+        }
+    }
+    // The current poses are already registered on the retained ordinary board.
+    // Use the same round-specific paths as replacement planning before a move refreshes the frame.
+    const auto air_routes = registered_regulation_air_routes(round, true);
     const auto proposal = spa::propose_deployment(
         current,
         m_layout_lanes,
@@ -815,7 +1231,13 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         available_input_steps,
         field_medical_support,
         !m_spatial_boss_phase && round < m_expected_boss_round,
-        boss_target.interception);
+        boss_target.interception,
+        air_routes,
+        m_policy.last_round_life_loss > 0,
+        boss_target.splash_stun,
+        boss_target.estimated_core_cells);
+    const auto air_before = spa::review_air_routes(current, air_routes);
+    const auto air_after = spa::review_air_routes(proposal.units, air_routes);
     json::array movement_targets;
     for (const auto& [col, row] : movement_waypoints) {
         movement_targets.emplace_back(json::object { { "col", col }, { "row", row } });
@@ -848,7 +1270,28 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         { "score_improvement", proposal.score_improvement },
         { "blocking_capacity_improvement", proposal.blocking_capacity_improvement },
         { "first_block_capacity_improvement", proposal.first_block_capacity_improvement },
+        { "gate_guard_lanes_improvement", proposal.gate_guard_lanes_improvement },
+        { "gate_reserve_acquired", proposal.gate_reserve_acquired },
+        { "air_template_routes", air_routes.size() },
+        { "uncovered_air_approaches_before", air_before.uncovered_approaches },
+        { "uncovered_air_approaches_after", air_after.uncovered_approaches },
+        { "uncovered_air_exits_before", air_before.uncovered_exits },
+        { "uncovered_air_exits_after", air_after.uncovered_exits },
+        { "air_exits_without_backup_before", air_before.exits_without_backup },
+        { "air_exits_without_backup_after", air_after.exits_without_backup },
+        { "air_waypoints_covered_before", air_before.covered_waypoints },
+        { "air_waypoints_covered_after", air_after.covered_waypoints },
+        { "weakest_air_sampled_attack_weight_before", air_before.weakest_sampled_attack_weight },
+        { "weakest_air_sampled_attack_weight_after", air_after.weakest_sampled_attack_weight },
+        { "total_air_sampled_attack_weight_before", air_before.total_sampled_attack_weight },
+        { "total_air_sampled_attack_weight_after", air_after.total_sampled_attack_weight },
         { "supported_reserve_lanes_improvement", proposal.supported_reserve_lanes_improvement },
+        { "supported_reserve_capacity_improvement", proposal.supported_reserve_capacity_improvement },
+        { "ground_splash_backup_improvement", proposal.ground_splash_backup_improvement },
+        { "ground_splash_single_block_lanes_improvement", proposal.ground_splash_single_block_lanes_improvement },
+        { "boss_preparation", boss_round },
+        { "weakest_lane_attack_weight_before", proposal.weakest_lane_attack_weight_before },
+        { "weakest_lane_attack_weight_improvement", proposal.weakest_lane_attack_weight_improvement },
         { "boss_opening_region_verified", boss_target.measured },
         { "boss_opening_region_cells", boss_cells.size() },
         { "boss_opening_target_source", boss_target.source },
@@ -861,7 +1304,11 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
         { "boss_coverage_improvement", proposal.boss_coverage_improvement },
         { "boss_estimated_attack_improvement", proposal.boss_estimated_attack_improvement },
         { "boss_supported_attack_improvement", proposal.boss_supported_attack_improvement },
+        { "estimated_boss_core_attack_improvement", proposal.estimated_boss_core_attack_improvement },
         { "boss_sustained_attack_improvement", proposal.boss_sustained_attack_improvement },
+        { "boss_splash_stun_scored", boss_target.splash_stun && !boss_cells.empty() },
+        { "boss_splash_exposure_before", proposal.boss_splash_exposure_before },
+        { "boss_splash_exposure_after", proposal.boss_splash_exposure_after },
         { "boss_early_contact_scored", !boss_cells.empty() && !movement_waypoints.empty() },
         { "boss_early_contact_floor_improvement", proposal.boss_early_contact_floor_improvement },
         { "boss_early_contact_sum_improvement", proposal.boss_early_contact_sum_improvement },
@@ -902,13 +1349,23 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::dynamic_l
     if (!sequence.complete || sequence.steps.empty()) {
         return std::nullopt;
     }
-    if (!spa::deployment_change_worth_input(proposal, sequence)) {
+    const auto urgent_reserve_input_budget =
+        !boss_round && round < m_expected_boss_round && m_mode == "independent" &&
+                (m_policy.last_round_life_loss > 5 || spa::replacement_lane_pressure_requires_reserve(m_policy))
+            ? std::optional(available_input_steps)
+            : std::nullopt;
+    if (!spa::deployment_change_worth_input(proposal, sequence, urgent_reserve_input_budget)) {
         auto deferred = basic_info_with_what("SPADynamicLayoutMarginalGainDeferred");
         deferred["details"] =
             json::object { { "round", round },
                            { "map_id", m_spatial_map_id },
                            { "spatial_preference_improvement", proposal.preference_improvement },
                            { "preference_input_cost", spa::deployment_preference_input_cost(sequence) },
+                           { "gate_guard_lanes_improvement", proposal.gate_guard_lanes_improvement },
+                           { "supported_reserve_lanes_improvement", proposal.supported_reserve_lanes_improvement },
+                           { "weakest_lane_attack_weight_improvement",
+                             proposal.weakest_lane_attack_weight_improvement },
+                           { "urgent_reserve_input_budget", urgent_reserve_input_budget.value_or(0) },
                            { "planned_steps", sequence.steps.size() },
                            { "input_issued", false },
                            { "applies_to_egir_chain", false } };
@@ -981,6 +1438,15 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         const auto& pending = *m_pending_spatial_orientation;
         const auto name = pending.get("name", std::string());
         const auto displaced = pending.get("displaced", std::string());
+        const Point original(pending.get("x", -1), pending.get("y", -1));
+        const auto [first, last] = m_auto_deploy_positions.equal_range(name);
+        const bool duplicate = std::distance(first, last) > 1;
+        const auto exact_source = std::find_if(first, last, [&](const auto& placed) {
+            return placed.second == std::pair { original.x, original.y };
+        });
+        if (duplicate && (pending.get("relocation", false) || !displaced.empty() || exact_source == last)) {
+            return false;
+        }
         spa::SwapTaskPlugin probe(m_callback, m_inst, TaskType);
         probe.set_retry_times(0);
         probe.set_task_id(m_task_id);
@@ -1008,10 +1474,14 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         if (!recovered) {
             return false;
         }
-        const Point original(pending.get("x", -1), pending.get("y", -1));
         const bool population_preserved =
             state.get("remaining_deployment", -1) == pending.get("remaining_deployment", -2);
-        m_auto_deploy_positions.erase(name);
+        if (duplicate) {
+            m_auto_deploy_positions.erase(exact_source);
+        }
+        else {
+            m_auto_deploy_positions.erase(name);
+        }
         m_auto_deploy_positions.emplace(name, std::pair { recovered->x, recovered->y });
         if (!displaced.empty()) {
             const Point other(
@@ -1111,7 +1581,8 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                 member.facing = facing == m_committed_facings.end() ? '\0' : facing->second;
             }
             const auto& owned = m_policy.owned.at(member.name);
-            roster.push_back({ member.name, true, field_added_pacts(member.name), owned.elite });
+            member.added_pacts = field_added_pacts(member.name);
+            roster.push_back({ member.name, true, member.added_pacts, owned.elite });
             if (const auto stats = spa::season_combat_stats(member.name, owned.elite)) {
                 ranges[member.name].assign(stats->basic_range.begin(), stats->basic_range.end());
             }
@@ -1136,7 +1607,9 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
             const bool harmony_active =
                 std::find(formation.active_pacts.begin(), formation.active_pacts.end(), "调和") !=
                 formation.active_pacts.end();
-            observe_egir_formation(members, active, round, harmony_active);
+            if (!active || !m_egir_chain_validation_mode) {
+                observe_egir_formation(members, ranges, active, round, harmony_active);
+            }
             if (active) {
                 egir_active = true;
                 egir_harmony_active = harmony_active;
@@ -1154,9 +1627,9 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                 }
             }
         }
-        const bool boss_round = m_spatial_boss_phase && m_spatial_boss_phase_round == round;
-        if (!egir_active && !m_layout_supplied && m_mode == "independent" && boss_round &&
-            m_spatial_snapshot_round != round) {
+        const bool boss_round = is_boss_preparation(state);
+        if (boss_round &&
+            (!m_spatial_boss_phase || m_spatial_boss_phase_round != round || m_spatial_snapshot_round != round)) {
             // A retained normal-wave grid cannot establish the boss opening target.
             return false;
         }
@@ -1165,11 +1638,11 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         const int layout_action_budget = boss_round ? 8 : 3;
         if (egir_active) {
             layout_step = egir_layout_step(members, ranges, round, egir_harmony_active);
+            observe_egir_formation(members, ranges, true, round, egir_harmony_active);
         }
-        else if (!m_layout_supplied && m_dynamic_layout_attempts[round] < layout_action_budget) {
-            // The boss planner can explicitly choose a new facing for a
-            // verified body. Ordinary waves require prior facing evidence.
-            // Egir has its own chain-facing intent above.
+        else if (!m_layout_supplied) {
+            // The dynamic planner can set facing for boss coverage, a
+            // registered growth tile, or a verified gate-reserve swap.
             layout_step = dynamic_layout_step(members, ranges, formation.active_pacts, round);
         }
         std::string spatial_attempt_key;
@@ -1177,9 +1650,12 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         std::optional<std::string> spatial_drop_key;
         if (layout_step) {
             const auto member = std::find_if(members.begin(), members.end(), [&](const auto& item) {
-                return item.name == layout_step->unit;
+                return item.name == layout_step->unit && spa::BoardCell(item.col, item.row) == layout_step->from;
             });
-            if (member == members.end() || m_auto_deploy_positions.count(member->name) != 1 ||
+            if (member == members.end() ||
+                (m_auto_deploy_positions.count(member->name) != 1 &&
+                 (!egir_active || layout_step->kind != spa::DeploymentStepKind::Face ||
+                  layout_step->to != layout_step->from)) ||
                 (!layout_step->displaced.empty() && m_auto_deploy_positions.count(layout_step->displaced) != 1)) {
                 return false;
             }
@@ -1210,7 +1686,7 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
             };
         }
         else if (
-            !egir_active && m_dynamic_layout_attempts[round] < layout_action_budget &&
+            !boss_round && !egir_active && m_dynamic_layout_attempts[round] < layout_action_budget &&
             m_dynamic_layout_target.empty() && formation.complete &&
             std::count_if(
                 m_spatial_orientation_attempts.begin(),
@@ -1255,7 +1731,36 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                 return false;
             }
         }
-        const auto point = m_auto_deploy_positions.find(plan->name)->second;
+        const auto [first, last] = m_auto_deploy_positions.equal_range(plan->name);
+        if (first == last) {
+            return false;
+        }
+        auto point = first->second;
+        if (std::distance(first, last) > 1) {
+            if (!layout_step || !egir_active || layout_step->kind != spa::DeploymentStepKind::Face) {
+                return false;
+            }
+            std::vector<spa::PlacementMember> copies;
+            for (auto placed = first; placed != last; ++placed) {
+                copies.push_back(
+                    { placed->second.first,
+                      placed->second.second,
+                      spa::operator_placement_role(plan->name),
+                      plan->name });
+            }
+            const auto cells = spa::registered_grid_members(m_spatial_grid_projection, copies);
+            if (!cells) {
+                return false;
+            }
+            const auto source = std::ranges::find_if(*cells, [&](const auto& copy) {
+                return spa::BoardCell(copy.col, copy.row) == layout_step->from;
+            });
+            if (source == cells->end()) {
+                return false;
+            }
+            const auto& copy = copies[std::distance(cells->begin(), source)];
+            point = { copy.x, copy.y };
+        }
         const bool relocation = layout_step && layout_step->kind != spa::DeploymentStepKind::Face;
         const int target_col = layout_step ? layout_step->to.first : plan->col;
         const int target_row = layout_step ? layout_step->to.second : plan->row;
@@ -1397,7 +1902,8 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
             executor->set_registered_grid_context(
                 m_spatial_grid_reference,
                 m_spatial_grid_projection,
-                m_spatial_map_id);
+                m_spatial_map_id,
+                m_spatial_boss_phase && m_spatial_boss_phase_round == round && m_spatial_snapshot_round == round);
             executor->set_spatial_target_callback([this, round](const Point& destination) {
                 if (!m_pending_spatial_orientation) {
                     return;
@@ -1511,10 +2017,19 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         m_population_grid_members = executor->observed_grid_members();
         m_spatial_grid_reference = executor->observed_grid_reference().clone();
         m_spatial_grid_projection = executor->observed_grid_projection().clone();
+        if (m_mode == "independent" && executor->relocation_applied() && executor->committed_facing() &&
+            m_spatial_boss_phase && m_spatial_boss_phase_round == round && m_spatial_snapshot_round == round) {
+            m_boss_relocation_snapshot_round = round;
+        }
         m_row_growth_populations =
             spa::same_row_growth_populations(m_population_grid_members).value_or(std::map<std::string, int>());
         if (!executor->verified_map_id().empty()) {
             m_spatial_map_id = executor->verified_map_id();
+        }
+        if (!m_spatial_boss_phase && !m_spatial_map_id.empty()) {
+            // The executor registered every member on the clean frame in this round.
+            // Preserve that evidence for the final layout review without another scan.
+            m_spatial_snapshot_round = round;
         }
     }
     else {
@@ -1537,8 +2052,11 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
         executor->spatial_preview_failed() || executor->spatial_vacant_destination_unregistered();
     bool replan_after_held_failure = false;
     bool replan_after_vacant_rejection = false;
+    bool replan_after_receiver_failure = false;
     bool boss_vacant_tile_rejected = false;
     if (relocation ? !executor->relocation_applied() : !executor->committed_facing()) {
+        const auto receiver_failure = m_pending_spatial_orientation->get("receiver_fingerprint", std::string());
+        const bool receiver_failed = executor->spatial_receiver_failed() && !receiver_failure.empty();
         if (m_pending_spatial_orientation->get("dynamic_layout", false)) {
             const auto drop = m_pending_spatial_orientation->get("drop_fingerprint", std::string());
             const auto preview = m_pending_spatial_orientation->get("preview_fingerprint", std::string());
@@ -1548,6 +2066,9 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
             const bool verified_vacant_rejection =
                 same_solo_boss_board && relocation && displaced.empty() && !executor->committed_facing();
             replan_after_vacant_rejection = verified_vacant_rejection && vacant_target_rejected && !preview.empty();
+            // The clean board was reconciled above. Exclude this local receiver even
+            // when the animation did not establish a reviewed return from the drop.
+            replan_after_receiver_failure = verified_vacant_rejection && receiver_failed;
             if (verified_vacant_rejection && (drop_returned || replan_after_vacant_rejection)) {
                 const auto role = BattleData.get_first_role(name);
                 const auto type = spa::season_location_type(name, BattleData.get_location_type(role, name));
@@ -1560,7 +2081,7 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
             if (drop_returned) {
                 m_failed_spatial_actions.insert(drop);
             }
-            else if (!replan_after_vacant_rejection) {
+            else if (!replan_after_vacant_rejection && !replan_after_receiver_failure) {
                 // After one cancelled Boss drag with a verified restored field, keep that
                 // operator fixed and let another operator improve coverage. A second failed
                 // registration stops the plan for this round.
@@ -1585,11 +2106,8 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                 m_failed_spatial_actions.insert(preview);
             }
         }
-        if (executor->spatial_receiver_failed()) {
-            const auto receiver_failure = m_pending_spatial_orientation->get("receiver_fingerprint", std::string());
-            if (!receiver_failure.empty()) {
-                m_failed_spatial_actions.insert(receiver_failure);
-            }
+        if (receiver_failed) {
+            m_failed_spatial_actions.insert(receiver_failure);
         }
         m_spatial_orientation_attempts.emplace(round, name);
     }
@@ -1616,6 +2134,7 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                          replan_after_vacant_rejection && executor->spatial_preview_failed() },
                        { "boss_replan_after_vacant_destination_unregistered",
                          replan_after_vacant_rejection && executor->spatial_vacant_destination_unregistered() },
+                       { "boss_replan_after_receiver_failure", replan_after_receiver_failure },
                        { "displaced", displaced },
                        { "roster", roster_snapshot() },
                        { "field_positions", field_position_snapshot() },
@@ -1625,6 +2144,7 @@ bool asst::StrongholdProtocolTask::handle_spatial_reorientation(const json::valu
                        { "direction_input_committed", executor->committed_facing().has_value() },
                        { "population_preserved", true },
                        { "facing_pixel_verified", false },
+                       { "logical_grid_snapshot_round", m_spatial_snapshot_round },
                        { "other_coordinates_from_camera_registration", true } };
     callback(AsstMsg::SubTaskExtraInfo, receipt);
     return true;
@@ -1644,10 +2164,83 @@ json::array asst::StrongholdProtocolTask::failed_spatial_action_snapshot() const
     return result;
 }
 
+bool asst::StrongholdProtocolTask::handle_revival_instruction(const json::value& state)
+{
+    const int round = state.get("round", -1);
+    const int funds = state.get("funds", -1);
+    const int remaining = state.get("remaining_deployment", -1);
+    if (effective_strategy_id() != "band_survive" || m_mode != "independent" || m_stop_before_battle ||
+        !state.get("round_known", false) || !state.get("funds_known", false) ||
+        !state.get("remaining_deployment_known", false) || round != m_spatial_snapshot_round ||
+        m_preparation_instruction_attempts.contains(round) || m_field_checkpoint_loaded ||
+        m_pending_spatial_orientation || m_pending_field_replacement ||
+        m_growth_population_poses != m_auto_deploy_positions ||
+        m_layout_units.size() != m_auto_deploy_positions.size() || funds < 0 || remaining < 0 || remaining >= 8 ||
+        !spa::active_strategy_ready(ctrler()->get_image())) {
+        return false;
+    }
+    const auto review = spa::review_deployment(m_layout_units, m_layout_lanes, m_deployable_cells);
+    if (!review.complete) {
+        return false;
+    }
+    const spa::DeploymentUnit* target = nullptr;
+    std::pair<int, int> best {};
+    for (const auto& unit : m_layout_units) {
+        const auto point = m_auto_deploy_positions.find(unit.id);
+        if (!unit.frontline || !unit.holds_position || unit.block_count <= 0 || point == m_auto_deploy_positions.end() ||
+            m_auto_deploy_positions.count(unit.id) != 1 || !m_verified_field_pose_points.contains(point->second)) {
+            continue;
+        }
+        const auto lanes = std::ranges::count(review.lanes, unit.id, &spa::LaneCoverage::blocker);
+        const std::pair value { static_cast<int>(lanes), unit.block_count };
+        if (lanes > 0 && value > best) {
+            target = &unit;
+            best = value;
+        }
+    }
+    if (!target) {
+        return false;
+    }
+    const auto& point = m_auto_deploy_positions.find(target->id)->second;
+    spa::SwapTaskPlugin instruction(m_callback, m_inst, TaskType);
+    instruction.set_retry_times(0);
+    instruction.set_task_id(m_task_id);
+    instruction.set_task_ptr(this);
+    if (!instruction.configure(
+            json::object { { "name", target->id },
+                           { "replaced", "意志鼓舞" },
+                           { "strategy_only", true },
+                           { "strategy_target_on_field", true },
+                           { "fast_mode", true },
+                           { "source_x", 1230 },
+                           { "source_y", 235 },
+                           { "target_x", point.first },
+                           { "target_y", point.second },
+                           { "drag_target_x", point.first },
+                           { "drag_target_y", point.second },
+                           { "round", round },
+                           { "funds", funds },
+                           { "remaining_deployment", remaining } })) {
+        return false;
+    }
+    m_preparation_instruction_attempts.insert(round);
+    auto chosen = basic_info_with_what("SPARevivalInstructionTargetSelected");
+    chosen["details"] = json::object { { "round", round },
+                                       { "target", target->id },
+                                       { "front_line_routes", best.first },
+                                       { "block_count", best.second },
+                                       { "effect_verified", false } };
+    callback(AsstMsg::SubTaskExtraInfo, chosen);
+    instruction.set_revival_description_verified(m_revival_description_verified);
+    static_cast<void>(instruction.run());
+    m_revival_description_verified = instruction.revival_description_verified();
+    return true;
+}
+
 bool asst::StrongholdProtocolTask::handle_fear_trap_instruction(const json::value& state)
 {
     const int round = state.get("round", -1);
-    if (m_selected_strategy_id != "band_dance" || round < 1 || !state.get("round_known", false) ||
+    if (effective_strategy_id() != "band_dance" || round < 1 || !state.get("round_known", false) ||
         m_pending_spatial_orientation || m_pending_field_replacement || m_field_checkpoint_loaded ||
         m_growth_population_poses != m_auto_deploy_positions ||
         m_population_grid_members.size() != m_auto_deploy_positions.size() || m_population_grid_members.empty() ||
@@ -1699,7 +2292,7 @@ bool asst::StrongholdProtocolTask::handle_fear_trap_instruction(const json::valu
         if (stats) {
             range.assign(stats->basic_range.begin(), stats->basic_range.end());
         }
-        auto unit = describe_deployed_unit(member, range, false);
+        auto unit = describe_deployed_unit(member, range, 0.0);
         if (!stats) {
             unit.block_count = 0;
         }

@@ -9,6 +9,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 from spa_checkpoint import (
+    checkpoint_boss_grid,
     committed_shop_level,
     merge_receipt,
     setup_context_receipt,
@@ -365,6 +366,8 @@ def main():
             "mode",
             "difficulty",
             "selected_strategy_id",
+            "active_instruction_id",
+            "active_instruction_round",
             "occupied_strategy_ids",
             "disabled_pacts",
             "enabled_core_pacts",
@@ -400,7 +403,18 @@ def main():
                 previous = json.loads(checkpoint_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 pass
-        merged = merge_receipt(previous, {**checkpoint_context, **receipt})
+        seed = {}
+        if (
+            isinstance(policy, dict)
+            and policy.get("run_id") == receipt.get("run_id")
+            and previous.get("run_id") != receipt.get("run_id")
+        ):
+            if policy.get("resume_verified_map_id"):
+                seed["resume_verified_map_id"] = policy["resume_verified_map_id"]
+                seed.update(checkpoint_boss_grid(policy))
+            if policy.get("resume_primary_pact"):
+                seed["resume_primary_pact"] = policy["resume_primary_pact"]
+        merged = merge_receipt(previous, {**checkpoint_context, **seed, **receipt})
         if "roster" not in merged and isinstance(policy, dict):
             merged["roster"] = policy.get("roster", [])
         persist_json("recovery-state.json", merged)
@@ -438,10 +452,25 @@ def main():
         upgraded_level = committed_shop_level(value.get("what", ""), value.get("details", {}))
         if upgraded_level is not None and value.get("run_id"):
             persist_checkpoint({"run_id": value["run_id"], "shop_level": upgraded_level})
+        if value.get("what") == "SPAAutomationPrimaryPactSelected" and value.get("run_id"):
+            primary = value.get("details", {}).get("primary_pact")
+            if isinstance(primary, str) and primary and primary != "auto":
+                persist_checkpoint({"run_id": value["run_id"], "resume_primary_pact": primary})
+        if value.get("what") == "SPAJointEmoteProbe" and value.get("run_id"):
+            emotes_sent = value.get("details", {}).get("joint_emotes_already_sent")
+            if type(emotes_sent) is int and 0 <= emotes_sent <= 20:
+                persist_checkpoint(
+                    {"run_id": value["run_id"], "joint_emotes_already_sent": emotes_sent}
+                )
         if value.get("what") in (
             "SPAAutomationPurchaseReconciled",
             "SPAAutomationDeploymentReconciled",
             "SPAPromotionReconciled",
+            "SPAPromotionConfirmationIssued",
+            "SPABeaconUsePending",
+            "SPABeaconUseUnchanged",
+            "SPABeaconUseDeferred",
+            "SPABeaconRosterReconciled",
             "SPAReplacementReconciled",
             "SPAReplacementOriginalPreserved",
             "SPAAutomationSaleReconciled",
@@ -477,7 +506,19 @@ def main():
         ):
             receipt = value.get("details", {})
             if receipt.get("run_id") and isinstance(receipt.get("roster"), list):
+                if (
+                    value.get("what") == "SPASpatialGridSnapshotRefreshed"
+                    and receipt.get("complete") is True
+                    and receipt.get("registered_snapshot_round") == receipt.get("round")
+                    and receipt.get("registered_map_id")
+                ):
+                    receipt = {**receipt, "resume_verified_map_id": receipt["registered_map_id"]}
                 persist_checkpoint(receipt)
+        if value.get("what") == "SPABossPreparationObjectiveReviewed":
+            details = value.get("details", {})
+            grid = checkpoint_boss_grid(details)
+            if grid and details.get("run_id") and details.get("attack_geometry_confirmed") is True:
+                persist_checkpoint({"run_id": details["run_id"], **grid})
         if value.get("what") == "SPAAutomationDeploymentDeferred":
             # A failed guarded drag is intentionally suppressed for the
             # current preparation round. Persist that bounded suppression so

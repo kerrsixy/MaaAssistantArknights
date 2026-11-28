@@ -106,7 +106,7 @@ class CashEquipmentCheckpointTests(unittest.TestCase):
             root / "src/MaaCore/Task/Interface/StrongholdProtocolTask.cpp"
         ).read_text(encoding="utf-8")
         session = source.split("bool asst::StrongholdProtocolTask::run_session(", 1)[1]
-        gate_start = session.index('m_selected_strategy_id == "band_ursus" && available_funds == 0')
+        gate_start = session.index('effective_strategy_id() == "band_ursus" && available_funds == 0')
         dispatch = session.index("handle_ursus_strategy_recruitment(", gate_start)
         self.assertLess(dispatch, session.index("const bool layout_due", gate_start))
         self.assertLess(dispatch, session.index("spa::battle_entry_allowed", gate_start))

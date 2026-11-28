@@ -32,12 +32,32 @@ inline bool lifecycle_login_start_game_enabled(std::string_view mode)
     return mode != "joint";
 }
 
+inline bool strategy_report_session_interrupted(std::string_view page)
+{
+    return page == "data_updated" || page == "authentication_expired";
+}
+
+inline std::string strategy_report_lobby_navigation(std::string_view page)
+{
+    if (strategy_report_session_interrupted(page)) {
+        return page == "data_updated" ? "MiniGame@SPA@LifecycleAckSync" : "MiniGame@SPA@LifecycleLogin";
+    }
+    return page == "unknown" || page == "strategy_report" ? "MiniGame@SPA@LifecycleFindLobby" : std::string {};
+}
+
 // A loading screen or a verified formation commit can be followed by
 // unclassified frames before the preparation HUD appears.
 class LifecycleLoadingGrace
 {
 public:
     using Clock = std::chrono::steady_clock;
+
+    void note_joint_difficulty_opened(Clock::time_point now = Clock::now()) { m_joint_difficulty_opened = now; }
+
+    bool joint_difficulty_wait_expired(const LifecyclePage& state, Clock::time_point now) const
+    {
+        return awaiting_joint_difficulty(state) && now - *m_joint_difficulty_opened >= std::chrono::seconds(15);
+    }
 
     void note_formation_ready(Clock::time_point now = Clock::now())
     {
@@ -55,6 +75,11 @@ public:
 
     bool should_wait(const LifecyclePage& state, Clock::time_point now = Clock::now())
     {
+        if (awaiting_joint_difficulty(state)) {
+            return !joint_difficulty_wait_expired(state, now);
+        }
+        m_joint_difficulty_opened.reset();
+
         if (state.mode == "joint" && state.setup_stage == "3/3" && state.joint_setup_committed) {
             // Teammates can extend setup. Start the transition grace from the
             // latest frame that still showed our own committed formation.
@@ -78,8 +103,15 @@ public:
     }
 
 private:
+    bool awaiting_joint_difficulty(const LifecyclePage& state) const
+    {
+        return m_joint_difficulty_opened && state.mode == "joint" && state.setup_stage.empty() &&
+               !state.reconnect_available && (state.page == "unknown" || state.page == "lobby");
+    }
+
     std::optional<Clock::time_point> m_last_loading;
     std::optional<Clock::time_point> m_formation_ready;
+    std::optional<Clock::time_point> m_joint_difficulty_opened;
 };
 
 // The session executor owns battle and transaction progress. Navigation must
@@ -136,7 +168,8 @@ inline std::string lifecycle_next(const LifecyclePage& state)
         (state.reconnect_available || !state.setup_stage.empty() || state.page == "run_setup" ||
          state.page == "preparation" || state.page == "battle" || state.page == "placement" ||
          state.page == "bounty_selection" || state.page == "equipment_supply" || state.page == "tactical_decision" ||
-         state.page == "ready_confirmation" || state.page == "result_summary" || state.page == "result")) {
+         state.page == "instruction_replacement" || state.page == "ready_confirmation" ||
+         state.page == "result_summary" || state.page == "result")) {
         return {};
     }
     if (state.page == "result_summary") {
@@ -178,7 +211,8 @@ inline std::string lifecycle_next(const LifecyclePage& state)
         return "MiniGame@SPA@SelectDifficulty";
     }
     if (state.joint_setup_committed &&
-        (state.setup_stage == "3/3" || (state.mode == "joint" && state.setup_stage == "2/3"))) {
+        (state.setup_stage == "3/3" ||
+         (state.mode == "joint" && (state.setup_stage == "1/3" || state.setup_stage == "2/3")))) {
         return "MiniGame@SPA@LifecycleWait";
     }
     if (state.setup_stage == "2/3") {
@@ -194,7 +228,8 @@ inline std::string lifecycle_next(const LifecyclePage& state)
     }
     if (state.page == "preparation" || state.page == "battle" || state.page == "placement" ||
         state.page == "bounty_selection" || state.page == "equipment_supply" || state.page == "tactical_decision" ||
-        state.page == "ready_confirmation" || state.page == "spectating" || state.page == "ready_waiting") {
+        state.page == "instruction_replacement" || state.page == "ready_confirmation" || state.page == "spectating" ||
+        state.page == "ready_waiting") {
         return "MiniGame@SPA@LifecycleExecute";
     }
     if (state.page == "strategy_report") {

@@ -1,11 +1,15 @@
 #pragma once
 
 #include "MaaUtils/NoWarningCV.hpp"
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace asst::spa
 {
+struct GridPlacementMember;
+
 struct RegisteredBoardCell
 {
     int row = 0;
@@ -34,8 +38,12 @@ bool board_grid_consensus(const cv::Mat& selected, const std::vector<cv::Mat>& a
 
 // Register the current held-card overlay against current-season terrain.
 // Buildability, ground passability and route membership stay separate.
-BoardRegistration
-    register_preparation_board(const cv::Mat& image, bool melee_only, const std::vector<cv::Point>& occupied = {});
+BoardRegistration register_preparation_board(
+    const cv::Mat& image,
+    bool melee_only,
+    const std::vector<cv::Point>& occupied = {},
+    bool verified_boss_phase = false,
+    std::string_view verified_map_id = {});
 
 // The caller supplies a previously verified same-map reference. This uses
 // a verified camera transform; it does not identify a new or changed map.
@@ -44,5 +52,14 @@ BoardRegistration reproject_preparation_board(
     const cv::Mat& image,
     const cv::Mat& grid_to_reference,
     const std::string& verified_map_id,
-    bool melee_only);
+    bool melee_only,
+    bool verified_boss_phase = false);
+
+// Recover a covered grid center only when the registered field proves the cell vacant.
+void recover_registered_deployment_interiors(
+    BoardRegistration& board,
+    const cv::Mat& held,
+    bool melee_only,
+    std::span<const GridPlacementMember> field,
+    int expected_occupied);
 }

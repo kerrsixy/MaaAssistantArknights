@@ -13,9 +13,24 @@ inline bool deployment_fits_preparation(std::optional<int> remaining, bool unide
     return !remaining || *remaining >= (unidentified_source ? 25 : 18);
 }
 
+inline constexpr int JointReadyReserveSeconds = 8;
+inline constexpr int JointEarlyBossLayoutMinimumSeconds = 50;
+
+inline bool joint_early_boss_layout_window(std::optional<int> remaining, int free_field_slots)
+{
+    return remaining && *remaining >= JointEarlyBossLayoutMinimumSeconds && free_field_slots >= 0 &&
+           free_field_slots < 8;
+}
+
 inline bool joint_ready_reserves_remaining_time(std::optional<int> remaining, int free_field_slots)
 {
-    return remaining && *remaining > 0 && *remaining <= 25 && free_field_slots >= 0 && free_field_slots < 8;
+    return remaining && *remaining > 0 && *remaining <= JointReadyReserveSeconds && free_field_slots >= 0 &&
+           free_field_slots < 8;
+}
+
+inline bool joint_ready_without_round_number(std::optional<int> remaining, int free_field_slots)
+{
+    return joint_ready_reserves_remaining_time(remaining, free_field_slots) && *remaining >= 2;
 }
 
 // Continue a verified countdown through short OCR gaps. Repeated stale

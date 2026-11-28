@@ -274,6 +274,18 @@ class JointAcceptanceTests(unittest.TestCase):
                 ]
             )
 
+    def test_game_idle_removal_is_a_failure_even_if_the_team_completes(self):
+        for what in ("SPAObservation", "SPALifecycleRecoveryRequired"):
+            with self.subTest(what=what):
+                events = full_run()
+                events.insert(5, event(what, {"page": "joint_idle_removal"}))
+                audit = audit_joint_run(events, self.policy)
+                self.assertEqual(audit["idle_removal_event_indices"], [5])
+                self.assertTrue(audit["checks"]["no_abandon_input"])
+                self.assertFalse(audit["checks"]["no_idle_removal_observed"])
+                self.assertFalse(audit["same_host_full_run_candidate"])
+                self.assertFalse(audit["same_host_flow_candidate"])
+
     def test_loading_and_unreadable_counter_are_not_combat(self):
         for value in ["55", "14/2", "0/0"]:
             observation = full_run()[4]["details"]["details"]

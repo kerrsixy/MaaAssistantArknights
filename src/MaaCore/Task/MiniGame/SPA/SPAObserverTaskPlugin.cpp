@@ -4,6 +4,7 @@
 
 #include "Config/TemplResource.h"
 #include "Controller/Controller.h"
+#include "SPABossPolicy.h"
 #include "SPAFormation.h"
 #include "SPAImageEvidence.h"
 #include "SPANumberOcr.h"
@@ -74,7 +75,8 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
         if (!visible("休息一下", 540, 760) || !visible("准备就绪", 1100, 1280)) {
             return false;
         }
-        for (const auto& region : { Rect(950, 344, 330, 173), Rect(475, 478, 410, 39), Rect(0, 600, 1280, 112) }) {
+        // Include the leading clause of the red overflow banner in the expanded shop view.
+        for (const auto& region : { Rect(950, 344, 330, 173), Rect(425, 478, 470, 39), Rect(0, 600, 1280, 112) }) {
             OCRer surface(image, region);
             if (const auto detected = surface.analyze()) {
                 recognized->insert(recognized->end(), detected->begin(), detected->end());
@@ -134,8 +136,6 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
                            { "y", 520 },
                            { "source", "funds_roi" } });
     }
-    OCRer round(image, Rect(480, 8, 50, 40));
-    round.set_without_det(true);
     if (hidden_badge) {
         texts.push_back(*hidden_badge);
         raw.emplace_back(
@@ -145,16 +145,16 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
                            { "y", hidden_badge->y },
                            { "source", "hidden_round_badge" } });
     }
-    else if (const auto numbers = round_label_visible ? round.analyze() : std::nullopt) {
-        for (const auto& number : *numbers) {
-            texts.push_back({ number.text, number.score, 489, 23 });
-            raw.emplace_back(
-                json::object { { "text", number.text },
-                               { "score", number.score },
-                               { "x", 489 },
-                               { "y", 23 },
-                               { "source", "round_roi" } });
-        }
+    else if (
+        const auto number =
+            round_label_visible && !shifted_numeric_round_badge(texts) ? ordinary_round_badge(image) : std::nullopt) {
+        texts.push_back(*number);
+        raw.emplace_back(
+            json::object { { "text", number->text },
+                           { "score", number->score },
+                           { "x", number->x },
+                           { "y", number->y },
+                           { "source", "round_roi" } });
     }
     // The counter moves vertically with the shop. Never read the old map
     // coordinate without first locating the live label in this same frame.
@@ -182,6 +182,12 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
         // Keep the immutable evidence frame before navigation dismisses it.
         result_frame_saved = save_evidence(image, utils::path("debug/SPA/result_observation"), false);
     }
+    json::value reconnecting_summary;
+    if (const auto& summary = observed.reconnecting_solo_summary) {
+        reconnecting_summary = json::object { { "difficulty", summary->difficulty },
+                                              { "passed_rounds", summary->passed_rounds },
+                                              { "completed", summary->completed } };
+    }
     if (counter.contradictory) {
         observed.contradictory = true;
         observed.remaining_deployment.reset();
@@ -193,7 +199,9 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     // OCR detector. Re-read only its fixed result ROI with the numeric OCR
     // fallback; absence remains unknown rather than being guessed.
     if (observed.page == Page::Result && !observed.contradictory && !observed.passed_rounds) {
-        const auto result_roi = observed.result_joint ? Rect(250, 640, 110, 75) : Rect(35, 295, 140, 100);
+        // Keep the right edge past the full red glyph. The numeric fallback
+        // discards components that touch the crop boundary.
+        const auto result_roi = observed.result_joint ? Rect(250, 640, 110, 75) : Rect(35, 295, 190, 100);
         // Settlement evidence must not inherit the .40 shop-counter fallback.
         if (const auto passed = shop_number(image, result_roi, .90); passed && *passed >= 1 && *passed <= 20) {
             observed.passed_rounds = *passed;
@@ -234,12 +242,26 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
         observed.upgrade_price = upgrade_price;
     }
     const bool result_text_verified = settlement_text_verified(observed);
+    const auto own_result_column = result_text_verified && observed.result_joint && result_frame_saved
+                                       ? joint_settlement_own_column(image)
+                                       : std::nullopt;
+    const auto own_card_rounds =
+        own_result_column ? joint_settlement_card_rounds(texts, *own_result_column) : std::nullopt;
     std::optional<int> preparation_seconds;
     if (observed.page == Page::Preparation && !observed.contradictory) {
-        preparation_seconds = preparation_countdown(texts, m_joint_countdown_enabled);
+        if (m_joint_countdown_enabled) {
+            preparation_seconds = compact_joint_preparation_countdown(image);
+            if (!preparation_seconds) {
+                const auto& atlas = TemplResource::get_instance().get_templ("MiniGame@SPA@OrangeClockDigits.png");
+                preparation_seconds = orange_joint_preparation_countdown(image, atlas);
+            }
+        }
+        if (!preparation_seconds) {
+            preparation_seconds = preparation_countdown(texts, m_joint_countdown_enabled);
+        }
         if (!preparation_seconds && m_joint_countdown_enabled) {
             // Full-frame OCR sometimes drops digits from the small CRT clock.
-            OCRer clock(image, Rect(1124, 18, 93, 76));
+            OCRer clock(image, Rect(1115, 18, 102, 76));
             if (const auto digits = clock.analyze()) {
                 std::vector<TextObservation> clock_text;
                 for (const auto& item : *digits) {
@@ -451,6 +473,9 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     case Page::TacticalDecision:
         page = "tactical_decision";
         break;
+    case Page::InstructionReplacement:
+        page = "instruction_replacement";
+        break;
     case Page::DataUpdated:
         page = "data_updated";
         break;
@@ -490,6 +515,8 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     case Page::Unknown:
         break;
     }
+    const auto enemy_preview_family = observed.contradictory ? std::nullopt : enemy_preview_boss_family(texts);
+    const auto preview_round = enemy_preview_family ? enemy_preview_round(texts) : std::nullopt;
     std::string_view setup_stage;
     if (observed.page == Page::RunSetup) {
         setup_stage = verified_opening_strategy_page(texts) ? "2/3" : "1/3";
@@ -524,10 +551,14 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
                        { "strategy_report_evidence_saved", strategy_report_evidence_saved },
                        { "result_text_verified", result_text_verified },
                        { "result_frame_saved", result_frame_saved },
+                       { "reconnecting_solo_summary", std::move(reconnecting_summary) },
                        { "result_completed", observed.result_completed },
                        { "result_interrupted", observed.result_interrupted },
                        { "return_home_verified", return_home_verified },
                        { "hidden_boss_marker", hidden_boss_marker },
+                       { "enemy_preview_boss_family", enemy_preview_family.value_or("") },
+                       { "enemy_preview_round", preview_round ? preview_round->number : 0 },
+                       { "enemy_preview_hidden", preview_round && preview_round->hidden },
                        { "boss_identity_known", boss_identity_known },
                        { "boss_id", boss_id },
                        { "passed_rounds_known", observed.passed_rounds.has_value() },
@@ -575,6 +606,9 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
                        { "enemies_resolved", observed.enemies_resolved.value_or(0) },
                        { "enemies_total", observed.enemies_total.value_or(0) },
                        { "texts", std::move(raw) } };
+    info["details"]["joint_result_own_column"] =
+        own_result_column ? json::value(*own_result_column + 1) : json::value(nullptr);
+    info["details"]["joint_result_own_card_rounds"] = own_card_rounds ? json::value(*own_card_rounds) : json::value(nullptr);
     info["details"]["pact_layers"] = std::move(pact_numbers);
     info["details"]["observation_scope"] = hud_only ? "verified_preparation_hud_and_shop" : "full_frame";
     m_last_observation = info["details"].as_object();

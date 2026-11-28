@@ -154,19 +154,29 @@ inline std::optional<TerrainLayoutModel> terrain_layout_model(const std::string&
         lane.precontact_cells = 2;
         const int lowest_spawn_row = *std::max_element(spawns.begin(), spawns.end()) / 11;
         lane.blocking_weight = spawn / 11 == lowest_spawn_row ? 2 : 1;
-        int current = spawn;
-        lane.path.emplace_back(current % 11, current / 11);
-        while (current != home) {
-            const auto adjacent = neighbors(current);
-            const auto next = std::find_if(adjacent.begin(), adjacent.end(), [&](int candidate) {
-                return walkable(candidate) && from_home[candidate] + 1 == from_home[current];
-            });
-            if (next == adjacent.end()) {
-                return std::nullopt;
+        // The map supplies endpoints. Retain the other shortest ground paths
+        // so an arbitrary tie in the terrain search cannot certify a lane.
+        std::vector<BoardCell> path;
+        const auto trace = [&](const auto& self, int current) -> void {
+            path.emplace_back(current % 11, current / 11);
+            if (current == home) {
+                if (lane.path.empty()) {
+                    lane.path = path;
+                }
+                else {
+                    lane.alternate_paths.push_back(path);
+                }
             }
-            current = *next;
-            lane.path.emplace_back(current % 11, current / 11);
-        }
+            else {
+                for (const int next : neighbors(current)) {
+                    if (walkable(next) && from_home[next] + 1 == from_home[current]) {
+                        self(self, next);
+                    }
+                }
+            }
+            path.pop_back();
+        };
+        trace(trace, spawn);
         result.lanes.push_back(std::move(lane));
     }
     for (int index = 0; index < 55; ++index) {

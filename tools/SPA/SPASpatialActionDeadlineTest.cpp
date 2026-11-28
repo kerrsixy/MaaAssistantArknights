@@ -28,13 +28,28 @@ int main()
         assert(spatial_action_fits_preparation(std::nullopt, action, Phase::Cleanup));
     }
 
-    assert(joint_ready_reserves_remaining_time(25, 7));
+    assert(joint_ready_reserves_remaining_time(8, 7));
     assert(joint_ready_reserves_remaining_time(8, 0));
-    assert(!joint_ready_reserves_remaining_time(26, 7));
+    // Official risk R2 still had 5 gold and 23 seconds after deploying.
+    assert(!joint_ready_reserves_remaining_time(23, 6));
+    assert(!joint_ready_reserves_remaining_time(9, 7));
     assert(!joint_ready_reserves_remaining_time(0, 7));
     assert(!joint_ready_reserves_remaining_time(15, 8));
     assert(!joint_ready_reserves_remaining_time(15, -1));
     assert(!joint_ready_reserves_remaining_time(std::nullopt, 7));
+    assert(joint_ready_without_round_number(8, 2));
+    assert(joint_ready_without_round_number(2, 0));
+    assert(!joint_ready_without_round_number(9, 0));
+    assert(!joint_ready_without_round_number(1, 0));
+    assert(!joint_ready_without_round_number(5, 8));
+    assert(!joint_ready_without_round_number(std::nullopt, 2));
+    // The R14 shop opened with 167 seconds, then its promotion left 48.
+    assert(joint_early_boss_layout_window(167, 0));
+    assert(joint_early_boss_layout_window(50, 6));
+    assert(!joint_early_boss_layout_window(48, 0));
+    assert(!joint_early_boss_layout_window(167, 8));
+    assert(!joint_early_boss_layout_window(167, -1));
+    assert(!joint_early_boss_layout_window(std::nullopt, 0));
 
     assert(replacement_window_before_shop_refresh(60, false));
     assert(replacement_window_before_shop_refresh(48, false));

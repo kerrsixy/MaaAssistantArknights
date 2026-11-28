@@ -474,6 +474,10 @@
         "templThreshold": 0.9,
         "roi": [480, 14, 48, 35]
     },
+    "MiniGame@SPA@OrangeClockDigits": {
+        "algorithm": "MatchTemplate",
+        "template": "MiniGame@SPA@OrangeClockDigits.png"
+    },
     "MiniGame@SPA@ReportBack": {
         "algorithm": "OcrDetect",
         "text": ["策略报告"],

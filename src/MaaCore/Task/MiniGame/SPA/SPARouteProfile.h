@@ -24,6 +24,9 @@ struct RouteProfile
     // their active effects; two distinct core members plus Harmony can
     // activate a three-member core. Literal six-member bonuses stay separate.
     std::vector<std::string> conditional_support_pacts = { "调和" };
+    // Routes with broadly useful earlier attackers can still name a smaller
+    // set of late targets. An empty list uses the general output candidates.
+    std::vector<std::string> terminal_output_candidates;
 };
 
 const std::map<std::string, RouteProfile>& route_profiles();

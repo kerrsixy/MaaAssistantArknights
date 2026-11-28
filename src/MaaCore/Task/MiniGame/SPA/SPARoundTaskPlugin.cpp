@@ -19,11 +19,18 @@
 
 namespace asst::spa
 {
-static std::optional<int> joint_local_leak_counter(const cv::Mat& image, int total)
+static std::optional<int> local_leak_counter(const cv::Mat& image, std::optional<int> maximum = std::nullopt)
 {
     const cv::Rect badge_roi(608, 43, 70, 19);
-    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3 || total <= 0) {
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3 || (maximum && *maximum <= 0)) {
         return std::nullopt;
+    }
+    const auto read = [&](const Rect& roi) {
+        const auto count = shop_number(image, roi, .90);
+        return count && *count > 0 && (!maximum || *count <= *maximum) ? count : std::nullopt;
+    };
+    if (const auto compact = compact_battle_leak_number_roi(image)) {
+        return read(make_rect<Rect>(*compact));
     }
     cv::Mat hsv, orange;
     cv::cvtColor(image(badge_roi), hsv, cv::COLOR_BGR2HSV);
@@ -34,8 +41,7 @@ static std::optional<int> joint_local_leak_counter(const cv::Mat& image, int tot
     if (cv::countNonZero(orange.colRange(8, 29)) < 55) {
         return std::nullopt;
     }
-    const auto count = shop_number(image, Rect(645, 44, 27, 17), .90);
-    return count && *count > 0 && *count <= total ? count : std::nullopt;
+    return read(Rect(645, 44, 27, 17));
 }
 
 static std::optional<std::pair<int, int>> ordinary_battle_enemy_counter(const cv::Mat& image)
@@ -221,6 +227,10 @@ bool asst::spa::RoundTaskPlugin::_run()
 
     bool battle_seen = false;
     bool local_finished_captured = false;
+    bool local_leaks_seen = false;
+    bool pending_own_loss_sampled = false;
+    int spectator_return_attempts = 0;
+    auto spectator_return_after = std::chrono::steady_clock::time_point::min();
     auto last_recognized = std::chrono::steady_clock::now();
     auto next_transition_capture = last_recognized;
     auto next_battle_capture = last_recognized;
@@ -277,7 +287,29 @@ bool asst::spa::RoundTaskPlugin::_run()
         }
         const auto page = observe_page(texts, {});
         if (page.page == Page::Spectating) {
-            return true; // The session executor restores the local battlefield.
+            if (!m_joint_mode) {
+                return true;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (spectator_return_attempts < 2 && now >= spectator_return_after) {
+                const auto back = std::ranges::find_if(*current, [](const auto& text) {
+                    return joint_teammate_return_control({ text.text, text.score, text.rect.x, text.rect.y });
+                });
+                if (back != current->end()) {
+                    const bool issued = ctrler()->click(back->rect);
+                    ++spectator_return_attempts;
+                    spectator_return_after = now + std::chrono::seconds(2);
+                    auto receipt = basic_info_with_what("SPAJointSpectatorReturnIssued");
+                    receipt["details"] = json::object { { "round", m_round },
+                                                        { "attempt", spectator_return_attempts },
+                                                        { "input_issued", issued },
+                                                        { "ready_repeated", false } };
+                    callback(AsstMsg::SubTaskExtraInfo, receipt);
+                }
+            }
+            // Keep the same round monitor and deadline until the original
+            // battlefield or a later verified phase reappears.
+            continue;
         }
         if (page.page == Page::ReadyWaiting) {
             last_recognized = std::chrono::steady_clock::now();
@@ -352,14 +384,19 @@ bool asst::spa::RoundTaskPlugin::_run()
                 m_battle_seen = true;
             }
             const bool local_finished = m_joint_mode && !other_board && joint_local_wave_finished(texts);
-            if ((local_finished && !local_finished_captured) ||
+            const auto pending_own_loss = !m_joint_mode && page.enemies_total && *page.enemies_total > 0 &&
+                                                  page.enemies_resolved == page.enemies_total
+                                              ? pending_defence_loss_digits(image)
+                                              : std::nullopt;
+            if ((local_finished && !local_finished_captured) || (pending_own_loss && !pending_own_loss_sampled) ||
                 std::chrono::steady_clock::now() >= next_battle_capture) {
                 const bool battle_frame_saved = save_evidence(image, utils::path("debug/SPA/battle_sample"), false);
                 const auto life = defence_life_number(image);
                 auto enemies_resolved = page.enemies_resolved;
                 auto enemies_total = page.enemies_total;
                 std::string enemy_counter_source = enemies_resolved ? "full_frame" : "unknown";
-                if (!enemies_resolved && std::ranges::any_of(texts, is_battle_round_label)) {
+                const bool ordinary_wave = std::ranges::any_of(texts, is_battle_round_label);
+                if (!enemies_resolved && ordinary_wave) {
                     if (const auto reading = ordinary_battle_enemy_counter(image);
                         reading && (!enemies_total || *enemies_total == reading->second)) {
                         enemies_resolved = reading->first;
@@ -381,10 +418,28 @@ bool asst::spa::RoundTaskPlugin::_run()
                                    { "enemy_counter_source", enemy_counter_source },
                                    { "unit_survival_verified", false } };
                 if (!m_joint_mode && battle_frame_saved) {
+                    if (ordinary_wave) {
+                        const auto leaks = local_leak_counter(image);
+                        // The N12 round 13 HUD can show 21 leaks alongside an
+                        // ordinary counter of 18/18. Both are independent readings.
+                        // The result overlay can hide the badge, so absence is not zero.
+                        if (leaks && *leaks > 0) {
+                            info["details"]["solo_ordinary_leak_badge_count"] = *leaks;
+                        }
+                    }
                     const auto boss_fill = battle_boss_hp_bar_fill_percent(image);
                     info["details"]["boss_hp_bar_fill_percent"] =
                         boss_fill ? json::value(*boss_fill) : json::value(nullptr);
+                    if (pending_own_loss && life) {
+                        const auto& digits = *pending_own_loss;
+                        const auto loss =
+                            shop_number(image, Rect(digits.x, digits.y, digits.width, digits.height), .86);
+                        if (loss && *loss > 0 && *loss <= 999) {
+                            info["details"]["pending_own_durability_loss"] = *loss;
+                        }
+                    }
                 }
+                pending_own_loss_sampled |= pending_own_loss.has_value();
                 if (m_joint_mode && battle_frame_saved) {
                     info["details"]["joint_board_scope"] =
                         auxiliary ? "auxiliary" : teammate ? "teammate" : local_finished ? "local_finished" : "unknown";
@@ -392,11 +447,10 @@ bool asst::spa::RoundTaskPlugin::_run()
                         info["details"]["joint_teammate_identity"] = *teammate;
                         info["details"]["joint_teammate_life"] = life ? json::value(*life) : json::value(nullptr);
                     }
-                    const bool ordinary_wave = std::ranges::any_of(texts, is_battle_round_label);
-                    const auto local_leaks = local_finished && ordinary_wave && enemies_total &&
-                                                     enemies_resolved == enemies_total
-                                                 ? joint_local_leak_counter(image, *enemies_total)
-                                                 : std::nullopt;
+                    const auto local_leaks =
+                        local_finished && ordinary_wave && enemies_total && enemies_resolved == enemies_total
+                            ? local_leak_counter(image, *enemies_total)
+                            : std::nullopt;
                     info["details"]["joint_local_wave_finished"] = local_finished;
                     info["details"]["joint_local_leaks"] = local_leaks ? json::value(*local_leaks) : json::value(nullptr);
                     local_finished_captured |= local_finished;
@@ -474,50 +528,114 @@ bool asst::spa::RoundTaskPlugin::_run()
                 callback(AsstMsg::SubTaskExtraInfo, info);
                 next_battle_capture = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             }
-            if (m_joint_emote_probe && !m_joint_emote_probe_attempted && local_finished) {
+            const bool teammate_covering = local_leaks_seen && teammate && !joint_teammate_has_return(texts);
+            if (m_joint_emote_budget && (local_finished || teammate_covering)) {
+                auto total = page.enemies_total;
+                auto resolved = page.enemies_resolved;
+                if (local_finished && (!total || !resolved)) {
+                    if (const auto counter = ordinary_battle_enemy_counter(image)) {
+                        resolved = counter->first;
+                        total = counter->second;
+                    }
+                }
+                const auto leaks =
+                    local_finished && total && resolved == total ? local_leak_counter(image, *total) : std::nullopt;
+                local_leaks_seen |= leaks && *leaks > 0;
+                const auto emote = teammate_covering ? std::optional(JointEmote::ThankTeammate)
+                                                     : joint_wave_emote(local_finished, leaks, m_round);
                 const auto communication = std::ranges::find_if(*current, [](const auto& text) {
                     return text.score >= .90 && text.text == "交流" && text.rect.x >= 0 && text.rect.x < 145 &&
                            text.rect.y >= 640 && text.rect.y < 705;
                 });
-                if (communication != current->end()) {
-                    m_joint_emote_probe_attempted = true;
-                    std::optional<int> emote_page;
+                if (emote && m_joint_emote_budget->can_attempt(m_round, *emote) && communication != current->end()) {
+                    m_joint_emote_budget->note_attempt(m_round, *emote);
+                    std::optional<JointEmotePage> emote_page;
+                    std::optional<int> target_page;
                     bool panel_verified = false;
                     bool emote_input = false;
-                    std::optional<int> column;
+                    std::optional<cv::Point> button;
+                    const auto same_battle_view = [&](const cv::Mat& frame) {
+                        const auto area = teammate_covering ? Rect(0, 120, 830, 545) : Rect(420, 580, 410, 124);
+                        OCRer waiting(frame, area);
+                        std::vector<TextObservation> footer;
+                        if (const auto read = waiting.analyze()) {
+                            for (const auto& text : *read) {
+                                footer.push_back({ text.text, text.score, text.rect.x, text.rect.y });
+                            }
+                        }
+                        if (teammate_covering) {
+                            return joint_teammate_view(footer) == teammate && !joint_teammate_has_return(footer);
+                        }
+                        return joint_local_wave_finished(footer);
+                    };
                     if (ctrler()->click(communication->rect) && sleep(250)) {
-                        const auto panel = ctrler()->get_image();
+                        auto panel = ctrler()->get_image();
                         save_evidence(panel, utils::path("debug/SPA/joint_emote_palette"), false);
                         emote_page = joint_emote_page(image, panel);
-                        if (emote_page) {
-                            OCRer waiting(panel, Rect(430, 640, 402, 64));
-                            std::vector<TextObservation> footer;
-                            if (const auto read = waiting.analyze()) {
-                                for (const auto& text : *read) {
-                                    footer.push_back({ text.text, text.score, text.rect.x, text.rect.y });
+                        panel_verified = emote_page && same_battle_view(panel);
+                        if (panel_verified && *emote != JointEmote::Neutral) {
+                            target_page = joint_context_emote_page(emote_page->count);
+                            while (target_page && emote_page->index != *target_page && !need_exit()) {
+                                const int direction = *target_page < emote_page->index ? -1 : 1;
+                                const Point left(55, 575), right(266, 575);
+                                if (!ctrler()->swipe(direction < 0 ? left : right, direction < 0 ? right : left, 220) ||
+                                    !sleep(300)) {
+                                    panel_verified = false;
+                                    break;
                                 }
+                                panel = ctrler()->get_image();
+                                const auto next = joint_emote_page(image, panel);
+                                if (!next || next->count != emote_page->count ||
+                                    next->index != emote_page->index + direction || !same_battle_view(panel)) {
+                                    panel_verified = false;
+                                    break;
+                                }
+                                emote_page = next;
                             }
-                            panel_verified = joint_local_wave_finished(footer);
-                            if (panel_verified) {
-                                const auto leaks = page.enemies_total
-                                                       ? joint_local_leak_counter(image, *page.enemies_total)
-                                                       : std::nullopt;
-                                column = joint_emote_column(*emote_page, leaks);
-                                emote_input = ctrler()->click(Point(70 + 92 * *column, 480));
+                        }
+                        if (panel_verified) {
+                            button = joint_emote_button(*emote_page, *emote);
+                            emote_input = button && ctrler()->click(Point(button->x, button->y));
+                            if (emote_input) {
+                                m_joint_emote_budget->note_sent();
                             }
-                            if (emote_input && sleep(250)) {
-                                save_evidence(ctrler()->get_image(), utils::path("debug/SPA/joint_emote_after"), false);
+                        }
+                        if (emote_input && sleep(250)) {
+                            save_evidence(ctrler()->get_image(), utils::path("debug/SPA/joint_emote_after"), false);
+                        }
+                        else if (!emote_input) {
+                            const auto current_panel = ctrler()->get_image();
+                            if (joint_emote_page(image, current_panel)) {
+                                // The wave can hand off to a teammate while our palette stays open.
+                                // Verify the current toggle before closing; the next event can then open it.
+                                OCRer toggle(current_panel, Rect(0, 640, 162, 65));
+                                if (const auto labels = toggle.analyze()) {
+                                    const auto control = std::ranges::find_if(*labels, [](const auto& text) {
+                                        return text.score >= .90 && text.text == "交流";
+                                    });
+                                    if (control != labels->end()) {
+                                        ctrler()->click(control->rect);
+                                    }
+                                }
                             }
                         }
                     }
                     auto sent = basic_info_with_what("SPAJointEmoteProbe");
-                    sent["details"] = json::object { { "round", m_round },
-                                                     { "first_page_verified", panel_verified && emote_page == 1 },
-                                                     { "page_verified", panel_verified },
-                                                     { "page", emote_page ? json::value(*emote_page) : json::value(nullptr) },
-                                                     { "column", column ? json::value(*column + 1) : json::value(nullptr) },
-                                                     { "emote_input_issued", emote_input },
-                                                     { "delivery_verified", false } };
+                    sent["details"] = json::object {
+                        { "round", m_round },
+                        { "first_page_verified", panel_verified && emote_page && emote_page->index == 1 },
+                        { "page_verified", panel_verified },
+                        { "page", emote_page ? json::value(emote_page->index) : json::value(nullptr) },
+                        { "page_count", emote_page ? json::value(emote_page->count) : json::value(nullptr) },
+                        { "target_page", target_page ? json::value(*target_page) : json::value(nullptr) },
+                        { "local_leaks", leaks ? json::value(*leaks) : json::value(nullptr) },
+                        { "column", button ? json::value(1 + (button->x - 70) / 92) : json::value(nullptr) },
+                        { "row", button ? json::value(button->y == 480 ? 1 : 2) : json::value(nullptr) },
+                        { "thanking_teammate_for_cover", *emote == JointEmote::ThankTeammate },
+                        { "emote_input_issued", emote_input },
+                        { "joint_emotes_already_sent", m_joint_emote_budget->sent() },
+                        { "delivery_verified", false }
+                    };
                     callback(AsstMsg::SubTaskExtraInfo, sent);
                 }
             }
@@ -536,15 +654,16 @@ bool asst::spa::RoundTaskPlugin::_run()
         }
         else if (
             (page.page == Page::EquipmentSupply || page.page == Page::BountySelection ||
-             page.page == Page::TacticalDecision) &&
+             page.page == Page::TacticalDecision || page.page == Page::InstructionReplacement) &&
             battle_seen) {
             m_post_battle_choice_seen = true;
             auto info = basic_info_with_what("SPARoundChoiceRequired");
             info["details"] = json::object { { "after_round", m_round },
                                              { "choice_kind",
-                                               page.page == Page::EquipmentSupply    ? "equipment_supply"
-                                               : page.page == Page::TacticalDecision ? "tactical_decision"
-                                                                                     : "bounty_selection" },
+                                               page.page == Page::EquipmentSupply          ? "equipment_supply"
+                                               : page.page == Page::TacticalDecision       ? "tactical_decision"
+                                               : page.page == Page::InstructionReplacement ? "instruction_replacement"
+                                                                                           : "bounty_selection" },
                                              { "run_victory_verified", false } };
             callback(AsstMsg::SubTaskExtraInfo, info);
             return true;

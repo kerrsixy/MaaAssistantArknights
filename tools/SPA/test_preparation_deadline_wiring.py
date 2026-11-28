@@ -32,6 +32,38 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
             "m_policy.last_round_life_loss == 0 && m_last_ursus_battle_with_layer_growth == round - 1", self.session
         )
 
+    def test_revival_instruction_only_runs_after_shopping_and_reports_acceptance_separately(self):
+        dispatch = self.session.index("handle_revival_instruction(state)")
+        self.assertLess(self.session.index("handle_preparation_summons(state)"), dispatch)
+        self.assertLess(dispatch, self.session.index('basic_info_with_what("SPAAutomationBattleAuthorized")'))
+        predecessor = self.session[dispatch - 300:dispatch]
+        self.assertIn("m_shopping_complete", predecessor)
+        self.assertIn("!prioritize_joint_ready", predecessor)
+
+        action = (TASK.parents[1] / "MiniGame/SPA/SPASwapTaskPlugin.cpp").read_text(encoding="utf-8").split(
+            'if (m_strategy_only && m_replaced == "意志鼓舞")', 2
+        )[2].split("if (m_strategy_only)", 1)[0]
+        self.assertLess(action.index("selected_field_identity"), action.index("held_drag()"))
+        self.assertLess(action.index("registered_field_points"), action.index("held_drag()"))
+        self.assertEqual(action.count("held_drag()"), 1)
+        self.assertLess(action.index("held_drag()"), action.index("sample < 4 && consumed_frames < 2"))
+        self.assertLess(action.index("active_strategy_ready(after)"), action.index("SPARevivalInstructionAccepted"))
+        self.assertIn("preparation_matches(after) ? consumed_frames + 1 : 0", action)
+        self.assertLess(action.index("if (consumed_frames < 2)"), action.index("SPARevivalInstructionAccepted"))
+        self.assertNotIn('"effect_verified", true', action)
+
+    def test_critical_equipment_uses_the_shop_receipt_before_assignment(self):
+        upgrade = self.session.index("if (upgrade_window_needed && !immediate_equipment)")
+        choice = self.session.index("choose_combat_equipment_before_upgrade")
+        self.assertLess(choice, upgrade)
+        self.assertIn('m_mode == "independent"', self.session[choice - 2200:choice])
+        self.assertIn("m_policy.current_life <= m_policy.last_round_life_loss", self.session[choice - 2200:choice])
+        receipt = self.session.index('basic_info_with_what("SPAShopEquipmentPurchaseReconciled")')
+        use = self.session.index("handle_persistent_equipment(after_purchase, decision.name)")
+        self.assertLess(upgrade, receipt)
+        self.assertLess(receipt, use)
+        self.assertIn('after_purchase["funds"] = funds - decision.price', self.session[receipt:use])
+
     def test_only_fresh_observer_calls_supply_frame_timestamp(self):
         boundary = self.session.split("json::value state_storage;", 1)[1].split(
             "const auto& state = state_storage;", 1
@@ -53,9 +85,10 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         )
 
     def test_expired_branch_reconciles_existing_pending_without_new_actions(self):
-        boundary = self.session.split(
-            "if (joint_clock_recheck || (joint_seconds && *joint_seconds <= 8 && !prioritize_joint_ready)) {", 1
-        )[1].split("if (m_bench_recount_pending", 1)[0]
+        boundary = self.session.split("if (joint_clock_recheck ||", 1)[1].split(
+            "if (m_bench_recount_pending", 1
+        )[0]
+        self.assertIn("*joint_seconds <= spa::JointReadyReserveSeconds && !prioritize_joint_ready", boundary)
         self.assertIn(
             "if (m_pending_spatial_orientation) {\n"
             "                static_cast<void>(handle_spatial_reorientation(state));\n"
@@ -74,16 +107,30 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
 
     def test_full_field_swap_waits_for_shop_review_but_reconciliation_does_not(self):
         boundary = self.session.split("const bool field_finalization =", 1)[1].split(
-            "refresh_equipment_inventory(state)", 1
+            "if (m_shop_review_after_replacements", 1
         )[0]
-        self.assertTrue(
-            boundary.startswith(" m_shopping_complete || available_funds == 0;")
+        boundary = " ".join(boundary.split())
+        self.assertTrue(boundary.startswith("m_shopping_complete || available_funds == 0;"))
+        pending = boundary.index("m_pending_field_replacement && handle_full_field_replacement(state)")
+        inventory = boundary.index("refresh_equipment_inventory(state)")
+        consumables = boundary.index("if (!equipment_capacity_blocked && use_known_consumables())")
+        planned = boundary.index(
+            "field_finalization && time_for_board_maintenance && !m_pending_field_replacement && "
+            "handle_full_field_replacement(state)"
         )
-        self.assertIn(
-            "((field_finalization && time_for_board_maintenance) || m_pending_field_replacement) &&\n"
-            "            handle_full_field_replacement(state))",
-            boundary,
-        )
+        persistent = boundary.index("if (!equipment_capacity_blocked && equip_for_lineup())")
+        self.assertLess(pending, inventory)
+        self.assertLess(inventory, consumables)
+        self.assertLess(consumables, planned)
+        self.assertLess(planned, persistent)
+
+        reinforcement = self.session.split("spa::ReplacementChoice owned_reinforcement;", 1)[1].split(
+            "std::vector<spa::GrowthSource> sources;", 1
+        )[0]
+        self.assertIn("!confirmed_full_bench && !m_policy.owned.contains(offer.name)", reinforcement)
+        self.assertIn("owned_reinforcement_reserves_receiver", reinforcement)
+        execution = reinforcement.split("handle_full_field_replacement(state)", 1)[0]
+        self.assertIn("if (confirmed_full_bench && owned_reinforcement.found", execution)
 
     def test_timed_replacement_precedes_only_optional_shop_search(self):
         boundary = self.session.split("const bool can_defer_shop_search =", 1)[1].split(
@@ -115,7 +162,8 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
             scheduling,
         )
         self.assertIn(
-            "const bool ordinary_equipment_due = field_finalization || equipment_capacity_blocked;",
+            "const bool ordinary_equipment_due = field_finalization || equipment_capacity_blocked || "
+            "review_equipment_overflow;",
             scheduling,
         )
         self.assertIn(
@@ -125,11 +173,11 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("!prioritize_joint_ready && handle_persistent_equipment(state)", scheduling)
         inspect_inventory = scheduling.index("refresh_equipment_inventory(state)")
         self.assertLess(
-            scheduling.index("if (equipment_capacity_blocked && use_known_equipment())"),
+            scheduling.index("if (equipment_capacity_blocked && (use_known_consumables() || equip_for_lineup()))"),
             inspect_inventory,
         )
         self.assertGreater(
-            scheduling.index("if (!equipment_capacity_blocked && use_known_equipment())"),
+            scheduling.index("if (!equipment_capacity_blocked && use_known_consumables())"),
             inspect_inventory,
         )
         self.assertIn(
@@ -140,16 +188,28 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("spa::unique_funding_quote(offers, reserved)", pending)
         self.assertIn("m_purchase_reserved_after_sale.reset()", pending)
 
-    def test_replacements_share_one_shop_review_after_equipment_and_last_coin_review(self):
+    def test_overflow_warning_requires_independent_bench_capacity_before_sale(self):
+        start = self.session.index("const bool confirmed_full_bench =")
+        end = self.session.index("const bool field_work_due =", start)
+        capacity = " ".join(self.session[start:end].split())
+        self.assertIn(
+            "confirmed_full_bench = bench_capacity_full || (!m_bench_recount_pending && m_policy.bench_occupied == 10);",
+            capacity,
+        )
+        self.assertIn("overflow_needs_space = bench_overflow && confirmed_full_bench", capacity)
+        self.assertIn(
+            "review_equipment_overflow = bench_overflow && !confirmed_full_bench && "
+            "spa::strategy_grants_preparation_equipment", capacity,
+        )
+        self.assertIn("m_auto_run && overflow_needs_space && free_field_slots == 0", self.session)
+
+    def test_replacements_share_one_shop_review_after_equipment(self):
         source = TASK.read_text(encoding="utf-8")
         commit = source.split(
             "void asst::StrongholdProtocolTask::commit_full_field_replacement(", 1
         )[1].split("bool asst::StrongholdProtocolTask::handle_promotion_page(", 1)[0]
-        self.assertIn(
-            "m_shopping_complete && (m_policy.primary_locked_after_activation || m_shop_reviewed_last_ordinary_coin)",
-            commit,
-        )
-        self.assertIn("m_shopping_complete = m_shop_review_after_replacements;", commit)
+        self.assertIn("m_shop_review_after_replacements = m_shopping_complete && funds > 0;", commit)
+        self.assertNotIn("m_shopping_complete = m_shop_review_after_replacements;", commit)
         self.assertIn("m_spending_reviewed = false;", commit)
 
         after_replacement = self.session.split(
@@ -166,13 +226,21 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("m_shopping_complete = false;", reopening)
         self.assertIn("const bool reopen = m_shopping_complete && available_funds > 0;", reopening)
         self.assertIn("continue;", reopening)
-        last_coin_review = self.session.split("m_shop_reviewed_last_ordinary_coin = m_policy.dynamic_decision_mode", 1)[
-            1
-        ].split(";", 1)[0]
-        self.assertIn("funds == 1", last_coin_review)
-        self.assertIn("ordinary_balance_rule_known", last_coin_review)
-        self.assertIn("m_policy.free_refreshes == 0", last_coin_review)
 
+
+    def test_known_medic_can_recover_after_an_optional_move_is_cancelled(self):
+        layout = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(encoding="utf-8")
+        planner = layout.split("StrongholdProtocolTask::dynamic_layout_step(", 1)[1].split(
+            "auto continuation = spa::continue_deployment_plan(", 1
+        )[0]
+        exhausted = planner.index("if (available_input_steps <= 0)")
+        safe_repair = planner.index("if (auto repair = healing_repair(contacts))")
+        other_layout_failed = planner.index("if (other_layout_failed)")
+        self.assertLess(exhausted, safe_repair)
+        self.assertLess(safe_repair, other_layout_failed)
+        self.assertIn("!previously_failed(*action)", planner)
+        self.assertIn("!unit.facing_known && roles.at(unit.id) == spa::PlacementRole::Healer", planner)
+        self.assertIn("std::vector<spa::BoardCell> { unit.cell }", planner)
 
     def test_boss_layout_replans_once_after_cancelled_held_registration(self):
         layout = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(encoding="utf-8")
@@ -193,10 +261,42 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("!healer_already_adjusted && !fixed_after_held_failure;", layout)
 
 
+    def test_held_boss_board_registration_failure_is_reported_after_actor_registration(self):
+        executor = (TASK.parent.parent / "MiniGame" / "SPA" / "SPASwapTaskPlugin.cpp").read_text(encoding="utf-8")
+        failed = executor.split("if (!grid || (m_relocate_field && !board.verified))", 1)[1].split(
+            "grid->at(source_index)", 1
+        )[0]
+        self.assertIn("m_spatial_held_registration_failed = true;", failed)
+        self.assertIn("return cancel_held();", failed)
+
+
+    def test_without_green_preview_only_the_verified_existing_cell_can_be_reused(self):
+        executor = (TASK.parent.parent / "MiniGame" / "SPA" / "SPASwapTaskPlugin.cpp").read_text(encoding="utf-8")
+        fallback = executor.split("bool registered_existing_cell = false;", 1)[1].split(
+            "auto member_projection", 1
+        )[0]
+        self.assertIn("!m_relocate_field && !m_grid_probe_only", fallback)
+        self.assertIn("m_registered_grid_map_id == m_expected_map_id", fallback)
+        self.assertIn("registered_grid_members(*projected, held_members, FieldView::Held)", fallback)
+        self.assertIn("cells->at(source_index).col == m_origin_col", fallback)
+        self.assertIn("cells->at(source_index).row == m_origin_row", fallback)
+        self.assertNotIn("board.verified = true", fallback)
+
+    def test_boss_round_does_not_fall_back_to_normal_wave_reorientation(self):
+        source = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(
+            encoding="utf-8"
+        )
+        fallback = source.split("auto helpers = members;", 1)[0].rsplit("else if (", 1)[
+            1
+        ]
+        self.assertIn("!boss_round && !egir_active", fallback)
+
     def test_solo_boss_replans_after_restored_vacant_target_rejection(self):
         layout = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(encoding="utf-8")
         self.assertIn('review_vacant_previews = boss_round && m_mode == "independent"', layout)
         candidate_filter = layout.split("const auto rejected_vacant_drop =", 1)[1].split("};", 2)[1]
+        self.assertIn("spatial_receiver_failure_key(map_context, move, members, preview_forms)", candidate_filter)
+        self.assertIn("m_failed_spatial_actions.contains(*receiver)", candidate_filter)
         self.assertIn("spatial_preview_failure_key(map_context, round, move, members, preview_forms)", candidate_filter)
         self.assertIn("m_failed_spatial_actions.contains(*preview)", candidate_filter)
         reconciled = layout.split("if (!executor->field_pose_verified() ||", 1)[1]
@@ -208,7 +308,8 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("verified_vacant_rejection && vacant_target_rejected && !preview.empty()", recovery)
         self.assertIn("verified_vacant_rejection && (drop_returned || replan_after_vacant_rejection)", recovery)
         self.assertIn("m_boss_vacant_target_rejections.record(round, m_spatial_map_id, cell, type, name)", recovery)
-        self.assertIn("else if (!replan_after_vacant_rejection)", recovery)
+        self.assertIn("replan_after_receiver_failure = verified_vacant_rejection && receiver_failed", recovery)
+        self.assertIn("else if (!replan_after_vacant_rejection && !replan_after_receiver_failure)", recovery)
         self.assertIn("m_failed_layout_context =", recovery)
         self.assertIn(
             "executor->spatial_preview_failed() || executor->spatial_vacant_destination_unregistered()", reconciled
@@ -229,7 +330,8 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("unverified_poses == 1", recovery)
         self.assertIn("m_spatial_snapshot_round == round", recovery)
         self.assertIn("unchecked_member && observe_grid(unchecked_member)", " ".join(recovery.split()))
-        self.assertIn("single_member_recovered || probe.probe_registered_grid(", recovery)
+        self.assertIn("single_member_recovered || probe_current_board()", recovery)
+        self.assertIn("return probe.probe_registered_grid(", recovery)
         executor = (
             TASK.parent.parent / "MiniGame" / "SPA" / "SPASwapTaskPlugin.cpp"
         ).read_text(encoding="utf-8").split("::observe_grid_snapshot(", 1)[1].split(
@@ -271,6 +373,58 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("replacement_direction_center", check)
         self.assertIn("m_replacement_direction_unverified = !center && !placement_image.empty()", check)
         self.assertNotIn("drag_direction_only(", check)
+
+    def test_direction_retry_requires_same_still_open_receiver(self):
+        plugin = (TASK.parent.parent / "MiniGame" / "SPA" / "SPASwapTaskPlugin.cpp").read_text(encoding="utf-8")
+        direction = plugin.split("SwapTaskPlugin::drag_direction_only", 1)[1].split(
+            "SwapTaskPlugin::reorient_in_place", 1
+        )[0]
+        modal_closed = direction.index("if (!modal_after_drag)")
+        retry = direction.index("const auto receiver =", modal_closed)
+        branch = direction[retry:]
+        gate = branch.index("if (!receiver")
+        self.assertLess(branch.index("replacement_direction_center("), gate)
+        self.assertLess(branch.index("direction_selection_center(after_drag)"), gate)
+        self.assertIn("cv::norm(*receiver - cv::Point(center.x, center.y)) > 12", branch)
+        self.assertIn("!direction_cancel_target(after_drag, *receiver)", branch)
+        self.assertLess(gate, branch.index("ctrler()->swipe("))
+        self.assertNotIn("ctrler()->click(", branch)
+        self.assertIn('Task.get("BattleSwipeOper")', branch)
+        self.assertIn('"field_outcome_verified", false', branch)
+        self.assertIn("cancel_direction_modal(settled)", branch)
+
+    def test_persistent_equipment_can_run_after_bench_deployment_is_exhausted(self):
+        equipment = TASK.with_name("StrongholdProtocolEquipment.cpp").read_text(encoding="utf-8")
+        assignment = equipment.split("StrongholdProtocolTask::handle_persistent_equipment(", 1)[1].split(
+            "equipment_assignment_inputs()", 1
+        )[0]
+        exhausted = assignment.index('m_auto_deploy_blocked_names.contains("*")')
+        self.assertIn("m_deployment_targets.empty()", assignment[:exhausted])
+        self.assertIn("!m_bench_recount_pending", assignment[:exhausted])
+        self.assertIn("spa::bench_operator_can_deploy(m_policy, entry.first)", assignment[exhausted:])
+        self.assertIn("m_pending_field_replacement || m_pending_spatial_orientation", assignment)
+        self.assertIn('state.get("remaining_deployment", 0) > 0 && m_policy.bench_occupied > 0', assignment)
+        self.assertIn("if (!bench_deployment_exhausted)", assignment[exhausted:])
+
+    def test_strategy_confirmation_reuses_the_open_winning_card(self):
+        card_plugin = TASK.parents[1] / "MiniGame/SPA/SPAStrategyCardTaskPlugin.cpp"
+        code = card_plugin.read_text(encoding="utf-8")
+        reuse = code.index("verified_highlight_frame = std::move(landing)")
+        preceding = code[code.index("selected_card = slot_at", reuse - 600):reuse]
+        self.assertIn("selected_tile_matches(landing", preceding)
+        self.assertIn("strategy_confirmation_enabled_on_frame(landing)", preceding)
+        confirmation = code[code.index("const Point card_center", reuse):]
+        self.assertIn("if (!specific_selected && verified_highlight_frame.empty()", confirmation)
+        self.assertIn("OCRer selected_ocr(selected_image", confirmation)
+        self.assertLess(confirmation.index("selected_identity_conflict"), confirmation.index("click(*confirm_rect)"))
+        self.assertIn("own_turn_verified(*header)", confirmation[:confirmation.index("click(*confirm_rect)")])
+
+    def test_strategy_portrait_hint_cannot_prevent_first_page_identity_probe(self):
+        card_plugin = TASK.parents[1] / "MiniGame/SPA/SPAStrategyCardTaskPlugin.cpp"
+        code = card_plugin.read_text(encoding="utf-8")
+        self.assertIn("probes.empty() && page == 0 && catalogue_hint >= 0 && catalogue_hint < slots", code)
+        self.assertIn("probes.push_back(catalogue_hint)", code)
+        self.assertIn("identity && observed_identity && confirmation && !unavailable", code)
 
 if __name__ == "__main__":
     unittest.main()

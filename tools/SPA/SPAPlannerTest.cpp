@@ -4,6 +4,7 @@
 #include "Task/MiniGame/SPA/SPABountyPolicy.h"
 #include "Task/MiniGame/SPA/SPACombatRole.h"
 #include "Task/MiniGame/SPA/SPACombatStats.h"
+#include "Task/MiniGame/SPA/SPAAirRoutes.h"
 #include "Task/MiniGame/SPA/SPADeploymentReview.h"
 #include "Task/MiniGame/SPA/SPADifficultyPolicy.h"
 #include "Task/MiniGame/SPA/SPAEconomyPolicy.h"
@@ -32,6 +33,7 @@
 #include "Task/MiniGame/SPA/SPATerrainModel.h"
 #include <cassert>
 #include <chrono>
+#include <cmath>
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -49,6 +51,1376 @@
 #include "Task/MiniGame/SPA/SPAProgress.h"
 #include "Task/MiniGame/SPA/SPARouteProfile.h"
 
+static void verify_boss_native_replacement_damage()
+{
+    using namespace asst::spa;
+    constexpr int observed_layers = 138; // Verified at N12 m03 R14 preparation.
+    constexpr int fielded_ursus = 6;
+    const auto outgoing_stats = season_combat_stats("空弦", false);
+    const auto incoming_stats = season_combat_stats("真理", false);
+    assert(outgoing_stats && incoming_stats);
+    ReplacementMember outgoing { "空弦", PlacementRole::Ranged, { "精准", "远见" }, 0, 637, 300, true };
+    outgoing.grid_cell = BoardCell { 5, 2 };
+    outgoing.route_membership_registered = true;
+    outgoing.boss_basic_output_known = true;
+    outgoing.boss_basic_range.assign(outgoing_stats->basic_range.begin(), outgoing_stats->basic_range.end());
+    outgoing.boss_basic_attack_weight = season_basic_attack_weight(*outgoing_stats, "band_survive", false);
+    ReplacementMember incoming { "真理", PlacementRole::Ranged, { "乌萨斯" } };
+    incoming.boss_basic_output_known = true;
+    incoming.boss_basic_range.assign(incoming_stats->basic_range.begin(), incoming_stats->basic_range.end());
+    incoming.boss_basic_attack_weight = season_basic_attack_weight(*incoming_stats, "band_survive", false);
+    const std::vector<BoardCell> target { { 7, 2 } };
+    const auto choose = [&]() {
+        return choose_replacement(
+            "乌萨斯",
+            { outgoing },
+            { incoming },
+            {},
+            [](const auto&) { return 0; },
+            {},
+            {},
+            {},
+            { target, {} });
+    };
+    assert(!choose().found);
+    const auto projected = season_lineup_primary_damage_bonuses("乌萨斯", observed_layers, fielded_ursus, false, true);
+    const auto current = season_lineup_primary_damage_bonuses("乌萨斯", observed_layers, fielded_ursus, true, false);
+    assert(projected.attack_basis_points == 13'850 && current.attack_basis_points == projected.attack_basis_points);
+    incoming.boss_basic_attack_weight = season_basic_attack_weight(*incoming_stats, "band_survive", false, projected);
+    const auto exchange = choose();
+    assert(exchange.found && exchange.boss_attack_weight_gain > 0 && exchange.boss_attack_facing == 'E');
+    assert(season_lineup_primary_damage_bonuses("乌萨斯", observed_layers, 2, false, true).attack_basis_points == 0);
+    assert(
+        season_lineup_primary_damage_bonuses("乌萨斯", observed_layers, fielded_ursus, false, false)
+            .attack_basis_points == 0);
+    assert(season_lineup_primary_damage_bonuses("乌萨斯", -1, fielded_ursus, false, true).attack_basis_points == 0);
+    assert(
+        season_lineup_primary_damage_bonuses("维多利亚", observed_layers, 6, false, true, 2)
+            .outgoing_damage_basis_points == 0);
+    assert(
+        season_lineup_primary_damage_bonuses("维多利亚", observed_layers, 6, true, false, 2).attack_basis_points ==
+        8000);
+}
+
+static void verify_estimated_stationary_boss_coverage()
+{
+    using namespace asst::spa;
+    const auto terrain = terrain_layout_model("m12", true).value();
+    const auto lanes = active_preparation_lanes(terrain, 14);
+    const auto objective = boss_objective("假想敌：管", lanes.front().path.back(), 12, false);
+    assert(objective.stationary_route && objective.possible_cells.size() == 1);
+    const auto spawn = objective.possible_cells.front();
+    const auto footprint = estimate_stationary_boss_edge_footprint(terrain.buildable, spawn, true);
+    const auto core = estimated_stationary_boss_core(footprint, spawn);
+    assert(spawn == BoardCell(10, 3) && footprint.size() == 12 && core.size() == 5);
+    assert(estimated_stationary_boss_core(footprint, { 7, 3 }).empty());
+
+    const auto observed =
+        [&](const std::string& name, BoardCell cell, char facing, PlacementRole role, bool elite, int attack_weight) {
+            const auto stats = season_combat_stats(name, elite).value();
+            const bool frontline = role == PlacementRole::Frontline;
+            auto placements = frontline ? terrain.ground_route : terrain.buildable;
+            if (std::ranges::find(placements, cell) == placements.end()) {
+                placements.push_back(cell);
+            }
+            return DeploymentUnit {
+                .id = name,
+                .cell = cell,
+                .facing = facing,
+                .block_count = stats.block_count,
+                .frontline = frontline,
+                .damage_output = role != PlacementRole::Healer,
+                .healer = role == PlacementRole::Healer,
+                .range_known = true,
+                .local_range = { stats.basic_range.begin(), stats.basic_range.end() },
+                .placement_cells = std::move(placements),
+                .holds_position = default_skill_holds_position(name, elite),
+                .basic_attack_weight = attack_weight,
+            };
+        };
+    // Registered end-of-preparation board. Broad reach counted seven bodies,
+    // but none reached a cell within one tile of the catalogue spawn.
+    const std::vector field {
+        observed("乌啾", { 7, 3 }, 'W', PlacementRole::Healer, false, 123),
+        observed("塞雷娅", { 8, 2 }, 'E', PlacementRole::Frontline, false, 323),
+        observed("复奏", { 6, 1 }, 'E', PlacementRole::Ranged, false, 958),
+        observed("折光", { 5, 2 }, 'E', PlacementRole::Ranged, true, 1279),
+        observed("星极", { 7, 2 }, 'E', PlacementRole::Frontline, false, 412),
+        observed("空弦", { 7, 1 }, 'S', PlacementRole::Ranged, false, 427),
+        observed("车尔尼", { 8, 4 }, 'E', PlacementRole::Frontline, true, 1382),
+        observed("黑键", { 5, 3 }, 'E', PlacementRole::Ranged, true, 1628),
+    };
+    assert(stationary_boss_attackers(field, footprint) == 7 && stationary_boss_attackers(field, core) == 0);
+    const auto plan = propose_deployment(
+        field,
+        lanes,
+        terrain.buildable,
+        4000,
+        {},
+        footprint,
+        {},
+        {},
+        8,
+        {},
+        false,
+        {},
+        {},
+        false,
+        false,
+        core);
+    assert(plan.input_complete && plan.estimated_boss_core_attack_improvement > 0);
+    assert(stationary_boss_attackers(plan.units, core) >= 5);
+    const auto inputs = sequence_deployment(field, plan.units);
+    assert(deployment_input_steps_with_facing_repairs(inputs) <= 8 && deployment_change_worth_input(plan, inputs));
+
+    ReplacementMember ebenholz { "黑键", PlacementRole::Ranged };
+    ebenholz.boss_basic_attack_weight = *field.back().basic_attack_weight;
+    ebenholz.boss_basic_range = field.back().local_range;
+    const auto broad = replacement_boss_attack(ebenholz, field.back().cell, { footprint, {}, true }, 'E');
+    const ReplacementBossTargets focused { footprint, {}, true, core };
+    const auto edge = replacement_boss_attack(ebenholz, field.back().cell, focused, 'E');
+    const auto in_range = replacement_boss_attack(ebenholz, plan.units.back().cell, focused, 'E');
+    assert(edge.weight * 2 == broad.weight && in_range.weight == broad.weight);
+}
+
+static void verify_recorded_regular_wave_defence()
+{
+    using namespace asst::spa;
+    const auto terrain = terrain_layout_model("m03");
+    assert(terrain);
+    const auto lanes = active_preparation_lanes(*terrain, 7);
+    const auto season_unit = [&](const std::string& name,
+                                 BoardCell cell,
+                                 char facing,
+                                 PlacementRole role,
+                                 bool healable = true,
+                                 bool elite = false) {
+        const auto stats = season_combat_stats(name, elite);
+        assert(stats);
+        return DeploymentUnit {
+            .id = name,
+            .cell = cell,
+            .facing = facing,
+            .block_count = stats->block_count,
+            .frontline = role == PlacementRole::Frontline,
+            .damage_output = role != PlacementRole::Healer,
+            .healer = role == PlacementRole::Healer,
+            .range_known = true,
+            .local_range = { stats->basic_range.begin(), stats->basic_range.end() },
+            .placement_cells = role == PlacementRole::Frontline ? terrain->ground_route : terrain->buildable,
+            .accepts_direct_healing = healable,
+            .holds_position = default_skill_holds_position(name, elite),
+        };
+    };
+    const std::vector<DeploymentUnit> field {
+        season_unit("初雪", { 7, 3 }, 'W', PlacementRole::Ranged),
+        season_unit("瑰盐", { 5, 4 }, 'E', PlacementRole::Healer),
+        season_unit("折桠", { 8, 4 }, 'E', PlacementRole::Frontline, false),
+        season_unit("奥尔佳", { 6, 3 }, 'E', PlacementRole::Frontline),
+        season_unit("渡桥", { 6, 4 }, 'E', PlacementRole::Ranged),
+        season_unit("旅骨", { 5, 3 }, 'E', PlacementRole::Ranged),
+        season_unit("烈夏", { 7, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("真理", { 7, 2 }, 'S', PlacementRole::Ranged),
+    };
+    const auto before = review_deployment(field, lanes, terrain->buildable);
+    auto historical_target = field;
+    historical_target[1].cell = { 8, 3 };
+    historical_target[1].facing = 'W';
+    historical_target[2].cell = { 4, 4 };
+    historical_target[5].cell = { 8, 2 };
+    historical_target[5].facing = 'W';
+    const auto after = review_deployment(historical_target, lanes, terrain->buildable);
+    assert(before.complete && after.complete && lanes.size() == 2);
+    assert(before.lanes.back().blocker == "折桠" && before.lanes.back().has_supported_reserve);
+    assert(after.lanes.back().blocker == "烈夏" && !after.lanes.back().has_supported_reserve);
+    assert(before.lanes.back().first_block_capacity == 3 && after.lanes.back().first_block_capacity == 2);
+    assert(after.balanced_block_capacity > before.balanced_block_capacity);
+    const auto prefer_historical_target = [&](const auto& candidate) {
+        return candidate[1].cell == historical_target[1].cell && candidate[2].cell == historical_target[2].cell &&
+                       candidate[5].cell == historical_target[5].cell
+                   ? 10'000
+                   : 0;
+    };
+    const auto healing_preference = [](const auto& candidate) {
+        return -550 * static_cast<int>(uncovered_healable_allies(candidate).size());
+    };
+    // The 10-point N12 m03 round-seven loss used a single healer and all
+    // four blockers inside the same three-by-three footprint.
+    auto lower_kada = season_unit("卡达", { 4, 3 }, 'E', PlacementRole::Ranged);
+    auto upper_kada = season_unit("卡达", { 5, 1 }, 'W', PlacementRole::Ranged);
+    lower_kada.id = "卡达#4.3";
+    upper_kada.id = "卡达#5.1";
+    const std::vector<DeploymentUnit> exposed_field {
+        lower_kada,
+        upper_kada,
+        season_unit("哈洛德", { 3, 3 }, 'E', PlacementRole::Healer),
+        season_unit("渡桥", { 8, 3 }, 'W', PlacementRole::Ranged),
+        season_unit("瑕光", { 5, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("砾", { 3, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("野鬃", { 4, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("霜叶", { 5, 3 }, 'E', PlacementRole::Frontline),
+    };
+    const auto backed_up = propose_deployment(
+        exposed_field,
+        lanes,
+        terrain->buildable,
+        1200,
+        healing_preference,
+        {},
+        {},
+        {},
+        3,
+        {},
+        true,
+        {},
+        {},
+        true);
+    assert(backed_up.input_complete && backed_up.ground_splash_backup_improvement > 0);
+    assert(
+        std::ranges::all_of(
+            review_deployment(backed_up.units, lanes, terrain->buildable).lanes,
+            &LaneCoverage::has_single_block_gate_guard));
+    const auto proposal = propose_deployment(
+        field,
+        lanes,
+        terrain->buildable,
+        1200,
+        healing_preference,
+        {},
+        {},
+        prefer_historical_target,
+        3,
+        {},
+        true);
+    const auto proposed = review_deployment(proposal.units, lanes, terrain->buildable);
+    assert(proposal.improved && proposed.complete);
+    assert(
+        proposed.lanes.back().has_supported_reserve ||
+        proposed.lanes.back().first_block_capacity >= before.lanes.back().first_block_capacity);
+
+    // N12 m03 R6: moving Fang to the gate improved pooled capacity. Both
+    // routes lost the single-block guard without strengthening first contact.
+    const std::vector<DeploymentUnit> with_gate_guard {
+        season_unit("地灵", { 5, 3 }, 'N', PlacementRole::Ranged),
+        season_unit("慕斯", { 3, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("拜松", { 4, 4 }, 'E', PlacementRole::Frontline),
+        season_unit("摆渡人", { 6, 3 }, 'S', PlacementRole::Frontline),
+        season_unit("星源", { 3, 3 }, 'E', PlacementRole::Ranged),
+        season_unit("车尔尼", { 6, 2 }, 'E', PlacementRole::Frontline),
+        season_unit("陨星", { 5, 1 }, 'S', PlacementRole::Ranged),
+        season_unit("风絮", { 4, 3 }, 'E', PlacementRole::Healer),
+    };
+    auto gate_replaced = with_gate_guard;
+    gate_replaced[0].cell = { 6, 3 };
+    gate_replaced[1].cell = { 5, 3 };
+    gate_replaced[1].facing = 'S';
+    gate_replaced[3].cell = { 3, 4 };
+    gate_replaced[3].facing = 'E';
+    const auto guarded_review = review_deployment(with_gate_guard, lanes, terrain->buildable);
+    const auto replaced_review = review_deployment(gate_replaced, lanes, terrain->buildable);
+    assert(guarded_review.complete && replaced_review.complete);
+    assert(replaced_review.balanced_block_capacity > guarded_review.balanced_block_capacity);
+    assert(std::ranges::all_of(guarded_review.lanes, &LaneCoverage::has_single_block_gate_guard));
+    assert(std::ranges::none_of(replaced_review.lanes, &LaneCoverage::has_single_block_gate_guard));
+    assert(replacement_preserves_gate_guard(guarded_review, guarded_review));
+    assert(!replacement_preserves_gate_guard(guarded_review, replaced_review));
+    auto one_block_replacement = with_gate_guard;
+    one_block_replacement[1].id = "Eligible one-block replacement";
+    assert(replacement_preserves_gate_guard(
+        guarded_review,
+        review_deployment(one_block_replacement, lanes, terrain->buildable)));
+    const auto guarded_proposal = propose_deployment(
+        with_gate_guard,
+        lanes,
+        terrain->buildable,
+        1200,
+        healing_preference,
+        {},
+        {},
+        {},
+        3,
+        {},
+        true);
+    assert(guarded_proposal.gate_guard_lanes_improvement >= 0);
+
+    // N12 m03 R9 before any subsequent movement. The second medic inherited
+    // Angela's position. Re-play both rosters on the same ground paths.
+    const auto combatant =
+        [&](const std::string& name, BoardCell cell, char facing, PlacementRole role, bool elite = false) {
+            auto unit = season_unit(name, cell, facing, role, true, elite);
+            unit.basic_attack_weight =
+                season_basic_attack_weight(*season_combat_stats(name, elite), "band_fang", elite);
+            unit.facing_known = facing != '\0';
+            unit.facing = unit.facing_known ? facing : 'E';
+            unit.range_known = unit.facing_known;
+            unit.damage_output = unit.damage_output && unit.range_known;
+            return unit;
+        };
+    const std::vector<DeploymentUnit> exposed_swap_field {
+        combatant("安哲拉", { 7, 2 }, 'S', PlacementRole::Ranged),
+        combatant("复奏", { 7, 3 }, '\0', PlacementRole::Ranged, true),
+        combatant("拉普兰德", { 5, 4 }, 'E', PlacementRole::Frontline),
+        combatant("旅骨", { 4, 4 }, 'N', PlacementRole::Ranged),
+        combatant("深靛", { 8, 3 }, 'W', PlacementRole::Ranged, true),
+        combatant("砾", { 3, 4 }, 'E', PlacementRole::Frontline),
+        combatant("蓝毒", { 4, 3 }, 'E', PlacementRole::Ranged),
+        combatant("褐果", { 5, 1 }, 'S', PlacementRole::Healer),
+    };
+    const auto round_nine_lanes = active_preparation_lanes(*terrain, 9);
+    const auto exposure = review_deployment(exposed_swap_field, round_nine_lanes, terrain->buildable);
+    auto second_medic_field = exposed_swap_field;
+    second_medic_field.front() = combatant("流明", { 7, 2 }, 'W', PlacementRole::Healer);
+    const auto second_medic = review_deployment(second_medic_field, round_nine_lanes, terrain->buildable);
+    assert(exposure.complete && second_medic.complete);
+    assert(exposure.balanced_block_capacity == second_medic.balanced_block_capacity);
+    assert(exposure.weakest_lane_attack_weight == 1672 && second_medic.weakest_lane_attack_weight == 1359);
+
+    // N12 m03 R13. Olga's elite form and cell were verified after
+    // promotion, but her facing was unknown at the lower ingress.
+    {
+        auto field = std::vector {
+            combatant("乌啾", { 7, 2 }, 'S', PlacementRole::Healer, true),
+            combatant("奥尔佳", { 6, 4 }, 'E', PlacementRole::Frontline, true),
+            combatant("折桠", { 5, 4 }, 'E', PlacementRole::Frontline, true),
+            combatant("泡泡", { 6, 1 }, 'E', PlacementRole::Frontline),
+            combatant("烈夏", { 4, 4 }, 'N', PlacementRole::Ranged, true),
+            combatant("真理", { 7, 3 }, 'N', PlacementRole::Ranged, true),
+            combatant("空弦", { 6, 2 }, 'E', PlacementRole::Ranged),
+            combatant("赫拉格", { 3, 4 }, 'E', PlacementRole::Frontline),
+        };
+        for (auto& unit : field) {
+            unit.movable = false;
+            unit.placement_cells = { unit.cell };
+        }
+        field[1].facing_known = false;
+        field[1].movable = true;
+        const auto late_lanes = active_preparation_lanes(*terrain, 13);
+        const auto before = review_deployment(field, late_lanes, terrain->buildable);
+        const auto plan = propose_deployment(field, late_lanes, terrain->buildable, 1200, {}, {}, {}, {}, 1, {}, true);
+        const auto after = review_deployment(plan.units, late_lanes, terrain->buildable);
+        const auto sequence = sequence_deployment(field, plan.units);
+        assert(before.complete && after.complete && before.lanes.back().blocker == "奥尔佳");
+        assert(after.lanes.back().blocker == "奥尔佳" && after.lanes.back().healers == before.lanes.back().healers);
+        assert(replacement_preserves_gate_guard(before, after));
+        assert(sequence.complete && sequence.steps.size() == 1 && sequence.steps[0].kind == DeploymentStepKind::Face);
+        assert(sequence.steps[0].unit == "奥尔佳" && sequence.steps[0].facing == 'E');
+        assert(deployment_change_worth_input(plan, sequence));
+    }
+
+    // N12 m02 R10: the two ground entrances share one final blue-gate guard.
+    const auto m02 = terrain_layout_model("m02").value();
+    const auto m02_round_ten = active_preparation_lanes(m02, 10);
+    std::vector<DeploymentUnit> m02_field {
+        combatant("Miss.Christine", { 4, 3 }, 'E', PlacementRole::Ranged, true),
+        combatant("凯瑟琳", { 4, 4 }, 'E', PlacementRole::Frontline),
+        combatant("夜莺", { 4, 2 }, 'S', PlacementRole::Healer),
+        combatant("水灯心", { 5, 3 }, 'W', PlacementRole::Ranged),
+        combatant("慕斯", { 3, 4 }, 'E', PlacementRole::Frontline),
+        combatant("摆渡人", { 5, 4 }, 'E', PlacementRole::Frontline, true),
+        combatant("涤火杰西卡", { 3, 3 }, 'N', PlacementRole::Frontline),
+        combatant("空弦", { 5, 2 }, 'W', PlacementRole::Ranged),
+    };
+    for (auto& unit : m02_field) {
+        unit.placement_cells = unit.frontline ? m02.ground_route : m02.buildable;
+    }
+    constexpr BoardCell m02_gate_approach { 3, 4 };
+    const auto prefer_more_gate_capacity = [m02_gate_approach](const std::vector<DeploymentUnit>& candidate) {
+        const auto guard = std::ranges::find(candidate, m02_gate_approach, &DeploymentUnit::cell);
+        return guard != candidate.end() && guard->block_count > 1 ? 10'000 : 0;
+    };
+    const auto m02_before = review_deployment(m02_field, m02_round_ten, m02.buildable);
+    const auto m02_plan = propose_deployment(
+        m02_field,
+        m02_round_ten,
+        m02.buildable,
+        1200,
+        healing_preference,
+        {},
+        {},
+        prefer_more_gate_capacity,
+        3,
+        {},
+        true,
+        {},
+        {},
+        true);
+    const auto m02_after = review_deployment(m02_plan.units, m02_round_ten, m02.buildable);
+    assert(m02_before.complete && m02_after.complete && m02_before.lanes.size() == 2);
+    assert(std::ranges::all_of(m02_before.lanes, &LaneCoverage::has_single_block_gate_guard));
+    assert(replacement_preserves_gate_guard(m02_before, m02_after));
+    assert(std::ranges::all_of(m02_after.lanes, [&](const auto& lane) {
+        return lane.nominal_gate_guard_cell == m02_gate_approach && lane.blocker != "慕斯";
+    }));
+    auto m02_unguarded = m02_field;
+    std::swap(m02_unguarded[4].cell, m02_unguarded[6].cell);
+    const auto m02_repair =
+        propose_deployment(m02_unguarded, m02_round_ten, m02.buildable, 1200, {}, {}, {}, {}, 2, {}, true);
+    const auto m02_repaired = review_deployment(m02_repair.units, m02_round_ten, m02.buildable);
+    assert(std::ranges::all_of(m02_repaired.lanes, [&](const auto& lane) {
+        return lane.nominal_gate_guard_cell == m02_gate_approach && lane.blocker != "慕斯";
+    }));
+    assert(deployment_change_worth_input(m02_repair, sequence_deployment(m02_unguarded, m02_repair.units)));
+
+    {
+        // N12 m12 R10 had a clean preceding wave. The gate and the lower
+        // contact still shared one interruption footprint.
+        const auto m12 = terrain_layout_model("m12").value();
+        const auto m12_lanes = active_preparation_lanes(m12, 10);
+        auto m12_field = std::vector {
+            season_unit("乌啾", { 4, 2 }, 'S', PlacementRole::Healer),
+            season_unit("塞雷娅", { 5, 3 }, 'N', PlacementRole::Frontline),
+            season_unit("复奏", { 7, 3 }, 'E', PlacementRole::Ranged),
+            season_unit("折光", { 5, 2 }, 'E', PlacementRole::Ranged, true, true),
+            season_unit("星极", { 3, 4 }, 'E', PlacementRole::Frontline),
+            season_unit("空弦", { 3, 3 }, 'E', PlacementRole::Ranged),
+            season_unit("车尔尼", { 5, 1 }, 'W', PlacementRole::Frontline, true, true),
+            season_unit("黑键", { 4, 3 }, 'E', PlacementRole::Ranged, true, true),
+        };
+        for (auto& unit : m12_field) {
+            unit.placement_cells = unit.frontline ? m12.ground_route : m12.buildable;
+            unit.can_attack_air = !unit.frontline && !unit.healer;
+            const bool elite = unit.id == "折光" || unit.id == "车尔尼" || unit.id == "黑键";
+            unit.basic_attack_weight =
+                season_basic_attack_weight(*season_combat_stats(unit.id, elite), "band_fang", elite);
+        }
+        const auto keep_current_adjacency = [](const auto& formation) {
+            return formation[1].cell == BoardCell { 5, 3 } ? 5000 : 0;
+        };
+        const auto m12_air = solo_regulation_air_routes(10);
+        const auto plan_m12 = [&](int input_steps) {
+            return propose_deployment(
+                m12_field,
+                m12_lanes,
+                m12.buildable,
+                1200,
+                {},
+                {},
+                {},
+                keep_current_adjacency,
+                input_steps,
+                {},
+                true,
+                {},
+                m12_air);
+        };
+        assert(plan_m12(1).ground_splash_backup_improvement == 0);
+        const auto m12_plan = plan_m12(3);
+        assert(m12_plan.input_complete && m12_plan.ground_splash_backup_improvement == 1);
+        assert(m12_plan.units[0].cell == BoardCell(5, 3) && m12_plan.units[1].cell == BoardCell(6, 4));
+        const auto m12_before = review_deployment(m12_field, m12_lanes, m12.buildable);
+        const auto m12_after = review_deployment(m12_plan.units, m12_lanes, m12.buildable);
+        assert(replacement_preserves_gate_guard(m12_before, m12_after));
+        assert(replacement_preserves_first_contact(m12_before, m12_after));
+        assert(replacement_preserves_lane_healing(m12_before, m12_after));
+        assert(m12_plan.air_exit_improvement >= 0 && m12_plan.air_approach_improvement >= 0);
+        const auto m12_steps = sequence_deployment(m12_field, m12_plan.units);
+        assert(
+            deployment_input_steps_with_facing_repairs(m12_steps) == 2 &&
+            deployment_change_worth_input(m12_plan, m12_steps));
+    }
+
+    // The final registered N12 m03 R12 board had two blockers across both
+    // paths. Elite Wendy was benched. Test placing her in the occupied
+    // alchemist's cell without changing the gate guard or first contact.
+    const std::vector<DeploymentUnit> flooded_field {
+        combatant("历阵锐枪芬", { 3, 4 }, 'E', PlacementRole::Frontline),
+        combatant("拉普兰德", { 5, 4 }, 'E', PlacementRole::Frontline),
+        combatant("旅骨", { 4, 4 }, 'N', PlacementRole::Ranged),
+        combatant("流明", { 7, 2 }, 'W', PlacementRole::Healer),
+        combatant("深靛", { 8, 3 }, 'W', PlacementRole::Ranged, true),
+        combatant("莎草", { 7, 3 }, 'W', PlacementRole::Healer),
+        combatant("蓝毒", { 4, 3 }, 'E', PlacementRole::Ranged, true),
+        combatant("褐果", { 5, 1 }, 'S', PlacementRole::Healer),
+    };
+    const auto round_twelve_lanes = active_preparation_lanes(*terrain, 12);
+    const auto prior_line = review_deployment(flooded_field, round_twelve_lanes, terrain->buildable);
+    auto extra_blocker_field = flooded_field;
+    extra_blocker_field[2] = combatant("温蒂", { 4, 4 }, '\0', PlacementRole::Frontline, true);
+    const auto extra_blocker = review_deployment(extra_blocker_field, round_twelve_lanes, terrain->buildable);
+    assert(prior_line.complete && extra_blocker.complete);
+    assert(prior_line.unique_route_block_capacity == 3 && extra_blocker.unique_route_block_capacity == 5);
+    assert(replacement_preserves_gate_guard(prior_line, extra_blocker));
+    assert(replacement_ground_reinforcement_value(prior_line, extra_blocker) == 3000);
+    auto no_covered_contact = extra_blocker;
+    for (auto& lane : no_covered_contact.lanes) {
+        lane.healers.clear();
+    }
+    assert(replacement_ground_reinforcement_value(prior_line, no_covered_contact) == 0);
+    auto weak_attack = extra_blocker;
+    weak_attack.weakest_lane_attack_weight = prior_line.weakest_lane_attack_weight / 2;
+    assert(replacement_ground_reinforcement_value(prior_line, weak_attack) == 0);
+
+    // N12 m12 R8 after the two Ursus replacements. The extra exchange
+    // reduced the upper first contact while the lower lane kept its hold.
+    const auto m12 = terrain_layout_model("m12").value();
+    const auto m12_lanes = active_preparation_lanes(m12, 8);
+    std::vector<DeploymentUnit> m12_field {
+        combatant("折桠", { 4, 3 }, 'E', PlacementRole::Frontline),
+        combatant("赫拉格", { 3, 4 }, 'E', PlacementRole::Frontline),
+        combatant("拉普兰德", { 5, 2 }, 'S', PlacementRole::Frontline),
+        combatant("夏栎", { 4, 4 }, 'N', PlacementRole::Frontline),
+        combatant("渡桥", { 3, 2 }, 'E', PlacementRole::Ranged),
+        combatant("维伊", { 4, 2 }, 'S', PlacementRole::Ranged),
+        combatant("真理", { 7, 3 }, 'W', PlacementRole::Ranged),
+        combatant("莎草", { 3, 3 }, 'E', PlacementRole::Healer),
+    };
+    m12_field[0].accepts_direct_healing = false;
+    m12_field[1].accepts_direct_healing = false;
+    const auto m12_before = review_deployment(m12_field, m12_lanes, m12.buildable);
+    m12_field[2] = combatant("杰克", { 5, 2 }, 'E', PlacementRole::Frontline);
+    const auto m12_after = review_deployment(m12_field, m12_lanes, m12.buildable);
+    assert(m12_before.complete && m12_after.complete);
+    assert(m12_before.lanes.front().first_block_capacity == 2 && m12_after.lanes.front().first_block_capacity == 1);
+    assert(replacement_preserves_ground_hold(m12_before, m12_after));
+    assert(!replacement_preserves_first_contact(m12_before, m12_after));
+    auto compensated_contact = m12_after;
+    compensated_contact.lanes.front().engagement_attack_weight = 2 * m12_before.lanes.front().engagement_attack_weight;
+    assert(replacement_preserves_first_contact(m12_before, compensated_contact));
+    compensated_contact.lanes.front() = m12_after.lanes.front();
+    compensated_contact.lanes.front().supported_reserve_block_capacity =
+        m12_before.lanes.front().supported_reserve_block_capacity + 1;
+    assert(replacement_preserves_first_contact(m12_before, compensated_contact));
+}
+
+static void verify_regulation_air_route_geometry()
+{
+    using namespace asst::spa;
+    const std::array<int, 13> path_counts { 1, 1, 1, 2, 3, 3, 3, 4, 3, 3, 5, 4, 4 };
+    for (std::size_t index = 0; index < path_counts.size(); ++index) {
+        const auto round_paths = solo_regulation_air_routes(static_cast<int>(index) + 1);
+        assert(round_paths.size() == path_counts[index]);
+        for (const auto& path : round_paths) {
+            for (const auto& board : BoardTerrains) {
+                assert(board.rows[path.front().second][path.front().first] == 'S');
+                assert(board.rows[path.back().second][path.back().first] == 'E');
+            }
+        }
+    }
+    assert(solo_regulation_air_routes(0).empty() && solo_regulation_air_routes(14).empty());
+
+    const auto air_unit = [](const std::string& name, BoardCell cell, char facing) {
+        const auto stats = season_combat_stats(name, false);
+        assert(stats);
+        return DeploymentUnit { .id = name,
+                                .cell = cell,
+                                .facing = facing,
+                                .damage_output = true,
+                                .range_known = true,
+                                .local_range = { stats->basic_range.begin(), stats->basic_range.end() },
+                                .placement_cells = { cell },
+                                .can_attack_air = true };
+    };
+    // Registered shooters in m03 round 9 of n12-ursus-hud-fresh-20261127.
+    auto shooters = std::vector { air_unit("空弦", { 6, 3 }, 'W'),
+                                  air_unit("艾雅法拉", { 5, 3 }, 'W'),
+                                  air_unit("星源", { 5, 1 }, 'S') };
+    const auto paths = solo_regulation_air_routes(9);
+    const auto before = review_air_routes(shooters, paths);
+    assert(before.uncovered_approaches == 3 && before.uncovered_exits == 0);
+    shooters[0].facing = 'E';
+    const auto after = review_air_routes(shooters, paths);
+    assert(after.uncovered_approaches == 0 && after.uncovered_exits == 0);
+    shooters[0].can_attack_air = false;
+    assert(review_air_routes(shooters, paths).uncovered_approaches == 3);
+    shooters[0].can_attack_air = true;
+    shooters[0].facing_known = false;
+    assert(review_air_routes(shooters, paths).uncovered_approaches == 3);
+
+    // One action can repair the air approach while a separate hold point
+    // stays outside the shooter's range in all of the candidate directions.
+    auto single = air_unit("空弦", { 6, 3 }, 'W');
+    const std::vector<DeploymentUnit> field { single,
+                                              { .id = "Ground blocker",
+                                                .cell = { 2, 3 },
+                                                .block_count = 2,
+                                                .frontline = true,
+                                                .placement_cells = { { 2, 3 } } },
+                                              { .id = "Air exit cover",
+                                                .cell = { 3, 3 },
+                                                .damage_output = true,
+                                                .range_known = true,
+                                                .local_range = { { 0, 1 }, { 0, -1 }, { 1, -1 } },
+                                                .placement_cells = { { 3, 3 } },
+                                                .movable = false,
+                                                .can_attack_air = true } };
+    const std::vector<DeploymentLane> lanes { { "ground", { { 2, 2 }, { 2, 3 }, { 2, 4 } } } };
+    const std::vector<BoardCell> cells { { 2, 3 }, { 3, 3 }, { 6, 3 } };
+    const auto plan = propose_deployment(field, lanes, cells, 120, {}, {}, {}, {}, 1, {}, true, {}, paths);
+    assert(plan.air_approach_improvement == 3 && plan.air_exit_improvement == 0);
+    assert(plan.units[0].facing == 'E');
+    const auto sequence = sequence_deployment(field, plan.units);
+    assert(sequence.steps.size() == 1 && deployment_change_worth_input(plan, sequence));
+
+    const auto boss_plan =
+        propose_deployment(field, lanes, cells, 120, {}, { { 4, 3 } }, {}, {}, 1, {}, true, {}, paths);
+    assert(boss_plan.air_approach_improvement == 0 && boss_plan.air_waypoints_improvement == 0);
+
+    // m04 R3 live: Fang and the blockers held, while drones passed into the goal.
+    // Re-evaluate the only shooter with the three ground positions fixed.
+    const auto m04 = terrain_layout_model("m04");
+    assert(m04);
+    auto angela = air_unit("安哲拉", { 6, 2 }, 'S');
+    angela.basic_attack_weight = season_basic_attack_weight(*season_combat_stats("安哲拉", false), "band_fang", false);
+    angela.placement_cells = m04->buildable;
+    const auto ground = [](const std::string& name, BoardCell cell, int block) {
+        const auto stats = season_combat_stats(name, name == "野鬃");
+        assert(stats);
+        return DeploymentUnit { .id = name,
+                                .cell = cell,
+                                .block_count = block,
+                                .frontline = true,
+                                .damage_output = true,
+                                .range_known = true,
+                                .local_range = { stats->basic_range.begin(), stats->basic_range.end() },
+                                .placement_cells = { cell },
+                                .movable = false };
+    };
+    // m06 R9 live: an east-facing adjustment reopened all three air exits.
+    const auto m06 = terrain_layout_model("m06").value();
+    const auto m06_lanes = active_preparation_lanes(m06, 9);
+    auto lower_hold = ground("烈夏", { 7, 4 }, 2);
+    lower_hold.can_attack_air = true;
+    auto air_exit_hold = air_unit("维伊", { 6, 3 }, 'E');
+    const auto m06_field = std::vector {
+        air_unit("空弦", { 8, 2 }, 'S'),
+        air_unit("真理", { 8, 3 }, 'E'),
+        air_exit_hold,
+        lower_hold,
+        ground("奥尔佳", { 6, 4 }, 2),
+        ground("折桠", { 5, 4 }, 3),
+        ground("杰克", { 3, 4 }, 1),
+    };
+    const auto m06_before = review_deployment(m06_field, m06_lanes, m06.buildable);
+    assert(review_air_routes(m06_field, paths).uncovered_exits == 3);
+    const auto m06_plan =
+        propose_deployment(m06_field, m06_lanes, m06.buildable, 1200, {}, {}, {}, {}, 1, {}, true, {}, paths, true);
+    assert(m06_plan.air_exit_improvement == 3);
+    assert(replacement_preserves_gate_guard(m06_before, review_deployment(m06_plan.units, m06_lanes, m06.buildable)));
+    assert(deployment_change_worth_input(m06_plan, sequence_deployment(m06_field, m06_plan.units)));
+
+    // m06 R10 live: both routes reached the same frontline and the separate
+    // one-block guard remained, but one interruption could leave only that guard.
+    auto reserve = ground("折桠", { 5, 4 }, 3);
+    reserve.movable = true;
+    reserve.accepts_direct_healing = false;
+    reserve.placement_cells = { { 5, 4 }, { 4, 4 } };
+    auto medic = air_unit("乌啾", { 5, 3 }, 'E');
+    medic.healer = true;
+    medic.damage_output = false;
+    const auto m06_round_ten_lanes = active_preparation_lanes(m06, 10);
+    const auto m06_round_ten_paths = solo_regulation_air_routes(10);
+    const auto ground_pressure_field = std::vector {
+        reserve,
+        ground("杰克", { 3, 4 }, 1),
+        lower_hold,
+        medic,
+        air_unit("空弦", { 6, 3 }, 'W'),
+        air_unit("真理", { 8, 3 }, 'E'),
+        air_unit("维伊", { 8, 2 }, 'W'),
+        air_unit("渡桥", { 6, 4 }, 'E'),
+    };
+    const auto pressure_before = review_deployment(ground_pressure_field, m06_round_ten_lanes, m06.buildable);
+    const auto pressure_plan = propose_deployment(
+        ground_pressure_field,
+        m06_round_ten_lanes,
+        m06.buildable,
+        256,
+        {},
+        {},
+        {},
+        {},
+        1,
+        {},
+        true,
+        {},
+        m06_round_ten_paths,
+        true);
+    assert(pressure_plan.ground_splash_backup_improvement == 0);
+    assert(pressure_plan.ground_splash_single_block_lanes_improvement == 2);
+    assert(pressure_plan.units.front().cell == BoardCell(4, 4));
+    const auto pressure_after = review_deployment(pressure_plan.units, m06_round_ten_lanes, m06.buildable);
+    assert(replacement_preserves_gate_guard(pressure_before, pressure_after));
+    assert(replacement_preserves_lane_healing(pressure_before, pressure_after));
+    assert(
+        deployment_change_worth_input(pressure_plan, sequence_deployment(ground_pressure_field, pressure_plan.units)));
+
+    const std::vector m04_field { angela,
+                                  ground("幽灵鲨", { 4, 3 }, 2),
+                                  ground("摆渡人", { 5, 3 }, 2),
+                                  ground("野鬃", { 3, 4 }, 1) };
+    const auto m04_lanes = active_preparation_lanes(*m04, 3);
+    const auto m04_paths = solo_regulation_air_routes(3);
+    const auto m04_before = review_deployment(m04_field, m04_lanes, m04->buildable);
+    const auto m04_air_before = review_air_routes(m04_field, m04_paths);
+    assert(m04_before.lanes.front().has_single_block_gate_guard);
+    assert(m04_air_before.covered_waypoints == 3);
+    assert(m04_air_before.weakest_sampled_attack_weight == 10 * *angela.basic_attack_weight);
+    const auto m04_plan =
+        propose_deployment(m04_field, m04_lanes, m04->buildable, 1200, {}, {}, {}, {}, 1, {}, true, {}, m04_paths);
+    assert(m04_plan.air_weakest_sampled_attack_improvement > 0);
+    assert(m04_plan.air_exit_improvement == 0 && m04_plan.gate_guard_lanes_improvement == 0);
+    const auto m04_sequence = sequence_deployment(m04_field, m04_plan.units);
+    assert(m04_sequence.steps.size() == 1 && deployment_change_worth_input(m04_plan, m04_sequence));
+
+    // m04 R7: the only basic anti-air operator held all exits before the
+    // ground plan moved her ahead. The recorded positions left all exits open.
+    auto fin = ground("历阵锐枪芬", { 5, 2 }, 1);
+    fin.movable = true;
+    fin.placement_cells = m04->ground_route;
+    auto greythroat = air_unit("灰喉", { 3, 3 }, 'E');
+    greythroat.placement_cells = m04->buildable;
+    auto tin_man = air_unit("锡人", { 4, 2 }, 'E');
+    tin_man.can_attack_air = false;
+    tin_man.placement_cells = m04->buildable;
+    auto citron = air_unit("褐果", { 3, 2 }, 'E');
+    citron.healer = true;
+    citron.damage_output = false;
+    citron.movable = false;
+    auto estelle = ground("艾丝黛尔", { 6, 2 }, 2);
+    estelle.facing = 'S';
+    auto ferryman = ground("摆渡人", { 4, 4 }, 2);
+    ferryman.facing = 'N';
+    const std::vector m04_round_seven_field {
+        fin, greythroat, tin_man, citron, estelle, ferryman, ground("瑕光", { 4, 3 }, 3), ground("野鬃", { 3, 4 }, 1),
+    };
+    const auto m04_round_seven_paths = solo_regulation_air_routes(7);
+    const auto m04_round_seven_lanes = active_preparation_lanes(*m04, 7);
+    auto historical_replan = m04_round_seven_field;
+    historical_replan[0].cell = { 4, 2 };
+    historical_replan[0].facing = 'S';
+    historical_replan[1].cell = { 5, 2 };
+    historical_replan[2].cell = { 3, 3 };
+    assert(review_air_routes(m04_round_seven_field, m04_round_seven_paths).uncovered_exits == 0);
+    assert(review_air_routes(historical_replan, m04_round_seven_paths).uncovered_exits == 3);
+    const auto retained_air = propose_deployment(
+        m04_round_seven_field,
+        m04_round_seven_lanes,
+        m04->buildable,
+        1200,
+        {},
+        {},
+        {},
+        {},
+        3,
+        {},
+        true,
+        {},
+        m04_round_seven_paths);
+    assert(retained_air.input_complete && retained_air.air_exit_improvement >= 0);
+    assert(review_air_routes(retained_air.units, m04_round_seven_paths).uncovered_exits == 0);
+
+    // m04 R9: every exit had one firing opportunity, but the same shooter
+    // provided all of them. Carnelian's default attack is conditional.
+    auto far_tooth = air_unit("远牙", { 5, 2 }, 'S');
+    auto grey_at_contact = air_unit("灰喉", { 5, 3 }, 'E');
+    const auto only_one_at_exit = review_air_routes({ far_tooth, grey_at_contact }, paths);
+    assert(only_one_at_exit.uncovered_exits == 0 && only_one_at_exit.exits_without_backup == 3);
+    far_tooth.can_attack_air = false;
+    const auto far_tooth_disabled = review_air_routes({ far_tooth, grey_at_contact }, paths);
+    assert(far_tooth_disabled.uncovered_exits == 3 && far_tooth_disabled.exits_without_backup == 3);
+    far_tooth.can_attack_air = true;
+    grey_at_contact.facing = 'W';
+    assert(review_air_routes({ far_tooth, grey_at_contact }, paths).exits_without_backup == 0);
+
+    // Each mobile shooter can cover the other's previous job. Only the
+    // paired positions add backup without losing an approach or an exit.
+    auto paired_grey = air_unit("灰喉", { 5, 2 }, 'E');
+    paired_grey.placement_cells = { { 5, 2 }, { 5, 3 } };
+    auto paired_far = air_unit("远牙", { 4, 2 }, 'S');
+    paired_far.placement_cells = { { 4, 2 }, { 8, 4 } };
+    for (auto* shooter : { &paired_grey, &paired_far }) {
+        shooter->basic_attack_weight =
+            season_basic_attack_weight(*season_combat_stats(shooter->id, false), "band_fang", false);
+    }
+    const DeploymentUnit fixed_approach {
+        .id = "fixed upper approach",
+        .cell = { 4, 3 },
+        .damage_output = true,
+        .range_known = true,
+        .local_range = { { 5, 2 } },
+        .placement_cells = { { 4, 3 } },
+        .movable = false,
+        .can_attack_air = true,
+    };
+    const std::vector paired_field { paired_grey,
+                                     paired_far,
+                                     fixed_approach,
+                                     ground("瑕光", { 6, 2 }, 3),
+                                     ground("泡泡", { 6, 3 }, 3),
+                                     ground("野鬃", { 3, 4 }, 1) };
+    const auto round_nine_lanes = active_preparation_lanes(*m04, 9);
+    const auto paired_plan =
+        propose_deployment(paired_field, round_nine_lanes, m04->buildable, 256, {}, {}, {}, {}, 2, {}, true, {}, paths);
+    const auto pair_before = review_air_routes(paired_field, paths);
+    const auto pair_after = review_air_routes(paired_plan.units, paths);
+    assert(paired_plan.input_complete);
+    assert(pair_before.uncovered_exits == 0 && pair_before.exits_without_backup == 3);
+    assert(pair_after.uncovered_exits == 0 && pair_after.exits_without_backup < pair_before.exits_without_backup);
+    assert(pair_after.uncovered_approaches <= pair_before.uncovered_approaches);
+    assert(4LL * pair_after.weakest_sampled_attack_weight >= 3LL * pair_before.weakest_sampled_attack_weight);
+    const auto paired_steps = sequence_deployment(paired_field, paired_plan.units);
+    assert(paired_steps.steps.size() == 2 && deployment_change_worth_input(paired_plan, paired_steps));
+    const auto single_step =
+        propose_deployment(paired_field, round_nine_lanes, m04->buildable, 256, {}, {}, {}, {}, 1, {}, true, {}, paths);
+    assert(single_step.air_exit_backup_improvement == 0);
+
+    // The same registered cell offers a better ordinary-wave exchange
+    // when it can cover the air exit as well as the ground team.
+    const std::array<BoardCell, 7> route { { { 7, 2 }, { 6, 2 }, { 5, 2 }, { 4, 2 }, { 3, 2 }, { 2, 2 }, { 1, 2 } } };
+    const AirRoutes replacement_routes { route };
+    ReplacementMember receiver { "field", PlacementRole::Ranged, {}, 100, 555, 303, true };
+    receiver.route_membership_registered = true;
+    receiver.grid_cell = BoardCell { 4, 2 };
+    receiver.facing = 'E';
+    const ReplacementMember higher_tier { "generic", PlacementRole::Ranged, {}, 1400 };
+    ReplacementMember shooter { "shooter", PlacementRole::Ranged, {}, 300 };
+    shooter.air_attack_weight = 300;
+    shooter.air_attack_range = { { 1, 0 }, { 2, 0 } };
+    const auto compare = [&](const ReplacementMember& on_field,
+                             const std::vector<ReplacementMember>& bench,
+                             const ReplacementBossTargets& boss = {}) {
+        return choose_replacement(
+            "乌萨斯",
+            { on_field },
+            bench,
+            {},
+            {},
+            {},
+            {},
+            {},
+            boss,
+            {},
+            {},
+            false,
+            replacement_routes);
+    };
+    const auto intercept = compare(receiver, { higher_tier, shooter });
+    assert(intercept.found && intercept.incoming == shooter.name);
+    assert(intercept.air_exit_gain == 1 && intercept.air_approach_gain == 0 && intercept.air_attack_facing == 'W');
+    auto protecting_exit = replacement_member_at(shooter, receiver);
+    protecting_exit.replaceable = true;
+    protecting_exit.facing = 'W';
+    assert(!compare(protecting_exit, { higher_tier }).found);
+    auto upgraded_shooter = shooter;
+    upgraded_shooter.name = "upgraded shooter";
+    upgraded_shooter.value = 700;
+    const auto updated = compare(protecting_exit, { upgraded_shooter });
+    assert(updated.found && updated.air_exit_gain == 0 && updated.air_attack_facing == 'W');
+    const auto boss_exchange = compare(receiver, { higher_tier, shooter }, { {}, {}, true });
+    assert(boss_exchange.found && boss_exchange.incoming == higher_tier.name && !boss_exchange.air_attack_facing);
+
+    auto rear_shooter = protecting_exit;
+    rear_shooter.name = "separate shooter";
+    rear_shooter.replaceable = false;
+    rear_shooter.grid_cell = BoardCell { 3, 3 };
+    rear_shooter.facing = 'N';
+    rear_shooter.air_attack_range = { { 1, 0 } };
+    auto other_candidate = higher_tier;
+    other_candidate.value = 500;
+    const std::array<BoardCell, 8> backup_path {
+        { { 10, 2 }, { 9, 2 }, { 8, 2 }, { 6, 2 }, { 4, 2 }, { 3, 2 }, { 2, 2 }, { 1, 2 } }
+    };
+    const AirRoutes backup_routes { backup_path };
+    const auto fallback = choose_replacement(
+        "乌萨斯",
+        { receiver, rear_shooter },
+        { other_candidate, shooter },
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        {},
+        false,
+        backup_routes);
+    assert(fallback.found && fallback.incoming == shooter.name);
+    assert(fallback.air_exit_gain == 0 && fallback.air_exit_backup_gain == 1 && fallback.air_attack_facing == 'W');
+
+    // The reserve can cover a different exit checkpoint while the original
+    // shooter continues to cover its own.
+    const std::vector<DeploymentUnit> single_exit_shooter {
+        ground("野鬃", { 2, 3 }, 1),
+        { .id = "primary shooter",
+          .cell = { 3, 3 },
+          .facing = 'N',
+          .damage_output = true,
+          .range_known = true,
+          .local_range = { { 1, 0 } },
+          .placement_cells = { { 3, 3 } },
+          .movable = false,
+          .can_attack_air = true },
+        { .id = "reserve shooter",
+          .cell = { 4, 2 },
+          .facing = 'S',
+          .damage_output = true,
+          .range_known = true,
+          .local_range = { { 2, 0 } },
+          .placement_cells = { { 4, 2 } },
+          .can_attack_air = true },
+    };
+    const std::vector<BoardCell> exit_cells { { 2, 3 }, { 3, 3 }, { 4, 2 } };
+    const auto backup_plan =
+        propose_deployment(single_exit_shooter, lanes, exit_cells, 64, {}, {}, {}, {}, 1, {}, true, {}, backup_routes);
+    assert(backup_plan.air_exit_improvement == 0 && backup_plan.air_exit_backup_improvement == 1);
+    assert(backup_plan.units.back().facing == 'W');
+    assert(deployment_change_worth_input(backup_plan, sequence_deployment(single_exit_shooter, backup_plan.units)));
+}
+
+static void verify_pressured_lane_replacement()
+{
+    using namespace asst::spa;
+
+    PreparationPolicy ending;
+    ending.current_life = 7;
+    ending.last_round_life_loss = 6;
+    ending.earlier_round_life_loss = 5;
+    assert(replacement_lane_pressure_requires_reserve(ending));
+    ending.current_life = 12;
+    assert(!replacement_lane_pressure_requires_reserve(ending));
+    ending.current_life = 7;
+    ending.earlier_round_life_loss = 0;
+    assert(!replacement_lane_pressure_requires_reserve(ending));
+
+    // N12 m03 R13 had 8 life after consecutive 7- and 1-point losses.
+    ending.current_life = 8;
+    ending.last_round_life_loss = 1;
+    ending.earlier_round_life_loss = 7;
+    assert(replacement_lane_pressure_requires_reserve(ending));
+
+    // Recorded m09 R11 to R12: stronger firing weight, but half the blocking
+    // on the lower path once Nymph replaced the supported reserve.
+    DeploymentReview before;
+    before.complete = true;
+    before.weakest_lane_attack_weight = 1157;
+    before.lanes = {
+        { .lane = "terrain-entry-21", .block_capacity = 2, .engagement_attack_weight = 614 },
+        { .lane = "terrain-entry-54",
+          .block_capacity = 4,
+          .has_supported_reserve = true,
+          .engagement_attack_weight = 1157 },
+    };
+    auto after = before;
+    after.weakest_lane_attack_weight = 1340;
+    after.lanes[0].engagement_attack_weight = 670;
+    auto& lower = after.lanes[1];
+    lower.block_capacity = 2;
+    lower.has_supported_reserve = false;
+    lower.engagement_attack_weight = 1442;
+    assert(!replacement_preserves_pressured_lanes(before, after));
+    lower.block_capacity = 4;
+    assert(replacement_preserves_pressured_lanes(before, after));
+    lower.block_capacity = 2;
+    lower.engagement_attack_weight = 2400;
+    assert(replacement_preserves_pressured_lanes(before, after));
+    after.weakest_lane_attack_weight = 900;
+    assert(!replacement_preserves_pressured_lanes(before, after));
+    after.complete = false;
+    assert(replacement_preserves_pressured_lanes(before, after));
+
+    // N12 m06 R6 removed one of three shared blockers to activate Victoria.
+    // Both approaches still appeared to have a reserve in the final review.
+    DeploymentReview before_victoria_swap;
+    before_victoria_swap.complete = true;
+    before_victoria_swap.balanced_block_capacity = 180;
+    before_victoria_swap.weakest_lane_attack_weight = 808;
+    auto after_victoria_swap = before_victoria_swap;
+    after_victoria_swap.balanced_block_capacity = 120;
+    assert(!replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+    after_victoria_swap.weakest_lane_attack_weight = 1211;
+    assert(!replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+    after_victoria_swap.weakest_lane_attack_weight = 1212;
+    assert(replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+    after_victoria_swap.balanced_block_capacity = 140;
+    after_victoria_swap.weakest_lane_attack_weight = 808;
+    assert(replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+    after_victoria_swap.balanced_block_capacity = 0;
+    assert(!replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+    after_victoria_swap.complete = false;
+    assert(replacement_preserves_ground_hold(before_victoria_swap, after_victoria_swap));
+
+    // N12 m11 R10 retained 9 durability after one clean wave, with a
+    // 10-point loss in the wave before that. Protect the covered contacts.
+    ending.current_life = 9;
+    ending.last_round_life_loss = 0;
+    ending.earlier_round_life_loss = 10;
+    assert(replacement_lane_pressure_requires_healing(ending));
+    assert(!replacement_lane_pressure_requires_reserve(ending));
+    ending.current_life = 11;
+    assert(!replacement_lane_pressure_requires_healing(ending));
+    ending.current_life = 9;
+    ending.boss_preparation = true;
+    assert(!replacement_lane_pressure_requires_healing(ending));
+
+    before.lanes[0].healers = { "流明", "风絮" };
+    before.lanes[1].healers = { "流明" };
+    auto lumen_swapped = before;
+    lumen_swapped.lanes[0].healers = { "风絮" };
+    lumen_swapped.lanes[1].healers.clear();
+    assert(!replacement_preserves_lane_healing(before, lumen_swapped));
+    lumen_swapped.lanes[1].healers = { "风絮" };
+    assert(replacement_preserves_lane_healing(before, lumen_swapped));
+    lumen_swapped.complete = false;
+    assert(replacement_preserves_lane_healing(before, lumen_swapped));
+
+    // N12 m03 R10 had 20 life. Replacing Salt removed coverage on both lanes
+    // despite increasing the modeled attack weights at the front.
+    ending.boss_preparation = false;
+    ending.current_life = 20;
+    ending.last_round_life_loss = 0;
+    ending.earlier_round_life_loss = 0;
+    before.lanes[0].healers = { "瑰盐" };
+    before.lanes[1].healers = { "瑰盐" };
+    assert(!replacement_lane_pressure_requires_healing(ending));
+    assert(replacement_requires_lane_healing(ending, before));
+    auto ebenholz = before;
+    ebenholz.lanes[0].engagement_attack_weight = 1471;
+    ebenholz.lanes[1].engagement_attack_weight = 1620;
+    for (auto& lane : ebenholz.lanes) {
+        lane.healers.clear();
+    }
+    assert(!replacement_preserves_lane_healing(before, ebenholz));
+    for (auto& lane : ebenholz.lanes) {
+        lane.healers = { "瑰盐" };
+    }
+    assert(replacement_preserves_lane_healing(before, ebenholz));
+    ending.boss_preparation = true;
+    assert(!replacement_requires_lane_healing(ending, before));
+    ending.boss_preparation = false;
+    before.lanes[1].healers = { "褐果" };
+    assert(!replacement_requires_lane_healing(ending, before));
+}
+
+static void verify_marginal_sustain_replacement()
+{
+    using namespace asst::spa;
+
+    // N12 m10 R12: Archetto had a +4040 projected swap onto Click's
+    // occupied cell, then chose Warfarin for +180 after the preview failed.
+    std::vector<ReplacementMember> leithanien_round_twelve {
+        { "华法琳", PlacementRole::Healer, {}, 0, 471, 368, true },
+        { "卡涅利安", PlacementRole::Ranged, {}, 0, 468, 439, false },
+        { "卡达", PlacementRole::Ranged, {}, 0, 637, 300, true },
+        { "地灵", PlacementRole::Ranged, { "莱塔尼亚" }, 0, 637, 369, false },
+        { "复奏", PlacementRole::Ranged, { "莱塔尼亚" }, 0, 474, 300, false },
+        { "折光", PlacementRole::Ranged, {}, 0, 808, 439, false },
+        { "车尔尼", PlacementRole::Frontline, { "莱塔尼亚" }, 0, 552, 440, false },
+        { "黑键", PlacementRole::Ranged, { "莱塔尼亚" }, 0, 804, 369, false },
+    };
+    const std::vector<BoardCell> leithanien_cells { { 3, 3 }, { 3, 4 }, { 5, 2 }, { 5, 3 },
+                                                    { 3, 2 }, { 7, 4 }, { 4, 4 }, { 7, 3 } };
+    for (size_t i = 0; i < leithanien_round_twelve.size(); ++i) {
+        leithanien_round_twelve[i].grid_cell = leithanien_cells[i];
+        leithanien_round_twelve[i].route_membership_registered = true;
+    }
+    auto& warfarin = leithanien_round_twelve.front();
+    const auto warfarin_stats = season_combat_stats(warfarin.name, false);
+    assert(warfarin_stats);
+    warfarin.healer_range.assign(warfarin_stats->basic_range.begin(), warfarin_stats->basic_range.end());
+    warfarin.facing = 'E';
+    const std::vector<ReplacementMember> archetto { { "空弦", PlacementRole::Ranged, {}, 0 } };
+    const auto recorded_replacement_gain = [](const auto& lineup) {
+        if (lineup.front().name == "空弦") {
+            return 180;
+        }
+        return lineup[2].name == "空弦" ? 4040 : 0;
+    };
+    const std::set<std::tuple<std::string, std::string, int, int>> rejected_click { { "空弦", "卡达", 637, 300 } };
+    const auto choose_after_preview_failure = [&](const ReplacementBossTargets& boss = {}) {
+        return choose_replacement(
+            "莱塔尼亚",
+            leithanien_round_twelve,
+            archetto,
+            rejected_click,
+            recorded_replacement_gain,
+            {},
+            {},
+            {},
+            boss);
+    };
+    assert(replacement_healer_covers_ally(warfarin, leithanien_round_twelve));
+    assert(
+        choose_replacement("莱塔尼亚", leithanien_round_twelve, archetto, {}, recorded_replacement_gain).outgoing ==
+        "卡达");
+    assert(!choose_after_preview_failure().found);
+    const auto strong_upgrade =
+        choose_replacement("莱塔尼亚", leithanien_round_twelve, archetto, rejected_click, [&](const auto& lineup) {
+            return 10 * recorded_replacement_gain(lineup);
+        });
+    assert(strong_upgrade.outgoing == "华法琳" && strong_upgrade.improvement == 1400);
+    assert(choose_after_preview_failure({ {}, {}, true }).outgoing == "华法琳");
+    warfarin.facing = '\0';
+    assert(!replacement_healer_covers_ally(warfarin, leithanien_round_twelve));
+    assert(choose_after_preview_failure().outgoing == "华法琳");
+    warfarin.facing = 'E';
+    auto& additional_healer = leithanien_round_twelve.back();
+    additional_healer.role = PlacementRole::Healer;
+    additional_healer.healer_range = warfarin.healer_range;
+    additional_healer.facing = 'W';
+    assert(replacement_healer_covers_ally(additional_healer, leithanien_round_twelve));
+    assert(choose_after_preview_failure().outgoing == "华法琳");
+}
+
+struct EgirReplayPiece
+{
+    std::string name;
+    asst::spa::BoardCell cell;
+    char facing;
+    asst::spa::EgirIntent intent;
+    bool melee;
+    bool movable = true;
+    bool healer = false;
+    bool elite = false;
+};
+
+static std::vector<asst::spa::EgirPlacementUnit>
+    egir_replay_field(const std::string& map, std::initializer_list<EgirReplayPiece> pieces, bool boss_phase)
+{
+    using namespace asst::spa;
+    const auto terrain = terrain_layout_model(map, boss_phase).value();
+    const auto catalogue = operator_pacts();
+    std::vector<EgirPlacementUnit> units;
+    for (const auto& piece : pieces) {
+        const auto stats = season_combat_stats(piece.name, piece.elite).value();
+        EgirPlacementUnit unit;
+        unit.entity.id = std::ranges::count(pieces, piece.name, &EgirReplayPiece::name) == 1
+                             ? piece.name
+                             : piece.name + "#" + std::to_string(piece.cell.first);
+        unit.entity.name = piece.name;
+        unit.entity.cell = piece.cell;
+        unit.entity.facing = piece.facing;
+        const auto& pacts = catalogue.at(piece.name);
+        unit.entity.egir_member = std::ranges::find(pacts, "阿戈尔") != pacts.end();
+        unit.entity.intent = piece.intent;
+        unit.entity.base_attack = stats.attack;
+        unit.entity.block_count = stats.block_count;
+        unit.entity.tier =
+            std::ranges::find(SeasonOperatorCombatCatalogue, piece.name, &SeasonOperatorCombatData::name)->tier;
+        unit.expendable_material = piece.intent == EgirIntent::Material;
+        unit.eligible_chain_head = piece.name != "归溟幽灵鲨";
+        unit.core_priority = egir_output_priority(piece.name);
+        auto& pose = unit.deployment;
+        pose.id = unit.entity.id;
+        pose.cell = piece.cell;
+        pose.facing = piece.facing;
+        pose.movable = piece.movable;
+        pose.healer = piece.healer;
+        pose.frontline = piece.melee;
+        pose.block_count = stats.block_count;
+        pose.holds_position = default_skill_holds_position(piece.name, piece.elite);
+        pose.damage_output = !piece.healer && piece.name != "浊心斯卡蒂";
+        pose.local_range.assign(stats.basic_range.begin(), stats.basic_range.end());
+        pose.range_known = !pose.local_range.empty();
+        for (const auto tile : terrain.buildable) {
+            if (terrain_allows_deployment(map, tile, piece.melee, boss_phase)) {
+                pose.placement_cells.push_back(tile);
+            }
+        }
+        units.push_back(std::move(unit));
+    }
+    return units;
+}
+
+static void verify_egir_keeps_fixed_duplicate_fronts_clear()
+{
+    using namespace asst::spa;
+    // m03 R7 after the replacement of Frostleaf by a second initial Specter.
+    const auto terrain = terrain_layout_model("m03").value();
+    auto units = egir_replay_field(
+        "m03",
+        {
+            { "哈洛德", { 7, 3 }, 'S', EgirIntent::ProtectedSupport, false, true, true },
+            { "复奏", { 8, 3 }, 'E', EgirIntent::ProtectedSupport, false },
+            { "安哲拉", { 7, 2 }, 'S', EgirIntent::Relay, false },
+            { "幽灵鲨", { 7, 4 }, 'E', EgirIntent::Relay, true, false },
+            { "幽灵鲨", { 5, 4 }, 'E', EgirIntent::Relay, true, false },
+            { "归溟幽灵鲨", { 4, 4 }, 'E', EgirIntent::Relay, true },
+            { "耶拉", { 6, 4 }, 'E', EgirIntent::ProtectedSupport, false },
+            { "角峰", { 8, 4 }, 'E', EgirIntent::ProtectedSupport, true },
+        },
+        false);
+    std::vector<DeploymentUnit> current;
+    for (const auto& unit : units) {
+        current.push_back(unit.deployment);
+    }
+    EgirFormationContext request;
+    request.pact_active = true;
+    request.home = { 2, 4 };
+    request.lanes = active_preparation_lanes(terrain, 7);
+    request.defended_chain_names = { "安哲拉", "归溟幽灵鲨" };
+    request.target_admissible = [&](const auto& target) {
+        return sequence_deployment(current, target, 1500).complete;
+    };
+    const auto plan = plan_egir_formation(units, request);
+    assert(plan.found && plan.core == "安哲拉");
+    assert((plan.chain == std::vector<std::string> { "安哲拉", "归溟幽灵鲨", "幽灵鲨#5" }));
+    assert(plan.conditional_consumption.problems.empty());
+    assert((plan.units[2].cell == BoardCell { 3, 4 }));
+    assert((plan.units[3].cell == BoardCell { 7, 4 }) && plan.units[3].facing == 'E');
+    assert((plan.units[4].cell == BoardCell { 5, 4 }) && plan.units[4].facing == 'E');
+    assert(std::ranges::none_of(plan.units, [](const auto& pose) { return pose.cell == BoardCell { 6, 4 }; }));
+    assert(std::ranges::none_of(plan.units, [](const auto& pose) { return pose.cell == BoardCell { 8, 4 }; }));
+    units[7].entity.intent = EgirIntent::Material;
+    units[7].expendable_material = true;
+    units[7].deployment.movable = false;
+    const auto with_material = plan_egir_formation(units, request);
+    assert(with_material.found && (with_material.units[7].cell == BoardCell { 8, 4 }));
+    units[6].deployment.movable = false;
+    assert(!plan_egir_formation(units, request).found);
+}
+
+static void verify_egir_air_cover_preserves_the_chain()
+{
+    using namespace asst::spa;
+    auto units = egir_replay_field(
+        "m04",
+        {
+            { "幽灵鲨", { 3, 4 }, 'E', EgirIntent::Relay, true, false },
+            { "深巡", { 4, 4 }, 'N', EgirIntent::Relay, true, false },
+            { "安哲拉", { 4, 3 }, 'N', EgirIntent::Relay, false, false },
+            { "陨星", { 6, 2 }, 'N', EgirIntent::ProtectedSupport, false },
+        },
+        false);
+    for (auto& unit : units) {
+        unit.deployment.placement_cells = { unit.deployment.cell };
+    }
+    units[2].deployment.can_attack_air = true;
+    units[2].deployment.basic_attack_weight = 300;
+    units[2].deployment.local_range = { { 0, 0 }, { 0, 1 }, { 1, 0 }, { 1, 1 } };
+    units[3].deployment.can_attack_air = true;
+    units[3].deployment.basic_attack_weight = 310;
+    units[3].deployment.local_range = { { 2, 1 }, { 3, 1 } };
+    const std::array<BoardCell, 5> air_path { { { 10, 1 }, { 9, 1 }, { 8, 1 }, { 3, 1 }, { 2, 4 } } };
+    EgirFormationContext request;
+    request.pact_active = true;
+    request.home = { 2, 4 };
+    request.lanes = { { "lower", { { 6, 4 }, { 5, 4 }, { 4, 4 }, { 3, 4 }, { 2, 4 } } } };
+    request.defended_chain_names = { "幽灵鲨", "深巡", "安哲拉" };
+    request.air_routes = { air_path };
+
+    const auto baseline = plan_egir_formation(units, request);
+    assert(baseline.found && baseline.units[3].facing == 'N');
+    assert(egir_marked_for_consumption(baseline.conditional_consumption, "安哲拉"));
+    assert(review_air_routes(baseline.units, request.air_routes).total_sampled_attack_weight > 0);
+    const auto before = review_egir_air_routes(baseline.units, baseline.conditional_consumption, request.air_routes);
+    assert(before.total_sampled_attack_weight == 0);
+
+    request.remaining_layout_inputs = 1;
+    const auto improved = plan_egir_formation(units, request);
+    assert(improved.found && improved.chain == baseline.chain);
+    assert(
+        improved.conditional_consumption.conditional_unique_target_layers ==
+        baseline.conditional_consumption.conditional_unique_target_layers);
+    assert(egir_marked_for_consumption(improved.conditional_consumption, "安哲拉"));
+    assert(improved.units[3].cell == baseline.units[3].cell && improved.units[3].facing == 'E');
+    const auto sequence = sequence_deployment(baseline.units, improved.units);
+    assert(sequence.complete && deployment_input_steps_with_facing_repairs(sequence) == 1);
+    const auto after = review_egir_air_routes(improved.units, improved.conditional_consumption, request.air_routes);
+    assert(after.uncovered_approaches < before.uncovered_approaches && after.total_sampled_attack_weight == 620);
+
+    request.target_admissible = [](const auto& poses) {
+        return poses.back().facing != 'E';
+    };
+    const auto rejected = plan_egir_formation(units, request);
+    assert(rejected.found && rejected.chain == baseline.chain && rejected.units[3].facing == 'N');
+}
+
+static void verify_egir_moving_boss_has_early_main_output()
+{
+    using namespace asst::spa;
+    const auto terrain = terrain_layout_model("m03", true).value();
+    const auto boss = boss_objective("矩兽", { 2, 4 }, 12, false);
+    // Final poses from the m03 round 14 preparation receipt.
+    auto units = egir_replay_field(
+        "m03",
+        {
+            { "克莱门莎", { 4, 4 }, 'W', EgirIntent::Relay, true },
+            { "安哲拉", { 3, 4 }, 'S', EgirIntent::Relay, false },
+            { "幽灵鲨", { 8, 1 }, 'E', EgirIntent::Relay, true, true, false, true },
+            { "归溟幽灵鲨", { 9, 4 }, 'N', EgirIntent::Relay, true },
+            { "斯卡蒂", { 8, 3 }, 'E', EgirIntent::Relay, true, true, false, true },
+            { "歌蕾蒂娅", { 6, 1 }, 'E', EgirIntent::Relay, true },
+            { "浊心斯卡蒂", { 3, 3 }, 'E', EgirIntent::Relay, false, false },
+            { "空弦", { 7, 2 }, 'E', EgirIntent::ProtectedSupport, false },
+        },
+        true);
+    std::vector<DeploymentUnit> current;
+    for (const auto& unit : units) {
+        current.push_back(unit.deployment);
+    }
+    EgirFormationContext request;
+    request.pact_active = true;
+    request.home = { 2, 4 };
+    request.lanes = terrain.lanes;
+    request.boss_cells = boss.possible_cells;
+    request.boss_movement_waypoints = boss.movement_waypoints;
+    request.defended_chain_names = { "克莱门莎", "归溟幽灵鲨", "斯卡蒂" };
+    request.target_admissible = [&](const auto& target) {
+        return sequence_deployment(current, target, 1500).complete;
+    };
+    const auto first_waypoint = boss.movement_waypoints.front();
+    assert((first_waypoint == BoardCell { 9, 1 }));
+    assert(!boss_attack_overlaps_cell(current.front(), first_waypoint));
+    assert(!terrain_allows_deployment("m03", first_waypoint, true, true));
+    const auto plan = plan_egir_formation(units, request);
+    assert(plan.found && plan.core == "克莱门莎" && plan.boss_core_early_basic_attack);
+    assert(plan.attacking_core_separate_from_chain && plan.chain.size() >= 2);
+    assert((plan.units.front().cell == BoardCell { 8, 1 }) && plan.units.front().facing == 'E');
+    assert(boss_attack_overlaps_cell(plan.units.front(), first_waypoint));
+    assert(std::ranges::none_of(plan.conditional_consumption.victims, [](const auto& victim) {
+        return victim.id == "克莱门莎";
+    }));
+    assert(plan.evaluations <= request.evaluation_budget);
+    const auto compatible_sequence = request.target_admissible;
+    request.target_admissible = [&](const auto& target) {
+        return !boss_attack_overlaps_cell(target.front(), first_waypoint) && compatible_sequence(target);
+    };
+    const auto late_contact = plan_egir_formation(units, request);
+    assert(late_contact.found && late_contact.core == "克莱门莎" && !late_contact.boss_core_early_basic_attack);
+    assert(!late_contact.attacking_core_separate_from_chain && late_contact.boss_core_movement_waypoints > 0);
+    assert(late_contact.evaluations <= request.evaluation_budget);
+}
+
+static void verify_egir_pipe_opening_respects_registered_edge()
+{
+    using namespace asst::spa;
+    const auto terrain = terrain_layout_model("m06", true).value();
+    auto units = egir_replay_field(
+        "m06",
+        {
+            { "乌尔比安", { 7, 4 }, 'E', EgirIntent::Relay, true },
+            { "幽灵鲨", { 9, 4 }, 'E', EgirIntent::Relay, true },
+            { "归溟幽灵鲨", { 8, 4 }, 'N', EgirIntent::Relay, true, true, false, true },
+            { "斯卡蒂", { 8, 2 }, 'E', EgirIntent::Relay, true },
+            { "歌蕾蒂娅", { 6, 2 }, 'N', EgirIntent::Relay, true },
+            { "水月", { 8, 3 }, 'E', EgirIntent::Relay, true },
+            { "浊心斯卡蒂", { 7, 2 }, 'N', EgirIntent::ProtectedSupport, false, true, true },
+            { "魔王", { 6, 3 }, 'E', EgirIntent::ProtectedSupport, false, true, true },
+        },
+        true);
+    std::vector<DeploymentUnit> current;
+    for (auto& unit : units) {
+        unit.preferred_boss_output = unit.deployment.damage_output && unit.core_priority >= 4;
+        current.push_back(unit.deployment);
+    }
+    EgirFormationContext request;
+    request.pact_active = true;
+    request.home = { 2, 4 };
+    request.lanes = terrain.lanes;
+    request.stationary_boss = true;
+    request.boss_cells = estimate_stationary_boss_edge_footprint(terrain.buildable, { 10, 3 }, true);
+    request.target_admissible = [&](const auto& target) {
+        return sequence_deployment(current, target, 1500).complete;
+    };
+    const auto plan = plan_egir_formation(units, request);
+    assert(plan.found && plan.core == "乌尔比安" && plan.boss_core_early_basic_attack);
+    assert(!egir_marked_for_consumption(plan.conditional_consumption, plan.core));
+    assert(std::ranges::any_of(request.boss_cells, [&](const auto& cell) {
+        return boss_attack_overlaps_cell(plan.units.front(), cell);
+    }));
+}
+
 int main()
 {
 #ifdef _WIN32
@@ -57,6 +1429,10 @@ int main()
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     using namespace asst::spa;
+    verify_egir_keeps_fixed_duplicate_fronts_clear();
+    verify_egir_air_cover_preserves_the_chain();
+    verify_egir_moving_boss_has_early_main_output();
+    verify_egir_pipe_opening_respects_registered_edge();
     assert(valid_run_count(1) && valid_run_count(99'999));
     assert(!valid_run_count(0) && !valid_run_count(100'000));
     json::value batch_result = json::object { { "return_home_verified", true },
@@ -166,6 +1542,34 @@ int main()
     assert(substantiated_wilderness && !substantiated_wilderness->elite);
     assert(!corroborate_initial_operator_card(wilderness_level, { "1", .89, 113, 210 }, wilderness_names));
     assert(!corroborate_initial_operator_card(wilderness_level, { "17", .96, 113, 210 }, wilderness_names));
+    // Confirmed bench names on N12 R12 carried ambiguous word-model levels.
+    const std::vector<std::string> bench_sale_form_names { "卡涅利安", "森蚺" };
+    const std::vector<TextObservation> carnelian_level = { { "卡涅利安", .999935, 16, 181 },
+                                                           { "v1", .883442, 103, 214 },
+                                                           { "7", .569518, 114, 216 } };
+    const std::vector<TextObservation> eunectes_level = { { "森蚺", .995854, 14, 182 },
+                                                          { "1.1", .771921, 103, 211 },
+                                                          { "1.", .996487, 113, 212 } };
+    const TextObservation strong_one { "1", .95, 113, 210 };
+    assert(!observe_operator_card(carnelian_level, bench_sale_form_names));
+    assert(!observe_operator_card(eunectes_level, bench_sale_form_names));
+    assert(corroborate_initial_operator_card(carnelian_level, strong_one, bench_sale_form_names));
+    assert(corroborate_initial_operator_card(eunectes_level, strong_one, bench_sale_form_names));
+    assert(!corroborate_initial_operator_card(eunectes_level, strong_one, bench_sale_form_names, "卡涅利安"));
+    assert(!corroborate_initial_operator_card(eunectes_level, { "1", .89, 113, 210 }, bench_sale_form_names));
+    assert(!corroborate_initial_operator_card(eunectes_level, { "7", .96, 113, 210 }, bench_sale_form_names));
+    // R9 beacon reward: the left crop joined the clipped LV label to the 1.
+    const std::vector<std::string> beacon_form_names { "罗比菈塔", "斯卡蒂" };
+    std::vector<TextObservation> beacon_level { { "罗比菈塔", .996499, 17, 184 },
+                                                { "v1", .799838, 103, 217 },
+                                                { "1", .572374, 113, 215 } };
+    assert(!observe_operator_card(beacon_level, beacon_form_names));
+    assert(initial_operator_level_word(beacon_level[1]));
+    assert(corroborate_initial_operator_card(beacon_level, strong_one, beacon_form_names));
+    assert(!corroborate_initial_operator_card(beacon_level, { "1", .89, 113, 210 }, beacon_form_names));
+    assert(!corroborate_initial_operator_card(beacon_level, strong_one, beacon_form_names, "斯卡蒂"));
+    beacon_level[1].x = 114;
+    assert(!corroborate_initial_operator_card(beacon_level, strong_one, beacon_form_names));
     auto conflicting_level = wilderness_level;
     conflicting_level.push_back({ "60", .98, 112, 212 });
     assert(!corroborate_initial_operator_card(conflicting_level, { "1", .96, 113, 210 }, wilderness_names));
@@ -276,6 +1680,40 @@ int main()
     assert(bench_population_from_roster(recounted_roster, 2) == 6);
     recounted_roster["幽灵鲨"] = { 19, true, true };
     assert(!bench_population_from_roster(recounted_roster, 2));
+    const std::map<std::string, OwnedOperator> full_beacon_exchange {
+        { "斯卡蒂", { 1, true, true } },
+        { "安哲拉", { 9, false, false } },
+        { "水月", { 8, false, false } },
+        { "锡人", { 1, false, false } },
+    };
+    assert(!bench_population_from_roster(full_beacon_exchange, 8));
+    assert(bench_population_from_roster(full_beacon_exchange, 8, "锡人") == 10);
+    assert(!bench_population_from_roster(full_beacon_exchange, 7, "锡人"));
+    assert(!bench_population_from_roster(full_beacon_exchange, 8, "斯卡蒂"));
+    assert(!bench_population_from_roster(full_beacon_exchange, 8, "克莱门莎"));
+    const std::map<std::string, OperatorFormCounts> provisional_exchange {
+        { "斯卡蒂", { 0, 1 } },
+        { "锡人", { 1, 0 } },
+        { "铸铁", { 1, 0 } },
+        { "幽灵鲨", { 2, 0 } },
+    };
+    auto read_after_exchange = provisional_exchange;
+    read_after_exchange.erase("锡人");
+    const auto exact_exchange = verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "锡人", false);
+    assert(exact_exchange && exact_exchange->consumed == "锡人" && exact_exchange->recovered_initial.empty());
+    read_after_exchange.at("斯卡蒂").initial = 1;
+    const auto recovered_exchange = verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "锡人", true);
+    assert(
+        recovered_exchange && recovered_exchange->consumed == "锡人" &&
+        recovered_exchange->recovered_initial == "斯卡蒂");
+    assert(!verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "锡人", false));
+    assert(!verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "铸铁", true));
+    assert(!verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "", true));
+    ++read_after_exchange.at("幽灵鲨").initial;
+    assert(!verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "锡人", true));
+    --read_after_exchange.at("幽灵鲨").initial;
+    read_after_exchange.at("斯卡蒂") = { 0, 2 };
+    assert(!verify_beacon_roster_delta(provisional_exchange, read_after_exchange, "锡人", true));
     assert(!promote_initial_copies(exact_mixed, 3));
     assert(!add_initial_copies(exact_mixed, 0));
     assert(!set_owned_form_counts(exact_mixed, { -1, 1 }));
@@ -352,6 +1790,27 @@ int main()
     }));
     auto dollkeeper_only = std::vector<EgirEntity> { current_egir_roles[1] };
     assert(!designate_egir_output(dollkeeper_only));
+    std::vector<EgirEntity> r10_chain {
+        { "幽灵鲨#3.4", "幽灵鲨", { 3, 4 }, 'E', true, 1, EgirIntent::Relay, 390, 2 },
+        { "斯卡蒂#4.4", "斯卡蒂", { 4, 4 }, 'E', true, 3, EgirIntent::Relay, 842, 1 },
+        { "乌尔比安#5.4", "乌尔比安", { 5, 4 }, 'E', true, 5, EgirIntent::Relay, 1317, 2 },
+    };
+    const std::vector<DeploymentUnit> r10_target {
+        { .id = "幽灵鲨", .cell = { 3, 4 }, .facing = 'E' },
+        { .id = "斯卡蒂", .cell = { 4, 4 }, .facing = 'E' },
+        { .id = "乌尔比安", .cell = { 5, 4 }, .facing = 'E' },
+    };
+    assert(designate_egir_output(r10_chain) == "乌尔比安#5.4");
+    assert(egir_output_on_reached_target(r10_chain, r10_target, "幽灵鲨") == "幽灵鲨#3.4");
+    assert(r10_chain[2].intent == EgirIntent::Relay);
+    assert(project_egir_mark_closure(r10_chain, true).problems.empty());
+    r10_chain[1].facing = 'N';
+    assert(!egir_output_on_reached_target(r10_chain, r10_target, "幽灵鲨"));
+    r10_chain[1].facing = '\0';
+    assert(!egir_output_on_reached_target(r10_chain, r10_target, "幽灵鲨"));
+    r10_chain[1].facing = 'E';
+    r10_chain[1].cell = { 4, 3 };
+    assert(!egir_output_on_reached_target(r10_chain, r10_target, "幽灵鲨"));
     // An executable Egir target has its own growth/core/material objective.
     // A ready target must be stable instead of inviting another rearrangement.
     std::vector<EgirPlacementUnit> egir_placement;
@@ -411,6 +1870,24 @@ int main()
     assert(egir_target.conditional_consumption.conditional_unique_target_layers == 11);
     assert(egir_target.conditional_consumption.problems.empty());
     assert(range_covers(egir_target.units.back(), egir_target.units.front().cell));
+    // A non-Egir ranged unit can cover the contact from its registered tile
+    // even if its previous facing aims away from both approaches.
+    auto egir_with_ranged_support = egir_placement;
+    EgirPlacementUnit support;
+    support.entity = { "Ranged", "Ranged", { 5, 2 }, 'N', false, 1, EgirIntent::ProtectedSupport, 100, 1 };
+    support.deployment.id = support.entity.id;
+    support.deployment.cell = support.entity.cell;
+    support.deployment.facing = support.entity.facing;
+    support.deployment.damage_output = true;
+    support.deployment.range_known = true;
+    support.deployment.local_range = { { 2, 0 } };
+    support.deployment.placement_cells = { { 5, 2 }, { 6, 4 } };
+    egir_with_ranged_support.push_back(support);
+    const auto ranged_plan = plan_egir_formation(egir_with_ranged_support, egir_request);
+    assert(ranged_plan.found && ranged_plan.chain == egir_target.chain);
+    assert(ranged_plan.units.back().cell == support.deployment.cell);
+    assert(ranged_plan.units.back().facing == 'S');
+    assert(range_covers(ranged_plan.units.back(), { 5, 4 }));
     // Current failure: a dollkeeper relay outranked Ghost, leaving Ghost at
     // the red entrance. An explicit head prefix must survive that priority
     // conflict, extend beyond the first three, and refuse an unsafe fallback.
@@ -537,6 +2014,19 @@ int main()
     duplicate_skadi.entity.id = duplicate_skadi.deployment.id = "Skadi-copy";
     duplicate_skadi.entity.cell = duplicate_skadi.deployment.cell = { 7, 4 };
     fixed_duplicate_egir.push_back(duplicate_skadi);
+    const DeploymentStep face_copy { DeploymentStepKind::Face, "Skadi-copy", "", { 7, 4 }, { 7, 4 }, 'N' };
+    const auto physical_face = egir_field_step(face_copy, fixed_duplicate_egir);
+    assert(physical_face && physical_face->unit == "Skadi" && physical_face->from == duplicate_skadi.entity.cell);
+    auto wrong_copy = face_copy;
+    wrong_copy.from = wrong_copy.to = fixed_duplicate_egir[2].entity.cell;
+    assert(!egir_field_step(wrong_copy, fixed_duplicate_egir));
+    auto move_copy = face_copy;
+    move_copy.kind = DeploymentStepKind::Move;
+    move_copy.to = { 6, 4 };
+    assert(!egir_field_step(move_copy, fixed_duplicate_egir));
+    const DeploymentStep swap_into_copy { DeploymentStepKind::Swap, "Ghost", "Skadi-copy", { 3, 4 }, { 7, 4 }, 'E' };
+    assert(!egir_field_step(swap_into_copy, fixed_duplicate_egir));
+
     auto fixed_request = ordered_request;
     fixed_request.defended_chain_prefix.clear();
     assert(append_egir_defended_member(fixed_request.defended_chain_prefix, fixed_duplicate_egir, "Ghost", { 2, 4 }));
@@ -671,6 +2161,66 @@ int main()
     egir_boss.boss_cells = { { 7, 4 } };
     const auto egir_boss_target = plan_egir_formation(egir_placement, egir_boss);
     assert(egir_boss_target.found && range_covers(egir_boss_target.units.front(), { 7, 4 }));
+    // A stationary boss can favor keeping a fast attacker over passing its
+    // slightly higher attack stat to the head. Both layouts have two attackers.
+    auto weighted_head = egir_placement[0];
+    weighted_head.entity.cell = weighted_head.deployment.cell = { 5, 4 };
+    weighted_head.entity.facing = weighted_head.deployment.facing = 'E';
+    weighted_head.deployment.placement_cells = { { 5, 4 } };
+    weighted_head.required_facing = 'E';
+    auto fast_relay = egir_placement[1];
+    fast_relay.entity.cell = fast_relay.deployment.cell = { 6, 4 };
+    fast_relay.entity.facing = fast_relay.deployment.facing = 'N';
+    fast_relay.entity.base_attack = 450;
+    fast_relay.deployment.placement_cells = { { 6, 4 }, { 7, 4 } };
+    fast_relay.deployment.local_range = { { 0, 0 } };
+    fast_relay.required_facing = 'N';
+    auto slow_relay = egir_placement[2];
+    slow_relay.entity.cell = slow_relay.deployment.cell = { 7, 4 };
+    slow_relay.entity.facing = slow_relay.deployment.facing = 'N';
+    slow_relay.entity.base_attack = 420;
+    slow_relay.deployment.placement_cells = fast_relay.deployment.placement_cells;
+    slow_relay.deployment.local_range = fast_relay.deployment.local_range;
+    slow_relay.required_facing = 'N';
+    auto weighted_boss = egir_boss;
+    weighted_boss.boss_cells = { { 6, 4 }, { 7, 4 } };
+    const auto unweighted_plan =
+        plan_egir_core_chain({ weighted_head, fast_relay, slow_relay }, weighted_boss, weighted_head.entity.id);
+    assert(unweighted_plan.found && unweighted_plan.chain.back() == fast_relay.entity.id);
+    assert(unweighted_plan.stationary_boss_basic_attack_weight == 0.0);
+    weighted_head.deployment.basic_attack_weight = 100;
+    fast_relay.deployment.basic_attack_weight = 450;
+    slow_relay.deployment.basic_attack_weight = 105;
+    const auto weighted_plan =
+        plan_egir_core_chain({ weighted_head, fast_relay, slow_relay }, weighted_boss, weighted_head.entity.id);
+    assert(weighted_plan.found && weighted_plan.chain.back() == slow_relay.entity.id);
+    assert(weighted_plan.boss_opening_surviving_attackers == unweighted_plan.boss_opening_surviving_attackers);
+    assert(std::abs(weighted_plan.stationary_boss_basic_attack_weight - 970.0) < 0.001);
+
+    // N12 hidden Cocoon: the head faces west from the western edge of the
+    // projected footprint. Its own cell overlaps, but only an east-facing
+    // attack extends toward the estimated spawn in this row.
+    auto hidden_head = weighted_head;
+    hidden_head.entity.cell = hidden_head.deployment.cell = { 8, 3 };
+    hidden_head.entity.facing = hidden_head.deployment.facing = 'W';
+    hidden_head.deployment.placement_cells = { { 8, 3 } };
+    hidden_head.deployment.local_range = { { 0, 0 }, { 1, 0 } };
+    hidden_head.required_facing.reset();
+    auto hidden_relay = fast_relay;
+    hidden_relay.entity.cell = hidden_relay.deployment.cell = { 7, 3 };
+    hidden_relay.deployment.placement_cells = { { 7, 3 }, { 9, 3 } };
+    auto hidden_cocoon = egir_boss;
+    hidden_cocoon.boss_cells = estimate_five_by_three_boss_footprint({ 10, 3 });
+    hidden_cocoon.estimated_stationary_boss_spawn = { { 10, 3 } };
+    const auto hidden_forward_plan = plan_egir_formation({ hidden_head, hidden_relay }, hidden_cocoon);
+    assert(hidden_forward_plan.found && hidden_forward_plan.core == hidden_head.entity.id &&
+           hidden_forward_plan.boss_core_early_basic_attack);
+    assert(hidden_forward_plan.units.front().facing == 'E' && range_covers(hidden_forward_plan.units.front(), { 9, 3 }));
+    hidden_head.required_facing = 'W';
+    const auto overlap_only = plan_egir_formation({ hidden_head, hidden_relay }, hidden_cocoon);
+    assert(overlap_only.found && !overlap_only.boss_core_early_basic_attack);
+    assert(overlap_only.boss_opening_surviving_attackers == 1);
+
     auto egir_with_protected_output = egir_placement;
     auto boss_support = side_source;
     boss_support.entity.egir_member = false;
@@ -726,6 +2276,8 @@ int main()
     const auto complementary_plan =
         plan_egir_core_chain({ route_head, route_relay, route_support }, complementary_route, "Ghost");
     assert(complementary_plan.found && complementary_plan.units.back().facing == 'E');
+    assert(egir_marked_for_consumption(complementary_plan.conditional_consumption, route_relay.entity.id));
+    assert(!egir_marked_for_consumption(complementary_plan.conditional_consumption, route_support.entity.id));
     assert(complementary_plan.boss_core_movement_waypoints == 1);
     assert(complementary_plan.boss_surviving_attackers_movement_waypoints == 2);
     assert(complementary_plan.conditional_consumption.victims.size() == 1);
@@ -773,6 +2325,8 @@ int main()
     assert(season_basic_attack_weight(basic_weight_fixture, "band_evolve", true) == 500);
     const auto ursus_bonus = season_primary_damage_bonuses("乌萨斯", 168);
     assert(ursus_bonus.attack_basis_points == 16'100);
+    verify_boss_native_replacement_damage();
+    verify_estimated_stationary_boss_coverage();
     assert(season_primary_damage_bonuses("炎", 126).attack_basis_points == 13'640);
     assert(season_primary_damage_bonuses("乌萨斯", -1).attack_basis_points == 0);
     assert(season_primary_damage_bonuses("乌萨斯", 1000).attack_basis_points == 0);
@@ -794,6 +2348,15 @@ int main()
     assert(season_primary_damage_bonuses("卡西米尔", 20, 4).attack_basis_points == 7000);
     assert(season_primary_damage_bonuses("卡西米尔", 999, 8).attack_basis_points == 16'000);
     assert(season_primary_damage_bonuses("卡西米尔", 20, 9).attack_basis_points == 0);
+    const auto victoria_bonus = season_victoria_damage_bonuses(129, 3, 1);
+    assert(victoria_bonus.attack_basis_points == 0 && victoria_bonus.outgoing_damage_basis_points == 12'820);
+    assert(season_basic_attack_weight(basic_weight_fixture, "", false, victoria_bonus) == 1141);
+    const auto victoria_six = season_victoria_damage_bonuses(129, 6, 2);
+    assert(victoria_six.attack_basis_points == 8000 && victoria_six.outgoing_damage_basis_points == 12'820);
+    assert(season_victoria_damage_bonuses(129, 5, 2).attack_basis_points == 0);
+    assert(season_victoria_damage_bonuses(129, 6, 0).outgoing_damage_basis_points == 0);
+    assert(season_victoria_damage_bonuses(129, 2, 1).outgoing_damage_basis_points == 0);
+    assert(season_victoria_damage_bonuses(-1, 3, 1).outgoing_damage_basis_points == 0);
     assert(season_basic_attack_weight(basic_weight_fixture, "band_evolve", true, kjerag_bonus) == 625);
     basic_weight_fixture.attack = 400;
     assert(season_basic_attack_weight(basic_weight_fixture, "band_weakness", true, kjerag_bonus) == 336);
@@ -982,6 +2545,51 @@ int main()
     assert(!advertised_boss_family({ { "假想敌：管", .89, 1000, 370 } }));
     assert(!advertised_boss_family({ { "假想敌：管", .99, 100, 370 } }));
     assert(!advertised_boss_family({ { "假想敌：管", .99, 1000, 370 }, { "假想敌：铳", .99, 1000, 400 } }));
+    // N12 R14 enemy details show a normal leader and explanatory hidden-core text.
+    const std::vector<TextObservation> fin_preview { { "休息一下", .99, 631, 25 },
+                                                     { "领袖", .98, 800, 85 },
+                                                     { "假想敌：鳍", .99, 862, 122 },
+                                                     { "隐秘核心", .99, 874, 277 } };
+    assert(enemy_preview_boss_family(fin_preview) == "假想敌：鳍");
+    assert(!enemy_preview_round(fin_preview));
+    auto numbered_preview = fin_preview;
+    numbered_preview.push_back({ "回合", .99, 448, 25 });
+    numbered_preview.push_back({ "14", .99, 489, 23 });
+    const auto normal_preview_round = enemy_preview_round(numbered_preview);
+    assert(normal_preview_round && normal_preview_round->number == 14 && !normal_preview_round->hidden);
+    auto conflicting_preview = numbered_preview;
+    conflicting_preview.push_back({ "11", .96, 506, 23 });
+    assert(!enemy_preview_round(conflicting_preview));
+    auto misplaced_preview = numbered_preview;
+    misplaced_preview.back().x = 700;
+    assert(!enemy_preview_round(misplaced_preview));
+    auto hidden_preview = numbered_preview;
+    hidden_preview.back().text = "??";
+    assert(!enemy_preview_round(hidden_preview));
+    hidden_preview.push_back({ "规程等级12", .95, 110, 25 });
+    const auto hidden_preview_round = enemy_preview_round(hidden_preview);
+    assert(hidden_preview_round && hidden_preview_round->number == HiddenCoreRound && hidden_preview_round->hidden);
+    hidden_preview.push_back({ "15", .99, 489, 23 });
+    assert(!enemy_preview_round(hidden_preview));
+    numbered_preview.back().text = "15";
+    const auto numbered_fifteenth = enemy_preview_round(numbered_preview);
+    assert(numbered_fifteenth && numbered_fifteenth->number == HiddenCoreRound && !numbered_fifteenth->hidden);
+    auto split_preview = fin_preview;
+    split_preview[2].text = "假想敌";
+    split_preview.push_back({ "：鳍", .99, 919, 124 });
+    assert(enemy_preview_boss_family(split_preview) == "假想敌：鳍");
+    auto ordinary_preview = fin_preview;
+    ordinary_preview[1].text = "精英";
+    assert(!enemy_preview_boss_family(ordinary_preview));
+    auto boss_mentioned_in_description = fin_preview;
+    boss_mentioned_in_description[2].y = 300;
+    assert(!enemy_preview_boss_family(boss_mentioned_in_description));
+    auto ambiguous_preview = fin_preview;
+    ambiguous_preview.push_back({ "假想敌：管", .99, 970, 124 });
+    assert(!enemy_preview_boss_family(ambiguous_preview));
+    auto wrong_view = fin_preview;
+    wrong_view[0].text = "作战结束";
+    assert(!enemy_preview_boss_family(wrong_view));
     const auto pipe_boss = boss_objective("假想敌：管", { 2, 4 }, 14);
     assert(pipe_boss.known && pipe_boss.stationary_route && !pipe_boss.variant_known);
     assert((pipe_boss.possible_cells == std::vector<BoardCell> { { 9, 3 }, { 10, 3 } }));
@@ -1108,6 +2716,214 @@ int main()
     const auto compact_sequence = sequence_deployment(isolated_reserve, compact_plan.units);
     assert(compact_sequence.steps.size() == 1 && deployment_change_worth_input(compact_plan, compact_sequence));
 
+    // Keep a two-block gate fallback behind an established frontline after
+    // a leak, even where advancing that backup would improve local support.
+    assert(initial_overflow.lanes.front().has_gate_reserve);
+    assert(!initial_overflow.lanes.front().has_single_block_gate_guard);
+    const auto hold_gate = [&](const auto& units) {
+        return propose_deployment(
+            units,
+            overflow_lane,
+            overflow_cells,
+            1000,
+            {},
+            {},
+            {},
+            {},
+            2,
+            {},
+            true,
+            {},
+            {},
+            true);
+    };
+    const auto fallback_held = hold_gate(isolated_reserve);
+    assert(fallback_held.units[1].cell == distant_intercept && !fallback_held.gate_reserve_acquired);
+    assert(!review_deployment(compact_plan.units, overflow_lane, overflow_cells).lanes.front().has_gate_reserve);
+    const auto fallback_acquired = hold_gate(compact_plan.units);
+    assert(fallback_acquired.units[1].cell == distant_intercept && fallback_acquired.gate_reserve_acquired);
+    assert(deployment_change_worth_input(
+        fallback_acquired,
+        sequence_deployment(compact_plan.units, fallback_acquired.units)));
+
+    auto weak_gate_reserve = compact_plan.units;
+    weak_gate_reserve[1].block_count = 1;
+    const auto weak_gate_review = review_deployment(weak_gate_reserve, overflow_lane, overflow_cells);
+    assert(weak_gate_review.lanes.front().has_supported_reserve);
+    assert(weak_gate_review.lanes.front().supported_reserve_block_capacity == 1);
+    assert(
+        review_deployment(compact_plan.units, overflow_lane, overflow_cells)
+            .lanes.front()
+            .supported_reserve_block_capacity == 2);
+    // A verified one-block operator holds the final tile, leaving the
+    // three-block operator at the first contact.
+    auto gate_board = compact_plan.units;
+    gate_board[1].block_count = 1;
+    const auto favor_old_reserve_position = [&](const auto& candidate) {
+        return candidate[1].cell == nearby_intercept ? 1200 : 0;
+    };
+    const auto gate_plan = propose_deployment(
+        gate_board,
+        overflow_lane,
+        overflow_cells,
+        1000,
+        {},
+        {},
+        {},
+        favor_old_reserve_position,
+        1,
+        {},
+        true);
+    assert(gate_plan.gate_guard_lanes_improvement == 1);
+    assert(gate_plan.units[0].cell == choke.cell && gate_plan.units[1].cell == distant_intercept);
+    const auto gate_sequence = sequence_deployment(gate_board, gate_plan.units);
+    assert(gate_sequence.steps.size() == 1 && deployment_change_worth_input(gate_plan, gate_sequence));
+    const auto guarded_gate_review = review_deployment(gate_plan.units, overflow_lane, overflow_cells);
+    assert(guarded_gate_review.lanes.front().has_single_block_gate_guard);
+    assert(guarded_gate_review.lanes.front().nominal_gate_guard_cell == distant_intercept);
+    const auto unguarded_gate_review = review_deployment(gate_board, overflow_lane, overflow_cells);
+    assert(replacement_first_gate_guard_value(unguarded_gate_review, guarded_gate_review) == 1500);
+    assert(replacement_first_gate_guard_value(guarded_gate_review, guarded_gate_review) == 0);
+    // A one-block replacement can take an occupied backup position, then
+    // move to the empty exit approach with the original frontline intact.
+    const auto projected_gate_value = [&](const auto& units, const auto& ground_cells) {
+        return replacement_vacant_gate_guard_value(
+            unguarded_gate_review,
+            review_deployment(units, overflow_lane, overflow_cells),
+            units,
+            overflow_lane,
+            overflow_cells,
+            ground_cells);
+    };
+    assert(projected_gate_value(gate_board, overflow_cells) == 1500);
+    assert(projected_gate_value(gate_board, std::vector<BoardCell> { nearby_intercept }) == 0);
+    auto immovable_gate_candidate = gate_board;
+    immovable_gate_candidate[1].movable = false;
+    assert(projected_gate_value(immovable_gate_candidate, overflow_cells) == 0);
+    assert(projected_gate_value(compact_plan.units, overflow_cells) == 0);
+    auto weakened_gate_review = guarded_gate_review;
+    --weakened_gate_review.balanced_block_capacity;
+    assert(replacement_first_gate_guard_value(unguarded_gate_review, weakened_gate_review) == 0);
+    auto only_gate_blocker = gate_plan.units;
+    only_gate_blocker.erase(only_gate_blocker.begin());
+    assert(
+        !review_deployment(only_gate_blocker, overflow_lane, overflow_cells).lanes.front().has_single_block_gate_guard);
+    auto mobile_gate_guard = gate_plan.units;
+    mobile_gate_guard[1].holds_position = false;
+    assert(
+        !review_deployment(mobile_gate_guard, overflow_lane, overflow_cells).lanes.front().has_single_block_gate_guard);
+    const auto gate_boss_plan =
+        propose_deployment(gate_board, overflow_lane, overflow_cells, 1000, {}, { { 8, 0 } }, {}, {}, 1, {}, true);
+    assert(gate_boss_plan.gate_guard_lanes_improvement == 0);
+    assert(gate_boss_plan.units[1].cell == nearby_intercept);
+
+    {
+        const std::vector<DeploymentLane> lanes {
+            { "ground", { { 8, 4 }, { 7, 4 }, { 6, 4 }, { 5, 4 }, { 4, 4 }, { 3, 4 }, { 2, 4 } } }
+        };
+        const std::vector<BoardCell> legal { { 3, 4 }, { 4, 4 }, { 6, 4 }, { 4, 3 } };
+        const std::vector<DeploymentUnit> field {
+            { .id = "frontline",
+              .cell = { 4, 4 },
+              .block_count = 3,
+              .frontline = true,
+              .placement_cells = { { 4, 4 }, { 6, 4 } } },
+            { .id = "gate",
+              .cell = { 3, 4 },
+              .block_count = 1,
+              .frontline = true,
+              .placement_cells = { { 3, 4 } },
+              .movable = false },
+            { .id = "support", .cell = { 4, 3 }, .placement_cells = { { 4, 3 } }, .movable = false }
+        };
+        const auto staggered = propose_deployment(field, lanes, legal, 128, {}, {}, {}, {}, 1, {}, true, {}, {}, true);
+        assert(staggered.input_complete && staggered.units[0].cell == BoardCell(6, 4));
+        assert(staggered.units[1].cell == field[1].cell && staggered.ground_splash_backup_improvement == 1);
+        assert(review_deployment(staggered.units, lanes, legal).lanes.front().has_single_block_gate_guard);
+        assert(deployment_change_worth_input(staggered, sequence_deployment(field, staggered.units)));
+    }
+
+    // N12 m06: Lappland's chevron was obscured at the blue gate, but Fang
+    // could take the tile while Lappland joined the established front.
+    auto occupied_gate = gate_board;
+    occupied_gate[1].id = "历阵锐枪芬";
+    occupied_gate.push_back(
+        { .id = "拉普兰德",
+          .cell = distant_intercept,
+          .block_count = 2,
+          .frontline = true,
+          .placement_cells = { distant_intercept, nearby_intercept },
+          .facing_known = false });
+    const auto swap_gate = [&](int inputs) {
+        return propose_deployment(occupied_gate, overflow_lane, overflow_cells, 1000, {}, {}, {}, {}, inputs, {}, true);
+    };
+    const auto gate_swap = swap_gate(2);
+    const auto gate_swap_inputs = sequence_deployment(occupied_gate, gate_swap.units);
+    assert(gate_swap.gate_guard_lanes_improvement == 1);
+    assert(gate_swap.units[0].cell == choke.cell && gate_swap.units[1].cell == distant_intercept);
+    assert(gate_swap.units.back().cell == nearby_intercept && gate_swap.units.back().facing_known);
+    assert(gate_swap_inputs.steps.size() == 2 && gate_swap_inputs.steps[0].kind == DeploymentStepKind::Swap);
+    assert(gate_swap_inputs.steps[1].kind == DeploymentStepKind::Face);
+    assert(deployment_change_worth_input(gate_swap, gate_swap_inputs));
+    assert(swap_gate(1).gate_guard_lanes_improvement == 0);
+    occupied_gate.back().movable = false;
+    assert(swap_gate(2).gate_guard_lanes_improvement == 0);
+
+    // Moving a medic off the gate and a blocker onto it needs both turns.
+    // Either half of the swap would lose verified healing or flight coverage.
+    {
+        const BoardCell support_cell { 4, 1 };
+        const std::vector<DeploymentUnit> field { choke,
+                                                  { .id = "Gate guard",
+                                                    .cell = support_cell,
+                                                    .facing = 'N',
+                                                    .block_count = 1,
+                                                    .frontline = true,
+                                                    .damage_output = true,
+                                                    .range_known = true,
+                                                    .local_range = { { 1, 0 } },
+                                                    .placement_cells = { support_cell, distant_intercept },
+                                                    .can_attack_air = true },
+                                                  { .id = "Gate medic",
+                                                    .cell = distant_intercept,
+                                                    .healer = true,
+                                                    .range_known = true,
+                                                    .local_range = { { 4, 0 }, { -1, 2 } },
+                                                    .placement_cells = { distant_intercept, support_cell } } };
+        const std::vector<BoardCell> legal { choke.cell, support_cell, distant_intercept };
+        const std::array<BoardCell, 4> flight { BoardCell { 5, 0 }, { 4, 0 }, { 3, 0 }, { 1, 0 } };
+        const AirRoutes air_routes { flight };
+        const auto propose_guard = [&](int inputs) {
+            return propose_deployment(
+                field,
+                overflow_lane,
+                legal,
+                256,
+                {},
+                {},
+                {},
+                {},
+                inputs,
+                {},
+                true,
+                {},
+                air_routes);
+        };
+        assert(review_air_routes(field, air_routes).uncovered_exits == 0);
+        assert(!review_deployment(field, overflow_lane, legal).lanes.front().healers.empty());
+        assert(propose_guard(1).gate_guard_lanes_improvement == 0);
+        const auto proposal = propose_guard(2);
+        assert(proposal.gate_guard_lanes_improvement == 1);
+        assert(proposal.units[0].cell == choke.cell);
+        assert(proposal.units[1].cell == distant_intercept && proposal.units[1].facing == 'E');
+        assert(proposal.units[2].cell == support_cell && proposal.units[2].facing == 'S');
+        assert(review_air_routes(proposal.units, air_routes).uncovered_exits == 0);
+        assert(!review_deployment(proposal.units, overflow_lane, legal).lanes.front().healers.empty());
+        const auto sequence = sequence_deployment(field, proposal.units);
+        assert(deployment_input_steps_with_facing_repairs(sequence) == 2);
+        assert(deployment_change_worth_input(proposal, sequence));
+    }
+
     auto unsupported_reserve = compact_plan.units;
     unsupported_reserve[2].local_range = { { 3, 1 } };
     assert(!review_deployment(unsupported_reserve, overflow_lane, overflow_cells).lanes.front().has_supported_reserve);
@@ -1120,6 +2936,57 @@ int main()
     unsupported_reserve = compact_plan.units;
     unsupported_reserve[1].holds_position = false;
     assert(!review_deployment(unsupported_reserve, overflow_lane, overflow_cells).lanes.front().has_supported_reserve);
+    unsupported_reserve = compact_plan.units;
+    unsupported_reserve[3].holds_position = false;
+    assert(!review_deployment(unsupported_reserve, overflow_lane, overflow_cells).lanes.front().has_supported_reserve);
+    unsupported_reserve[0].damage_output = true;
+    unsupported_reserve[0].range_known = true;
+    unsupported_reserve[0].local_range = { { 0, 0 }, { -2, 0 } };
+    assert(!review_deployment(unsupported_reserve, overflow_lane, overflow_cells).lanes.front().has_supported_reserve);
+    unsupported_reserve[3].holds_position = true;
+    assert(review_deployment(unsupported_reserve, overflow_lane, overflow_cells).lanes.front().has_supported_reserve);
+    // The m10 N12 R12 board met static constraints with only one blocker
+    // per ingress. Trial the already-owned elite Estelle as a shared reserve.
+    const auto m10_round12 = terrain_layout_model("m10");
+    assert(m10_round12 && m10_round12->lanes.size() == 2);
+    verify_recorded_regular_wave_defence();
+    verify_regulation_air_route_geometry();
+    const auto season_unit = [](const std::string& name, BoardCell cell, char facing, PlacementRole role, bool elite) {
+        const auto stats = season_combat_stats(name, elite);
+        assert(stats);
+        return DeploymentUnit { .id = name,
+                                .cell = cell,
+                                .facing = facing,
+                                .block_count = stats->block_count,
+                                .frontline = role == PlacementRole::Frontline,
+                                .damage_output = role != PlacementRole::Healer,
+                                .healer = role == PlacementRole::Healer,
+                                .range_known = true,
+                                .local_range = { stats->basic_range.begin(), stats->basic_range.end() } };
+    };
+    std::vector<DeploymentUnit> m10_formation {
+        season_unit("伊桑", { 5, 3 }, 'N', PlacementRole::Ranged, false),
+        season_unit("卡涅利安", { 3, 4 }, 'E', PlacementRole::Ranged, false),
+        season_unit("地灵", { 5, 2 }, 'S', PlacementRole::Ranged, false),
+        season_unit("森蚺", { 4, 2 }, 'E', PlacementRole::Frontline, false),
+        season_unit("泡泡", { 6, 4 }, 'E', PlacementRole::Frontline, true),
+        season_unit("瑰盐", { 4, 3 }, 'E', PlacementRole::Healer, false),
+        season_unit("空弦", { 5, 4 }, 'N', PlacementRole::Ranged, false),
+        season_unit("鸿雪", { 4, 4 }, 'E', PlacementRole::Ranged, false),
+    };
+    const auto m10_before = review_deployment(m10_formation, m10_round12->lanes, m10_round12->buildable);
+    assert(
+        m10_before.static_constraints_met && !m10_before.lanes[0].has_supported_reserve &&
+        !m10_before.lanes[1].has_supported_reserve);
+    auto estelle_reserve = season_unit("艾丝黛尔", { 5, 4 }, 'E', PlacementRole::Frontline, true);
+    estelle_reserve.facing_known = false;
+    estelle_reserve.range_known = false;
+    estelle_reserve.damage_output = false;
+    m10_formation[6] = std::move(estelle_reserve);
+    const auto m10_after = review_deployment(m10_formation, m10_round12->lanes, m10_round12->buildable);
+    assert(m10_after.complete && m10_after.lanes[1].blocker == "泡泡");
+    assert(m10_after.lanes[1].has_supported_reserve && !m10_after.lanes[1].healers.empty());
+    assert(m10_after.lanes[0].first_block_capacity == m10_before.lanes[0].first_block_capacity);
     const auto boss_without_overflow_priority = propose_deployment(
         isolated_reserve,
         overflow_lane,
@@ -1133,7 +3000,13 @@ int main()
         {},
         true);
     assert(boss_without_overflow_priority.supported_reserve_lanes_improvement == 0);
-    assert(boss_without_overflow_priority.units[1].cell == distant_intercept);
+    // Boss placement can move the idle blocker out of the blue-gate area
+    // without awarding points for an ordinary-wave reserve line.
+    assert(boss_without_overflow_priority.units[1].cell == nearby_intercept);
+    const std::vector<BoardCell> overflow_boss_cells { { 8, 0 } };
+    assert(
+        stationary_boss_attack_weight(boss_without_overflow_priority.units, overflow_boss_cells) >=
+        stationary_boss_attack_weight(isolated_reserve, overflow_boss_cells));
 
     {
         const std::vector<BoardCell> cells { { 3, 0 }, { 2, 0 }, { 1, 0 }, { 2, 1 } };
@@ -1163,6 +3036,78 @@ int main()
         assert(junction_plan.blocking_capacity_improvement == 0);
         assert(junction_plan.units[1].cell == weedy.cell);
         assert(deployment_change_worth_input(junction_plan, sequence_deployment(start, junction_plan.units)));
+    }
+
+    {
+        const std::vector<BoardCell> cells { { 4, 0 }, { 3, 0 }, { 2, 0 }, { 1, 1 }, { 3, 1 } };
+        const std::vector<DeploymentLane> lanes {
+            { "approach", { { 5, 0 }, { 4, 0 }, { 3, 0 }, { 2, 0 }, { 1, 0 }, { 0, 0 } }, 1, 1 }
+        };
+        DeploymentUnit existing { .id = "野鬃", .cell = { 3, 0 }, .block_count = 1, .frontline = true };
+        DeploymentUnit incoming {
+            .id = "拜松",
+            .cell = { 2, 0 },
+            .block_count = 3,
+            .frontline = true,
+            .placement_cells = { { 2, 0 }, { 3, 0 }, { 4, 0 } },
+        };
+        const auto contact = propose_initial_deployment({ existing }, incoming, lanes, cells);
+        assert(contact.input_complete && contact.improved && contact.first_block_capacity_improvement == 2);
+        assert(contact.units.front().cell == existing.cell && contact.units.front().facing == existing.facing);
+        assert((contact.units.back().cell == BoardCell { 4, 0 }));
+
+        incoming.id = existing.id;
+        const auto second_copy = propose_initial_deployment({ existing }, incoming, lanes, cells);
+        assert(second_copy.input_complete && second_copy.improved);
+        assert(second_copy.units.front().id == existing.id && second_copy.units.back().id != existing.id);
+        assert(second_copy.units.back().cell == contact.units.back().cell);
+
+        const DeploymentUnit damage {
+            .id = "卡达",
+            .cell = { 1, 1 },
+            .damage_output = true,
+            .range_known = true,
+            .local_range = { { 1, 1 } },
+            .placement_cells = { { 1, 1 }, { 3, 1 } },
+            .basic_attack_weight = 300,
+        };
+        const auto covered = propose_initial_deployment(contact.units, damage, lanes, cells);
+        assert(covered.input_complete && covered.improved && covered.weakest_lane_attack_weight_improvement > 0);
+        assert(covered.units[0].cell == existing.cell && covered.units[1].cell == contact.units.back().cell);
+        assert((covered.units.back().cell == BoardCell { 3, 1 }));
+
+        // No blocker or healer is present on a caster-only opening board.
+        auto lone_caster = damage;
+        lone_caster.facing = 'W';
+        const auto undefended = review_deployment({ lone_caster }, lanes, cells);
+        assert(undefended.complete && !undefended.static_constraints_met);
+        assert(undefended.lanes.front().blocker.empty() && undefended.weakest_lane_attack_weight == 0);
+        const auto caster_opening = propose_initial_deployment({}, lone_caster, lanes, cells);
+        assert(caster_opening.input_complete && caster_opening.improved);
+        assert(caster_opening.weakest_lane_attack_weight_improvement > 0);
+        const auto firing_approach = review_deployment(caster_opening.units, lanes, cells);
+        assert(firing_approach.lanes.front().blocker.empty() && !firing_approach.static_constraints_met);
+        assert(firing_approach.weakest_lane_attack_weight > 0);
+        assert(firing_approach.lanes.front().damage_support == std::vector<std::string> { "卡达" });
+
+        // N12 m03 R1 could only afford two copies of Indigo from the shop's attackers.
+        const auto caster_map = terrain_layout_model("m03");
+        const auto indigo_stats = season_combat_stats("深靛", false);
+        assert(caster_map && indigo_stats);
+        const auto caster_lanes = active_preparation_lanes(*caster_map, 1);
+        const DeploymentUnit upper_indigo {
+            .id = "深靛",
+            .cell = { 6, 1 },
+            .facing = 'S',
+            .damage_output = true,
+            .range_known = true,
+            .local_range = { indigo_stats->basic_range.begin(), indigo_stats->basic_range.end() },
+            .placement_cells = { { 6, 1 }, { 4, 4 } },
+            .basic_attack_weight = season_basic_attack_weight(*indigo_stats, "band_fang", false),
+        };
+        const auto indigo_plan = propose_initial_deployment({}, upper_indigo, caster_lanes, caster_map->buildable);
+        assert(indigo_plan.input_complete && indigo_plan.improved);
+        assert((indigo_plan.units.back().cell == BoardCell { 4, 4 }) && indigo_plan.units.back().facing == 'E');
     }
 
     std::vector<EgirEntity> egir_chain {
@@ -1236,15 +3181,19 @@ int main()
     const std::vector<TextObservation> settling_bench_title { { "至简", .821679, 13, 182 },
                                                               { "X", .919717, 63, 218 },
                                                               { "LV1", .931393, 93, 216 } };
-    assert(bench_replacement_title_needs_settle(settling_bench_title, "至简"));
+    assert(bench_title_needs_settle(settling_bench_title, "至简"));
+    // Random recruitment knows the catalogue, but has no expected bench title.
+    assert(bench_title_needs_settle(settling_bench_title, {}, { "至简", "折桠" }));
+    assert(!bench_title_needs_settle(settling_bench_title, {}, { "折桠" }));
+    assert(!bench_title_needs_settle(settling_bench_title, "折桠", { "至简" }));
     // Actual D4 R4 held field title. The first read warrants resampling
     // the held panel but does not authorize a swap by itself.
     const std::vector<TextObservation> settling_held_bison { { "拜松", .881764, 13, 183 } };
     assert(!operator_panel_identity(settling_held_bison, { "拜松" }));
-    assert(bench_replacement_title_needs_settle(settling_held_bison, "拜松"));
-    assert(!bench_replacement_title_needs_settle(settling_held_bison, "深靛"));
-    assert(!bench_replacement_title_needs_settle(settling_bench_title, "折桠"));
-    assert(!bench_replacement_title_needs_settle({ { "至简", .821679, 13, 700 } }, "至简"));
+    assert(bench_title_needs_settle(settling_held_bison, "拜松"));
+    assert(!bench_title_needs_settle(settling_held_bison, "深靛"));
+    assert(!bench_title_needs_settle(settling_bench_title, "折桠"));
+    assert(!bench_title_needs_settle({ { "至简", .821679, 13, 700 } }, "至简"));
     assert(!operator_panel_identity(settling_bench_title, { "至简" }));
     assert(operator_panel_identity({ { "至简", .938272, 13, 183 } }, { "至简" }) == "至简");
     const TextObservation full_bench_toast { "干员已满，无法继续调度干员", .98, 495, 490 };
@@ -1254,6 +3203,16 @@ int main()
     const TextObservation full_equipment_toast { "装备已满，无法继续购买装备", .98, 506, 489 };
     assert(equipment_capacity_warning(full_equipment_toast));
     assert(!bench_capacity_warning(full_equipment_toast));
+    const std::string overflow_message = "当前存在无法放置的单位，在休整期结束时将被清空";
+    assert(bench_overflow_warning({ overflow_message, .99, 454, 491 }));
+    assert(bench_overflow_warning({ overflow_message, .99, 453, 663 }));
+    assert(bench_overflow_warning({ "当前存在无法放置的单位，", .999847, 453, 491 }));
+    assert(!bench_overflow_warning({ "当前存在无法放置的单位，", .90, 453, 491 }));
+    assert(!bench_overflow_warning({ "当前存在无法放置的单位，", .999847, 453, 570 }));
+    assert(!bench_overflow_warning({ overflow_message, .80, 454, 491 }));
+    assert(!bench_overflow_warning({ overflow_message, .99, 454, 570 }));
+    assert(!bench_overflow_warning(full_bench_toast));
+    assert(!bench_capacity_warning({ overflow_message, .99, 454, 491 }));
     assert(!equipment_capacity_warning(full_bench_toast));
     assert(!equipment_capacity_warning({ full_equipment_toast.text, .98, 506, 654 }));
     const TextObservation shared_purchase_toast { "整备区已达上限，无法完成购买", .999900, 532, 489 };
@@ -1299,6 +3258,12 @@ int main()
     const std::vector<TextObservation> merged_haruka { { "遥M", .731340, 7, 178 }, { "LV 1", .833068, 94, 216 } };
     assert(operator_title_contains_rank_artifact(merged_haruka, "遥"));
     assert(!operator_panel_identity(merged_haruka, { "遥", "余" }));
+    assert(single_operator_title_candidate(merged_haruka, { "遥", "余" }) == "遥");
+    assert(!single_operator_title_candidate(merged_haruka, { "余" }));
+    auto conflicting_haruka = merged_haruka;
+    conflicting_haruka.push_back({ "余", .98, 12, 184 });
+    assert(!single_operator_title_candidate(conflicting_haruka, { "遥", "余" }));
+    assert(!single_operator_title_candidate({ { "遥M", .69, 7, 178 } }, { "遥" }));
     assert(!operator_title_contains_rank_artifact({ { "遥M", .69, 7, 178 } }, "遥"));
     assert(operator_panel_identity({ { "遥", .998723, 12, 182 } }, { "遥", "余" }) == "遥");
     // Same-frame OCR from the R6 held drag successfully read both parts of the name.
@@ -1311,6 +3276,12 @@ int main()
     assert(!operator_title_contains_rank_artifact({ { "余M", .95, 10, 181 }, { "黍", .98, 10, 187 } }, "余"));
     const std::vector<TextObservation> weak_dusk { { "夕", .749195, 12, 181 }, { "LV 1", .836404, 94, 216 } };
     const std::vector<TextObservation> settled_dusk { { "夕", .897747, 14, 182 }, { "LV", .999747, 94, 217 } };
+    assert(!operator_panel_identity(weak_dusk, { "夕", "余" }));
+    assert(!operator_panel_identity(settled_dusk, { "夕", "余" }));
+    assert(single_operator_title_candidate(weak_dusk, { "夕", "余" }) == "夕");
+    assert(single_operator_title_candidate(settled_dusk, { "夕", "余" }) == "夕");
+    assert(!single_operator_title_candidate(weak_dusk, { "余" }));
+    assert(!single_operator_title_candidate({ { "夕", .75, 12, 181 }, { "余", .89, 14, 182 } }, { "夕", "余" }));
     assert(single_operator_title_confidence(weak_dusk, "夕") == .749195);
     assert(single_operator_title_confidence(settled_dusk, "夕") == .897747);
     const auto dusk_title = single_operator_title_confidence(settled_dusk, "夕");
@@ -1410,15 +3381,21 @@ int main()
     assert((bench_source_probe_order({ 700, 780, 860 }) == std::vector<std::size_t> { 0, 1, 2 }));
     assert((bench_source_probe_order({ 842, 923 }, 0) == std::vector<std::size_t> { 0, 1 }));
     assert(bench_source_probe_order({}, 923).empty());
-    assert(replacement_outgoing_identity_trackable(true, 1, 1));
-    assert(replacement_outgoing_identity_trackable(false, 2, 2));
-    assert(!replacement_outgoing_identity_trackable(false, 2, 1));
-    assert(!replacement_outgoing_identity_trackable(true, 2, 2));
-    assert(!replacement_outgoing_identity_trackable(true, 1, 0));
-    assert(!replacement_outgoing_identity_trackable(false, 0, 0));
+    const std::vector<int> n12_round_nine_bench { 358, 438, 519, 600, 681, 761, 842, 923 };
+    const auto recent_inventory_probe = bench_source_probe_order(n12_round_nine_bench, 681);
+    assert(recent_inventory_probe.front() == 4 && recent_inventory_probe.size() == n12_round_nine_bench.size());
     const OwnedOperator double_elite { 2, true, true, OperatorFormCounts { 0, 2 } };
     const OwnedOperator elite_with_spare_initial { 2, true, true, OperatorFormCounts { 1, 1 } };
     const OwnedOperator legacy_unknown_elite_copies { 2, true, true };
+    assert(replacement_outgoing_identity_trackable({ 1, true, true }, 1));
+    assert(replacement_outgoing_identity_trackable({ 2, false, true }, 2));
+    assert(replacement_outgoing_identity_trackable(double_elite, 2));
+    assert(!replacement_outgoing_identity_trackable(double_elite, 1));
+    assert(!replacement_outgoing_identity_trackable(elite_with_spare_initial, 2));
+    assert(!replacement_outgoing_identity_trackable(legacy_unknown_elite_copies, 2));
+    assert(!replacement_outgoing_identity_trackable({ 2, false, true }, 1));
+    assert(!replacement_outgoing_identity_trackable({ 1, true, false }, 0));
+    assert(!replacement_outgoing_identity_trackable({}, 0));
     assert(elite_copy_available_for_replacement(double_elite, 1));
     assert(!elite_copy_available_for_replacement(double_elite, 0));
     assert(!elite_copy_available_for_replacement(double_elite, 2));
@@ -1552,8 +3529,27 @@ int main()
     free_reward_policy.owned = { { "星极", { 1, false, true } } };
     const auto chain_reward = rank_promotion_rewards(free_reward_policy, { "角峰", "星极", "泡泡" }, reward_pacts);
     assert(chain_reward.front().name == "星极");
+    const std::vector<ShopOffer> synthesis_hand { { "薇薇安娜", 0, 2 }, { "艾丽妮", 0, 1 }, { "贝洛内", 0, 0 } };
+    assert(is_promotion_reward_hand(synthesis_hand));
+    auto regular_hand = synthesis_hand;
+    regular_hand[0].price = 4;
+    assert(!is_promotion_reward_hand(regular_hand));
+    regular_hand = synthesis_hand;
+    regular_hand[0].right_slot = 1;
+    assert(!is_promotion_reward_hand(regular_hand));
+    regular_hand = synthesis_hand;
+    regular_hand.push_back({ "奥尔佳", 3, 3 });
+    assert(!is_promotion_reward_hand(regular_hand));
     assert(promotion_reward_starts_chain(free_reward_policy, "星极"));
     assert(!promotion_reward_starts_chain(free_reward_policy, "角峰"));
+    PromotionConfirmationRetry reward_retry;
+    assert(!reward_retry.observe(true));
+    assert(!reward_retry.observe(false));
+    assert(!reward_retry.observe(true));
+    assert(reward_retry.observe(true));
+    assert(reward_retry.used() && !reward_retry.observe(true));
+    assert(!reward_retry.observe(false));
+    assert(!reward_retry.observe(true) && !reward_retry.observe(true));
     assert(promotion_reward_chain_observed(true, true, 3, { "角峰", "星极", "泡泡" }, { "伺夜", "忍冬", "空弦" }));
     assert(!promotion_reward_chain_observed(true, true, 3, { "角峰", "星极", "泡泡" }, { "泡泡", "星极", "角峰" }));
     assert(!promotion_reward_chain_observed(true, false, 3, { "角峰", "星极", "泡泡" }, { "伺夜", "忍冬", "空弦" }));
@@ -1565,6 +3561,67 @@ int main()
     free_reward_policy.dynamic_decision_mode = false;
     assert(rank_promotion_rewards(free_reward_policy, { "角峰", "褐果", "泡泡" }, reward_pacts).front().name == "角峰");
     assert(rank_promotion_rewards(free_reward_policy, { "未知卡", "角峰", "角峰" }, reward_pacts).size() == 1);
+    const auto beacon_pacts = operator_pacts();
+    assert(beacon_reward_name_corroborated("锏", 6, { "卡西米尔", "谢拉格", "莱塔尼亚" }, beacon_pacts));
+    assert(!beacon_reward_name_corroborated("锏", 5, { "卡西米尔", "谢拉格", "莱塔尼亚" }, beacon_pacts));
+    assert(!beacon_reward_name_corroborated("锏", 6, { "卡西米尔" }, beacon_pacts));
+    assert(!beacon_reward_name_corroborated("锏", 6, { "卡西米尔", "叙拉古" }, beacon_pacts));
+    assert(!beacon_reward_name_corroborated("荒芜拉普兰德", 6, { "卡西米尔", "谢拉格", "莱塔尼亚" }, beacon_pacts));
+    PreparationPolicy beacon;
+    beacon.dynamic_decision_mode = true;
+    beacon.primary_pact = "阿戈尔";
+    beacon.owned = { { "塔露拉", { 1, false, false } },
+                     { "克莱门莎", { 1, false, false } },
+                     { "锏", { 2, false, false } } };
+    const std::set<std::string> beacon_bench { "塔露拉", "克莱门莎", "锏" };
+    assert(choose_beacon_recipient(beacon, beacon_bench, reward_pacts)->name == "塔露拉");
+    assert(!choose_beacon_recipient(beacon, { "克莱门莎", "锏" }, reward_pacts));
+    beacon.support_pacts = { "奥术" };
+    assert(!choose_beacon_recipient(beacon, beacon_bench, reward_pacts));
+    beacon.support_pacts.clear();
+    beacon.owned.at("塔露拉").deployed = true;
+    assert(!choose_beacon_recipient(beacon, beacon_bench, reward_pacts));
+    // N12 m03 R8: the bench held an equipped Bison and a Far Sight recruit.
+    // After the planned replacement, Meteor became an eligible recipient.
+    PreparationPolicy fang_beacon;
+    fang_beacon.dynamic_decision_mode = true;
+    fang_beacon.selected_strategy_id = "band_fang";
+    fang_beacon.primary_pact = "莱塔尼亚";
+    fang_beacon.support_pacts = { "远见" };
+    fang_beacon.owned = { { "拜松", { 1, false, false } },
+                          { "渡桥", { 1, false, false } },
+                          { "陨星", { 1, false, true } } };
+    assert(!choose_beacon_recipient(fang_beacon, { "渡桥", "陨星" }, reward_pacts));
+    fang_beacon.owned.at("渡桥").deployed = true;
+    fang_beacon.owned.at("陨星").deployed = false;
+    const auto new_beacon_recipient = choose_beacon_recipient(fang_beacon, { "渡桥", "陨星" }, reward_pacts);
+    assert(new_beacon_recipient && new_beacon_recipient->name == "陨星");
+    // N12 m03 R11: Viviana's level stayed unreadable; the same beacon
+    // could exchange the verified initial Specter instead.
+    PreparationPolicy ursus_beacon;
+    ursus_beacon.dynamic_decision_mode = true;
+    ursus_beacon.primary_pact = "乌萨斯";
+    ursus_beacon.selected_strategy_id = "band_fang";
+    ursus_beacon.round = 11;
+    ursus_beacon.support_pacts = { "突袭" };
+    ursus_beacon.disabled_pacts = {
+        "谢拉格", "叙拉古", "莱塔尼亚", "炎", "维多利亚", "精准", "迅捷", "助力", "奇迹", "不屈",
+    };
+    ursus_beacon.owned = {
+        { "乌啾", { 1, true, true } },    { "塞雷娅", { 1, false, false } },   { "幽灵鲨", { 1, false, false } },
+        { "折桠", { 2, false, true } },   { "泡泡", { 2, false, true } },      { "烈夏", { 1, true, true } },
+        { "瑕光", { 1, false, true } },   { "真理", { 1, true, true } },       { "艾丝黛尔", { 1, true, false } },
+        { "蓝毒", { 1, false, true } },   { "薇薇安娜", { 1, false, false } }, { "褐果", { 1, false, false } },
+        { "赫拉格", { 1, false, true } },
+    };
+    const std::set<std::string> ursus_beacon_bench { "薇薇安娜", "幽灵鲨" };
+    const auto best_ursus_beacon = choose_beacon_recipient(ursus_beacon, ursus_beacon_bench, beacon_pacts);
+    assert(best_ursus_beacon && best_ursus_beacon->name == "薇薇安娜");
+    const auto alternate_ursus_beacon =
+        choose_beacon_recipient(ursus_beacon, ursus_beacon_bench, beacon_pacts, "薇薇安娜");
+    assert(alternate_ursus_beacon && alternate_ursus_beacon->name == "幽灵鲨");
+    const auto only_ursus_beacon = choose_beacon_recipient(ursus_beacon, { "薇薇安娜" }, beacon_pacts, "薇薇安娜");
+    assert(only_ursus_beacon && only_ursus_beacon->name == "薇薇安娜");
     assert(StrategyCatalogue.size() == 61);
     const auto wrapped_bounty_titles = observe_tactical_offers(
         { { "斯·悬赏", .99, 282, 296 },
@@ -1642,9 +3699,11 @@ int main()
     assert(!parse_shop_toggle("请选择奖励"));
     assert(!parse_shop_toggle("干员展开技能"));
     assert(observe_shop_toggle({ "展开口", .837645, 1153, 654 }) == false);
+    assert(observe_shop_toggle({ "《展开", .934216, 1151, 661 }) == false);
     assert(observe_shop_toggle({ "收起 □", .83, 1153, 655 }) == true);
     assert(!observe_shop_toggle({ "展开口", .79, 1153, 654 }));
     assert(!observe_shop_toggle({ "展开口", .99, 900, 654 }));
+    assert(!observe_shop_toggle({ "《展开", .99, 900, 661 }));
     assert(!observe_shop_toggle({ "展开口", .99, 1153, 500 }));
     assert(!observe_shop_toggle({ "请选择奖励", .99, 1153, 654 }));
     assert(observe_shop_freeze({ "解冻", .999827, 1044, 446 }) == true);
@@ -1742,6 +3801,11 @@ int main()
     const auto upgrade_trade =
         choose_bench_capacity_trade(victoria_capacity, 6, { { "水灯心", 3, 4 } }, victoria_field, {});
     assert(upgrade_trade && upgrade_trade->spare_initial == "深巡" && upgrade_trade->purchase.name == "水灯心");
+    auto victoria_boss_capacity = victoria_capacity;
+    victoria_boss_capacity.boss_preparation = true;
+    assert(!choose_bench_capacity_trade(victoria_boss_capacity, 6, { { "水灯心", 3, 4 } }, victoria_field, {}));
+    victoria_boss_capacity.boss_damage_replacement_offers.insert("水灯心");
+    assert(choose_bench_capacity_trade(victoria_boss_capacity, 6, { { "水灯心", 3, 4 } }, victoria_field, {}));
     assert(!choose_bench_capacity_trade(victoria_capacity, 2, { { "水灯心", 3, 4 } }, victoria_field, {}));
     victoria_capacity.full_field_offer_improvements["水灯心"] = 0;
     assert(!choose_bench_capacity_trade(victoria_capacity, 11, { { "水灯心", 3, 4 } }, victoria_field, {}));
@@ -1764,6 +3828,15 @@ int main()
     boss_swap_full.owned.at("慕斯").copies = 1;
     assert(choose_verified_bench_spare_sale(boss_swap_full, verified_bodies, protected_exchange) == "渡桥");
     assert(!choose_verified_bench_spare_sale(boss_swap_full, { { "慕斯", 1 }, { "渡桥", 2 } }, protected_exchange));
+
+    // N12 m09 R14: selling the only benched Lumen broke a material promotion.
+    auto iberia_mimetic = boss_swap_full;
+    iberia_mimetic.primary_pact = "伊比利亚";
+    iberia_mimetic.owned = { { "流明", { 2, false, true } } };
+    const std::map<std::string, int> lumen_on_field { { "流明", 1 } };
+    assert(choose_verified_bench_spare_sale(iberia_mimetic, lumen_on_field, {}) == "流明");
+    iberia_mimetic.mimetic_material_available = true;
+    assert(!choose_verified_bench_spare_sale(iberia_mimetic, lumen_on_field, {}));
 
     auto victoria_support = victoria_full;
     victoria_support.derive_support_pacts = true;
@@ -1955,6 +4028,22 @@ int main()
     coin_only_funding.bench_occupied = 0;
     coin_only_funding.owned.erase("杰克");
     assert(choose_funding_purchase(coin_only_funding, 2, activation_shop, activation_catalog)->deficit == 1);
+    // R10 had two verified Catherine copies, including one on the Victoria field.
+    PreparationPolicy catherine_funding;
+    catherine_funding.dynamic_decision_mode = true;
+    catherine_funding.primary_pact = "维多利亚";
+    catherine_funding.primary_locked_after_activation = true;
+    catherine_funding.shop_level = 5;
+    catherine_funding.round = 10;
+    catherine_funding.bench_occupied = 7;
+    catherine_funding.deployed_population = 8;
+    catherine_funding.owned = { { "凯瑟琳", { 2, false, true } } };
+    catherine_funding.verified_field_copies = { { "凯瑟琳", 1 } };
+    const std::vector<ShopOffer> catherine_shop { { "凯瑟琳", 3, 2 } };
+    const auto catherine_promotion = choose_funding_purchase(catherine_funding, 2, catherine_shop, operator_pacts());
+    assert(catherine_promotion && catherine_promotion->offer.name == "凯瑟琳" && catherine_promotion->deficit == 1);
+    catherine_funding.verified_field_copies.clear();
+    assert(!choose_funding_purchase(catherine_funding, 2, catherine_shop, operator_pacts()));
     assert(!choose_funding_purchase(activation_funding, 3, activation_shop, activation_catalog));
     assert(!choose_full_bench_sale(activation_funding, { "杰克" }, funding->deficit));
     activation_funding.owned["杰克"].copies = 2;
@@ -2012,6 +4101,23 @@ int main()
     egir_release_funding.owned.at("拉普兰德").copies = 2;
     assert(!can_fund_with_released_transition(egir_release_funding, 2, kazemaru, "拉普兰德"));
 
+    PreparationPolicy inactive_assist_sale;
+    inactive_assist_sale.primary_pact = "卡西米尔";
+    inactive_assist_sale.primary_locked_after_activation = true;
+    inactive_assist_sale.support_pacts = { "助力" };
+    inactive_assist_sale.derive_support_pacts = false;
+    inactive_assist_sale.shop_level = 6;
+    inactive_assist_sale.bench_occupied = 9;
+    inactive_assist_sale.owned = { { "野鬃", { 1, false, true } }, { "罗比菈塔", { 1, false, false } } };
+    inactive_assist_sale.released_transitions.insert("罗比菈塔");
+    assert(!choose_full_bench_sale(inactive_assist_sale, {}, 1, "罗比菈塔"));
+    inactive_assist_sale.boss_preparation = true;
+    assert(choose_full_bench_sale(inactive_assist_sale, {}, 1, "罗比菈塔") == "罗比菈塔");
+    assert(!choose_full_bench_sale(inactive_assist_sale, { "罗比菈塔" }, 1, "罗比菈塔"));
+    inactive_assist_sale.owned.emplace("夏栎", OwnedOperator { 1, false, false });
+    inactive_assist_sale.released_transitions.insert("夏栎");
+    assert(!choose_full_bench_sale(inactive_assist_sale, {}, 1, "夏栎"));
+
     auto all_reserved = pending_swap_bench;
     all_reserved.owned = { { "奥尔佳", { 1, false, false } }, { "杰克", { 1, true, true } } };
     assert(!choose_full_bench_sale(all_reserved, { "奥尔佳", "杰克" }));
@@ -2062,6 +4168,28 @@ int main()
                                                   { "“复仇者”·悬赏", 0, false, 1, 4 },
                                                   { "弑君者·悬赏", 0, false, 2, 1 } };
     assert(choose_bounty(named_bosses, false) == 2);
+    // The suffix I disappears in the live OCR of the middle bounty.
+    const std::array<std::pair<std::string, std::string>, 3> live_bounty_cards { {
+        { "悬赏·特异II", "为自身接下来两场作战添加1只“独轮车玩具”，将其击倒者获得2资金" },
+        { "悬赏·损伤", "为自身接下来两场作战添加1只底海滑动者，将其击倒者获得1资金" },
+        { "悬赏·损伤II", "为自身接下来两场作战添加1只骇笑看客，将其击倒者获得2资金" },
+    } };
+    std::vector<BountyOffer> recovered_bounties;
+    for (int slot = 0; slot < static_cast<int>(live_bounty_cards.size()); ++slot) {
+        const auto& [title, description] = live_bounty_cards[slot];
+        recovered_bounties.push_back(
+            { title,
+              bounty_difficulty_from_card(title, description),
+              false,
+              slot,
+              bounty_reward(description).value_or(-1),
+              description });
+    }
+    assert(recovered_bounties[1].difficulty == 1);
+    assert(choose_bounty(recovered_bounties, false) == 1);
+    assert(bounty_difficulty_from_card("弑君者·悬赏", live_bounty_cards[1].second) == 0);
+    assert(bounty_difficulty_from_card("悬赏·损伤", "将其击倒者获得1资金") == 0);
+    assert(bounty_difficulty_from_card("悬赏·损伤Ⅲ", live_bounty_cards[1].second) == 3);
     assert(reacquire_bench_source({ { 277, 450 }, { 357, 450 }, { 438, 450 } }, { 357, 450 }) == 1);
     // A new leftmost candidate shifts indices; the verified slot remains.
     assert(reacquire_bench_source({ { 196, 450 }, { 277, 450 }, { 359, 452 }, { 438, 450 } }, { 357, 450 }) == 2);
@@ -2235,9 +4363,37 @@ int main()
          std::vector<BoardCell> { { 4, 2 } }));
     assert(summon_placement_cells("机动盾牌", shield_owner, {}, summon_terrain, marksman_screen, straight_approach)
                .empty());
+    const GridPlacementMember nightingale { 3, 2, PlacementRole::Healer, "夜莺", '\0' };
+    const auto mirage_targets =
+        summon_placement_cells("幻影", nightingale, {}, summon_terrain, marksman_screen, straight_approach);
+    assert(deployable_summon_owner("幻影") == "夜莺");
+    assert(!mirage_targets.empty() && mirage_targets.front() == BoardCell(6, 2));
+    assert(std::ranges::find(mirage_targets, BoardCell(4, 2)) == mirage_targets.end());
+    assert(summon_placement_cells("幻影", summon_owner, {}, summon_terrain, {}, straight_approach).empty());
+    const GridPlacementMember catherine { 2, 2, PlacementRole::Frontline, "凯瑟琳", '\0' };
+    const std::vector<GridPlacementMember> catherine_field { catherine,
+                                                             { 3, 3, PlacementRole::Healer, "夜莺", 'E' },
+                                                             { 5, 2, PlacementRole::Frontline, "摆渡人", 'E' } };
+    const auto barrier_cells =
+        summon_placement_cells("爬行号·防护单元", catherine, {}, summon_terrain, catherine_field, straight_approach);
+    assert(deployable_summon_owner("爬行号·防护单元") == "凯瑟琳");
+    assert(owns_preparation_summon("凯瑟琳"));
+    assert(owns_preparation_summon("温蒂"));
+    assert(!owns_preparation_summon("水灯心"));
+    assert(!owns_preparation_summon("夕"));
+    assert(std::ranges::find(barrier_cells, BoardCell(5, 2)) == barrier_cells.end());
+    const auto barrier_targets = rank_protection_unit_targets(barrier_cells, catherine_field, straight_approach);
+    assert(!barrier_targets.empty() && barrier_targets.front().cell == BoardCell(6, 2));
+    assert(barrier_targets.front().facing == 'W');
+    assert(rank_protection_unit_targets({ { 7, 2 } }, catherine_field, straight_approach).empty());
     auto wolf_owner = summon_owner;
     wolf_owner.name = "伺夜";
     assert(deployable_summon_owner("狼群") == "伺夜");
+    assert(summon_releases_full_bench(10, 9, true));
+    assert(!summon_releases_full_bench(10, 9, false));
+    assert(!summon_releases_full_bench(10, 10, true));
+    assert(!summon_releases_full_bench(10, 8, true));
+    assert(!summon_releases_full_bench(10, std::nullopt, true));
     assert(summon_placement_cells("狼群", summon_owner, marksman_range, summon_terrain, {}, straight_approach).empty());
     assert(
         summon_placement_cells(
@@ -2714,6 +4870,119 @@ int main()
              { "圣聆初雪" },
              { "圣聆初雪" },
              { { "圣聆初雪", { { 1, 0 } } } }) == FreezeGrowthCoverage { 1, 0 }));
+    auto unknown_cold_source = freeze_field;
+    unknown_cold_source[2].facing = 'E';
+    const std::map<std::string, std::vector<BoardCell>> cold_skill { { "灵知", { { 1, 0 } } } };
+    assert(
+        freeze_growth_coverage(unknown_cold_source, freeze_lanes, {}, stackers, cold_skill).covered_stacker_cells == 1);
+    unknown_cold_source[2].facing_known = false;
+    assert(
+        freeze_growth_coverage(unknown_cold_source, freeze_lanes, {}, stackers, cold_skill) == FreezeGrowthCoverage {});
+    {
+        // N12 R9 m12, after separately verifying Pramanix's promoted body:
+        // keep both contacts and the two freeze sources in their live cells.
+        const auto ice_map = terrain_layout_model("m12");
+        const auto pramanix = season_combat_stats("初雪", true);
+        const auto kjera = season_combat_stats("耶拉", false);
+        const auto aurora = season_combat_stats("极光", false);
+        assert(ice_map && pramanix && kjera && aurora);
+        std::vector<DeploymentUnit> after_promotion {
+            { .id = "角峰", .cell = { 5, 4 }, .block_count = 3, .frontline = true },
+            { .id = "霜叶", .cell = { 3, 2 }, .block_count = 2, .frontline = true },
+            { .id = "初雪", .cell = { 5, 3 }, .facing_known = false },
+            { .id = "耶拉", .cell = { 3, 3 }, .damage_output = true, .range_known = true },
+            { .id = "极光",
+              .cell = { 3, 4 },
+              .block_count = 1,
+              .frontline = true,
+              .damage_output = true,
+              .range_known = true },
+        };
+        after_promotion[2].local_range.assign(pramanix->basic_range.begin(), pramanix->basic_range.end());
+        after_promotion[3].local_range.assign(kjera->basic_range.begin(), kjera->basic_range.end());
+        after_promotion[4].local_range.assign(aurora->basic_range.begin(), aurora->basic_range.end());
+        const std::set<std::string> sources { "耶拉", "极光" };
+        assert(!freeze_stacker_facing_repair(after_promotion, ice_map->lanes, sources, stackers, {}, {}));
+        assert(!freeze_stacker_facing_repair(after_promotion, ice_map->lanes, {}, stackers, {}, { "初雪" }));
+        const auto repair =
+            freeze_stacker_facing_repair(after_promotion, ice_map->lanes, sources, stackers, {}, { "初雪" });
+        assert(repair && repair->kind == DeploymentStepKind::Face && repair->unit == "初雪");
+        assert(repair->from == BoardCell(5, 3) && repair->from == repair->to && repair->facing == 'W');
+
+        auto& stacker = after_promotion[2];
+        assert(!stacker.facing_known && !stacker.range_known);
+        stacker.range_known = true;
+        assert(freeze_growth_coverage(after_promotion, ice_map->lanes, sources, stackers).covered_stacker_cells == 3);
+        stacker.facing = repair->facing;
+        stacker.facing_known = true;
+        assert(freeze_growth_coverage(after_promotion, ice_map->lanes, sources, stackers).covered_stacker_cells == 4);
+        assert(!freeze_stacker_facing_repair(after_promotion, ice_map->lanes, sources, stackers, {}, { "初雪" }));
+    }
+    {
+        // N12 R12 m12: after Harold's promotion his two route contacts went
+        // uncredited while the planner spent inputs on other facings.
+        const auto map = terrain_layout_model("m12");
+        const auto harold = season_combat_stats("哈洛德", true);
+        assert(map && harold);
+        // Fix the two reported contacts to isolate facing recovery after promotion.
+        auto contact_routes = map->lanes;
+        for (auto& route : contact_routes) {
+            route.alternate_paths.clear();
+        }
+        DeploymentUnit medic { .id = "哈洛德", .cell = { 4, 4 }, .healer = true, .facing_known = false };
+        medic.local_range.assign(harold->basic_range.begin(), harold->basic_range.end());
+        std::vector<DeploymentUnit> field {
+            { .id = "极光", .cell = { 3, 2 }, .block_count = 1, .frontline = true },
+            { .id = "角峰", .cell = { 5, 4 }, .block_count = 3, .frontline = true },
+            medic,
+        };
+        field.back().healer = false;
+        const auto before = review_deployment(field, contact_routes, map->buildable);
+        assert(before.complete && before.lanes.size() == 2);
+        assert(before.lanes[0].blocker == "极光" && before.lanes[0].healers.empty());
+        assert(before.lanes[1].blocker == "角峰" && before.lanes[1].healers.empty());
+        const std::vector<BoardCell> contact_cells { field[0].cell, field[1].cell };
+        const auto repair = repair_healing_coverage(medic, field, contact_routes, { medic.cell }, {}, contact_cells);
+        assert(repair && repair->kind == DeploymentStepKind::Face && repair->facing == 'N');
+        assert(repair->from == medic.cell && repair->to == medic.cell);
+
+        medic.facing = repair->facing;
+        medic.range_known = medic.facing_known = true;
+        field.back() = medic;
+        const auto after = review_deployment(field, contact_routes, map->buildable);
+        assert(after.complete && after.lanes[0].healers == std::vector { medic.id });
+        assert(after.lanes[1].healers == std::vector { medic.id });
+        assert(!repair_healing_coverage(medic, field, contact_routes, { medic.cell }, {}, contact_cells));
+    }
+    {
+        // N12 m09 R11: Angelina displaced the medic while
+        // the following vacant move was cancelled. Its facing was unreadable.
+        const auto map = terrain_layout_model("m09");
+        const auto medic_stats = season_combat_stats("风絮", false);
+        assert(map && medic_stats);
+        std::vector<DeploymentUnit> field {
+            { .id = "拉普兰德", .cell = { 3, 2 }, .block_count = 2, .frontline = true },
+            { .id = "忍冬", .cell = { 5, 2 }, .block_count = 2, .frontline = true },
+            { .id = "摆渡人", .cell = { 5, 4 }, .block_count = 2, .frontline = true },
+            { .id = "风絮", .cell = { 3, 3 }, .facing_known = false },
+        };
+        auto& medic = field.back();
+        medic.local_range.assign(medic_stats->basic_range.begin(), medic_stats->basic_range.end());
+        const auto before = review_deployment(field, map->lanes, map->buildable);
+        assert(before.complete && before.lanes.size() == 2);
+        assert(before.lanes[0].blocker == "拉普兰德" && before.lanes[0].healers.empty());
+        assert(before.lanes[1].blocker == "忍冬" && before.lanes[1].healers.empty());
+        const std::vector<BoardCell> contacts { field[0].cell, field[1].cell };
+        medic.healer = true;
+        const auto repair = repair_healing_coverage(medic, field, map->lanes, { medic.cell }, {}, contacts);
+        assert(repair && repair->kind == DeploymentStepKind::Face && repair->facing == 'E');
+        assert(repair->from == repair->to && repair->to == medic.cell);
+        medic.facing = repair->facing;
+        medic.range_known = medic.facing_known = true;
+        const auto after = review_deployment(field, map->lanes, map->buildable);
+        assert(after.lanes[0].healers == std::vector { medic.id });
+        assert(after.lanes[1].healers == std::vector { medic.id });
+    }
     freeze_field[3].range_known = false;
     assert(freeze_growth_coverage(freeze_field, freeze_lanes, cold_sources, stackers) == FreezeGrowthCoverage {});
     freeze_field[2].facing = 'E';
@@ -2796,6 +5065,21 @@ int main()
     assert(!choose_spatial_reorientation(already_aligned, { "萨尔贡" }, "萨尔贡", rotation_ranges));
     assert(!choose_spatial_reorientation(rotate_helper, {}, "萨尔贡", rotation_ranges));
     assert(!choose_spatial_reorientation(rotate_helper, { "萨尔贡" }, "萨尔贡", {}));
+    auto converted_recipient = rotate_helper;
+    const std::vector<std::string> ursus_conversion { "变形同构体", "乌萨斯呼吸器" };
+    auto& recipient = converted_recipient[1];
+    recipient.added_pacts = equipment_added_pacts(ursus_conversion, false);
+    assert(!choose_spatial_reorientation(converted_recipient, { "乌萨斯" }, "乌萨斯", rotation_ranges));
+    recipient.added_pacts = equipment_added_pacts(ursus_conversion, true);
+    assert(primary_preparation_adjacency_value(converted_recipient, "乌萨斯") == 0);
+    assert(!choose_spatial_reorientation(converted_recipient, {}, "乌萨斯", rotation_ranges));
+    const auto face_converted =
+        choose_spatial_reorientation(converted_recipient, { "乌萨斯" }, "乌萨斯", rotation_ranges);
+    assert(face_converted && face_converted->direction == 'N');
+    converted_recipient.front().facing = face_converted->direction;
+    assert(primary_preparation_adjacency_value(converted_recipient, "乌萨斯") == 1200);
+    assert(spatial_formation_value(converted_recipient, { "乌萨斯", "乌萨斯" }, "乌萨斯") == 1200);
+    assert(!spatial_growth_target("华法琳", recipient.name, "乌萨斯", recipient.added_pacts));
     auto unknown_direction = rotate_helper;
     unknown_direction.front().facing = '\0';
     assert(!choose_spatial_reorientation(unknown_direction, { "萨尔贡" }, "萨尔贡", rotation_ranges));
@@ -2878,6 +5162,103 @@ int main()
         preview_failure);
     assert(!replacement_target_failure_key("m12", "寒檀", false, 1, { 4, 1 }, preview_field, {}));
     assert(!replacement_target_failure_key("m12", "寒檀", false, 1, { 3, 1 }, preview_field, preview_forms));
+    [] {
+        // N12 m12. Both ranged replacements lacked a green preview around
+        // Greythroat, while a different receiver was usable on this board.
+        const std::string egir_replacement_map = "m12#normal";
+        const BoardCell greythroat_cell { 7, 3 };
+        const BoardCell alternate_cell { 5, 4 };
+        std::vector<GridPlacementMember> egir_replacement_field {
+            { 7, 3, PlacementRole::Ranged, "灰喉", 'W' },
+            { 7, 4, PlacementRole::Ranged, "空弦", 'W' },
+            { 6, 4, PlacementRole::Ranged, "水月", 'E' },
+            { 5, 4, PlacementRole::Ranged, "安哲拉", 'E' },
+        };
+        const std::map<std::string, bool> egir_replacement_forms { { "灰喉", false },
+                                                                   { "空弦", false },
+                                                                   { "水月", false },
+                                                                   { "安哲拉", false } };
+        const auto greythroat_geometry =
+            replacement_receiver_geometry(greythroat_cell, egir_replacement_field, egir_replacement_forms);
+        const auto alternate_geometry =
+            replacement_receiver_geometry(alternate_cell, egir_replacement_field, egir_replacement_forms);
+        assert(greythroat_geometry && alternate_geometry);
+        const std::string greythroat_preview = egir_replacement_map + ":" + *greythroat_geometry;
+        const auto ranged_placement = asst::battle::LocationType::Ranged;
+        const auto melee_placement = asst::battle::LocationType::Melee;
+        DeploymentPreviewRejections egir_receiver_rejections;
+        const std::set<std::string> exact_egir_failures {
+            replacement_target_failure_key(egir_replacement_map, "艾雅法拉", false, 1, *greythroat_geometry)
+        };
+        const auto egir_receiver_rejected = [&](int round,
+                                                BoardCell cell,
+                                                const std::string& geometry,
+                                                asst::battle::LocationType type,
+                                                const std::string& incoming) {
+            return previously_rejected_replacement_preview(
+                exact_egir_failures,
+                egir_receiver_rejections,
+                round,
+                egir_replacement_map,
+                cell,
+                geometry,
+                type,
+                incoming,
+                false,
+                1);
+        };
+        assert(!egir_receiver_rejections.record(10, greythroat_preview, greythroat_cell, ranged_placement, "艾雅法拉"));
+        assert(!egir_receiver_rejections.record(10, greythroat_preview, greythroat_cell, ranged_placement, "艾雅法拉"));
+        assert(egir_receiver_rejected(10, greythroat_cell, *greythroat_geometry, ranged_placement, "艾雅法拉"));
+        assert(!egir_receiver_rejected(10, greythroat_cell, *greythroat_geometry, ranged_placement, "安哲拉"));
+        assert(egir_receiver_rejections.record(10, greythroat_preview, greythroat_cell, ranged_placement, "折光"));
+        assert(egir_receiver_rejected(11, greythroat_cell, *greythroat_geometry, ranged_placement, "安哲拉"));
+        assert(!egir_receiver_rejected(11, greythroat_cell, *greythroat_geometry, melee_placement, "风丸"));
+        assert(!egir_receiver_rejected(12, greythroat_cell, *greythroat_geometry, ranged_placement, "安哲拉"));
+        egir_replacement_field[1].col = 8;
+        const auto new_greythroat_geometry =
+            replacement_receiver_geometry(greythroat_cell, egir_replacement_field, egir_replacement_forms);
+        assert(
+            new_greythroat_geometry &&
+            !egir_receiver_rejected(11, greythroat_cell, *new_greythroat_geometry, ranged_placement, "安哲拉"));
+        const auto ignore_greythroat_preview = [&](const ReplacementMember& incoming,
+                                                   const ReplacementMember& outgoing) {
+            const auto& geometry = outgoing.grid_cell == greythroat_cell ? *greythroat_geometry : *alternate_geometry;
+            return outgoing.grid_cell &&
+                   egir_receiver_rejected(11, *outgoing.grid_cell, geometry, ranged_placement, incoming.name);
+        };
+        ReplacementMember greythroat_receiver { "灰喉", PlacementRole::Ranged, {}, 100, 803, 371, true };
+        greythroat_receiver.grid_cell = greythroat_cell;
+        ReplacementMember other_receiver { "雪猎", PlacementRole::Ranged, {}, 200, 637, 441, true };
+        other_receiver.grid_cell = alternate_cell;
+        const ReplacementMember andreana { "安哲拉", PlacementRole::Ranged, {}, 1000 };
+        const auto blocked_fit = choose_replacement(
+            "阿戈尔",
+            { greythroat_receiver },
+            { andreana },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            ignore_greythroat_preview);
+        assert(!blocked_fit.found);
+        const auto alternate_fit = choose_replacement(
+            "阿戈尔",
+            { greythroat_receiver, other_receiver },
+            { andreana },
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            ignore_greythroat_preview);
+        assert(alternate_fit.found && alternate_fit.outgoing == "雪猎");
+    }();
     const DeploymentStep failed_move { DeploymentStepKind::Move, "灰喉", "", { 4, 1 }, { 3, 2 }, 'E' };
     const auto green_failure = spatial_preview_failure_key("m12#normal", 13, failed_move, preview_field, preview_forms);
     assert(green_failure);
@@ -2953,7 +5334,7 @@ int main()
     assert(spatial_vacant_drop_failure_key("m01#normal", rejected_drop, false) != drop_key);
     rejected_drop.kind = DeploymentStepKind::Swap;
     assert(!spatial_vacant_drop_failure_key("m01#normal", rejected_drop, false));
-    BossVacantTargetRejections boss_drops;
+    DeploymentPreviewRejections boss_drops;
     const BoardCell observed_receiver { 7, 1 };
     constexpr auto ranged = asst::battle::LocationType::Ranged;
     assert(!boss_drops.record(14, "m01", observed_receiver, ranged, "折光"));
@@ -3034,11 +5415,11 @@ int main()
     }
     elite_transition[2].name = "杰克";
     elite_transition[2].value += 350;
-    elite_transition[2].replaceable = replacement_outgoing_identity_trackable(true, 1, 1);
+    elite_transition[2].replaceable = replacement_outgoing_identity_trackable({ 1, true, true }, 1);
     const auto replace_elite =
         choose_replacement("萨尔贡", elite_transition, { { "森蚺", PlacementRole::Frontline, { "萨尔贡" }, 1400 } });
     assert(replace_elite.found && replace_elite.outgoing == "杰克" && replace_elite.incoming == "森蚺");
-    elite_transition[2].replaceable = replacement_outgoing_identity_trackable(true, 2, 2);
+    elite_transition[2].replaceable = replacement_outgoing_identity_trackable(legacy_unknown_elite_copies, 2);
     assert(!choose_replacement("萨尔贡", elite_transition, { { "森蚺", PlacementRole::Frontline, { "萨尔贡" }, 1400 } })
                 .found);
     auto copy_board = elite_transition;
@@ -3155,6 +5536,19 @@ int main()
     assert(prefer_fresh.found && prefer_fresh.incoming == "灰喉");
     assert(
         !choose_replacement("伊比利亚", { weedy_replacement }, { quercus_replacement }, {}, {}, {}, {}, acted).found);
+    // N12 R11 returned the same Star Source after other same-round exchanges.
+    ReplacementMember star_source { "星源", PlacementRole::Ranged, {}, 1280, 700, 290, true };
+    ReplacementMember nymph_replacement { "妮芙", PlacementRole::Ranged, {}, 2960, 700, 290, true };
+    star_source.single_elite_form = nymph_replacement.single_elite_form = false;
+    const auto original_exchange = replacement_exchange("乌萨斯", nymph_replacement, star_source);
+    assert(original_exchange);
+    assert(choose_replacement("乌萨斯", { star_source }, { nymph_replacement }).improvement == 1680);
+    const ReplacementHistory ursus_round { { *original_exchange, 1680 } };
+    star_source.value = 3680;
+    assert(choose_replacement("乌萨斯", { nymph_replacement }, { star_source }).improvement == 720);
+    assert(!choose_replacement("乌萨斯", { nymph_replacement }, { star_source }, {}, {}, {}, {}, ursus_round).found);
+    star_source.value = 5000;
+    assert(choose_replacement("乌萨斯", { nymph_replacement }, { star_source }, {}, {}, {}, {}, ursus_round).found);
     quercus_replacement.single_elite_form = true;
     assert(choose_replacement("伊比利亚", { weedy_replacement }, { quercus_replacement }, {}, {}, {}, {}, acted).found);
     quercus_replacement.single_elite_form =
@@ -3229,6 +5623,36 @@ int main()
         { "真理", PlacementRole::Ranged, { "乌萨斯" }, 600, 722, 299, false }
     };
     const auto city_route = terrain_layout_model("m05");
+    {
+        // N12 m05 round 13: the east-facing loopshooter can cover the
+        // only cell between the southern entrance and the frontline.
+        assert(city_route);
+        const auto lane = std::ranges::find(city_route->lanes, "terrain-entry-54", &DeploymentLane::id);
+        assert(lane != city_route->lanes.end());
+        assert(lane->path[0] == BoardCell(10, 4) && lane->path[1] == BoardCell(9, 4));
+        const auto blocker_stats = season_combat_stats("凯瑟琳", false);
+        const auto shooter_stats = season_combat_stats("水灯心", false);
+        assert(blocker_stats && shooter_stats);
+        DeploymentUnit blocker { "凯瑟琳", { 9, 4 }, 'E',         blocker_stats->block_count, true, false, false,
+                                 true,     {},       { { 9, 4 } } };
+        blocker.movable = false;
+        DeploymentUnit shooter { "水灯心", { 7, 3 }, 'E', 0, false, true, false, true, {}, { { 7, 3 } } };
+        shooter.local_range.assign(shooter_stats->basic_range.begin(), shooter_stats->basic_range.end());
+        const auto visible = review_deployment({ blocker, shooter }, { *lane }, city_route->buildable);
+        assert(visible.complete && !visible.static_constraints_met);
+        const auto& approach = visible.lanes.front();
+        assert(approach.available_approach_cells == 1 && approach.required_approach_cells == 2);
+        assert(approach.covered_approach_cells == 1 && approach.damage_support == std::vector { shooter.id });
+
+        shooter.facing = 'W';
+        const auto facing_gap = review_deployment({ blocker, shooter }, { *lane }, city_route->buildable);
+        assert(facing_gap.lanes.front().available_approach_cells == 1);
+        assert(facing_gap.lanes.front().covered_approach_cells == 0);
+        const auto repair =
+            propose_deployment({ blocker, shooter }, { *lane }, city_route->buildable, 64, {}, {}, {}, {}, 1);
+        assert(repair.improved && repair.score_improvement > 0);
+        assert(repair.units.back().facing == 'E' && repair.units.front().cell == blocker.cell);
+    }
     assert(city_route);
     assert(register_replacement_routes(
         route_replacement,
@@ -3294,6 +5718,61 @@ int main()
     assert(!register_replacement_routes(healable_road, {}, {}));
     const auto unknown_healer_geometry = choose_replacement("叙拉古", healable_road, { harold_candidate });
     assert(unknown_healer_geometry.found && !unknown_healer_geometry.heals_frontline);
+    {
+        // N12 m03 R6 changed Graythroat to Jackie for a 1200-point lineup gain.
+        // The later drone wave exposed the cost of losing the only fast-shot sniper.
+        std::vector<ReplacementMember> field {
+            { "灰喉", PlacementRole::Ranged, { "精准" }, 120, 637, 368, true },
+            { "折桠", PlacementRole::Frontline, { "乌萨斯" }, 500, 720, 368, false },
+            { "烈夏", PlacementRole::Frontline, { "乌萨斯" }, 500, 720, 438, false },
+            { "赫拉格", PlacementRole::Frontline, { "乌萨斯" }, 500, 553, 438, false },
+            { "伊桑", PlacementRole::Ranged, { "突袭" }, 500, 637, 439, false },
+            { "卡达", PlacementRole::Ranged, { "奥术" }, 500, 800, 300, false },
+        };
+        const auto drone_map = terrain_layout_model("m03");
+        assert(drone_map);
+        assert(register_replacement_routes(
+            field,
+            { { 5, 3, PlacementRole::Ranged, "灰喉" },
+              { 6, 3, PlacementRole::Frontline, "折桠" },
+              { 6, 4, PlacementRole::Frontline, "烈夏" },
+              { 4, 4, PlacementRole::Frontline, "赫拉格" },
+              { 5, 4, PlacementRole::Ranged, "伊桑" },
+              { 7, 2, PlacementRole::Ranged, "卡达" } },
+            active_preparation_lanes(*drone_map, 6),
+            "m03"));
+        ReplacementMember jack { "杰克", PlacementRole::Frontline, { "突袭" }, 1320 };
+        assert(choose_replacement("乌萨斯", field, { jack }).found);
+        field.front().prioritizes_airborne = true;
+        assert(!choose_replacement("乌萨斯", field, { jack }).found);
+        const std::array<BoardCell, 1> boss_cells { BoardCell { 10, 3 } };
+        assert(choose_replacement("乌萨斯", field, { jack }, {}, {}, {}, {}, {}, { boss_cells, {} }).found);
+        jack.value += 750;
+        assert(choose_replacement("乌萨斯", field, { jack }).found);
+    }
+    {
+        const std::vector<ReplacementMember> field { { .name = "寒檀",
+                                                       .role = PlacementRole::Ranged,
+                                                       .x = 637,
+                                                       .y = 438,
+                                                       .replaceable = true,
+                                                       .route_membership_registered = true,
+                                                       .grid_cell = BoardCell { 5, 4 },
+                                                       .facing = 'W' } };
+        const std::vector<ReplacementMember> bench {
+            { .name = "复奏", .role = PlacementRole::Ranged, .single_elite_form = false }
+        };
+        const auto score = [](const auto& lineup) -> std::optional<int> {
+            if (lineup.front().name == "寒檀") {
+                return 1000;
+            }
+            return lineup.front().facing == 'E' ? std::optional(4720) : std::nullopt;
+        };
+        assert(!choose_replacement("叙拉古", field, bench, {}, score).found);
+        const auto aimed =
+            choose_replacement("叙拉古", field, bench, {}, score, {}, {}, {}, {}, {}, {}, false, {}, true);
+        assert(aimed.found && aimed.lineup_facing == 'E' && aimed.improvement == 3720);
+    }
     // M03 R9: a ground ambusher cannot inherit Greyy's high tile. The
     // ground tile directly ahead of Archetto also has existing growth value.
     std::vector<ReplacementMember> precision_replacement {
@@ -3336,6 +5815,172 @@ int main()
     assert(retains_adjacency.found && retains_adjacency.outgoing == "摆渡人");
     precision_replacement.front().facing = '\0';
     assert(replacement_preparation_adjacency_value(precision_replacement, "精准", {}) == 0);
+
+    {
+        ReplacementMember old { "过渡射手", PlacementRole::Ranged, { "远见" }, 0, 430, 380, true };
+        ReplacementMember bridge { "暂上射手", PlacementRole::Ranged, { "远见" }, 200 };
+        ReplacementMember final { "最终射手", PlacementRole::Ranged, {}, 600 };
+        old.grid_cell = BoardCell { 2, 4 };
+        old.route_membership_registered = true;
+        old.single_elite_form = false;
+        bridge.single_elite_form = false;
+        final.single_elite_form = true;
+        const std::vector<ReplacementMember> field { old };
+        const std::vector<ReplacementMember> bench { bridge, final };
+        const std::set<ReplacementLineup> visited { replacement_lineup_identity(field) };
+        std::set<std::tuple<std::string, std::string, int, int>> blocked;
+        const auto choose = [&](const auto& lineup, const auto& available, const auto& seen) {
+            return choose_replacement("维多利亚", lineup, available, blocked, body_value, seen);
+        };
+        const auto first = choose(field, bench, visited);
+        assert(first.found && first.incoming == bridge.name);
+        const auto shorter = skip_temporary_replacement(first, field, bench, visited, 2, choose);
+        assert(shorter && shorter->incoming == final.name && shorter->outgoing == old.name);
+        assert(!skip_temporary_replacement(first, field, bench, visited, 1, choose));
+        blocked.emplace(final.name, old.name, old.x, old.y);
+        assert(!skip_temporary_replacement(first, field, bench, visited, 2, choose));
+        auto unknown = bench;
+        unknown.front().single_elite_form.reset();
+        assert(!skip_temporary_replacement(first, field, unknown, visited, 2, choose));
+    }
+
+    {
+        // N12 m04 R9 put an initial Nearl into Fang's cell while the other
+        // initial Nearl stayed fielded. Roberta then took the same receiver.
+        ReplacementMember original { "历阵锐枪芬", PlacementRole::Frontline, {}, 0, 555, 367, true };
+        original.grid_cell = BoardCell { 4, 3 };
+        original.route_membership_registered = true;
+        original.single_elite_form = false;
+        ReplacementMember reserve { "瑕光", PlacementRole::Frontline };
+        reserve.homogeneous_unequipped_copies = 2;
+        auto fielded_copy = reserve;
+        fielded_copy.x = 719;
+        fielded_copy.y = 300;
+        fielded_copy.grid_cell = BoardCell { 6, 2 };
+        fielded_copy.route_membership_registered = true;
+        ReplacementMember final { "罗比菈塔", PlacementRole::Ranged };
+        final.single_elite_form = false;
+        const std::vector<ReplacementMember> field { original, fielded_copy };
+        const std::set<ReplacementLineup> visited { replacement_lineup_identity(field) };
+        const ReplacementChoice first { true, reserve.name, original.name, original.x, original.y, 1040 };
+        const auto estimate = [&](const auto& lineup) {
+            const auto& receiver = lineup.front().name;
+            return receiver == final.name ? 1400 : receiver == reserve.name ? 1040 : 0;
+        };
+        const auto choose = [&](const auto& lineup, const auto& available, const auto& seen) {
+            return choose_replacement("卡西米尔", lineup, available, {}, estimate, seen);
+        };
+        const auto shorter = skip_temporary_replacement(first, field, { reserve, final }, visited, 2, choose);
+        assert(shorter && shorter->incoming == final.name && shorter->outgoing == original.name);
+        reserve.homogeneous_unequipped_copies = 3;
+        assert(!skip_temporary_replacement(first, field, { reserve, final }, visited, 2, choose));
+        reserve.homogeneous_unequipped_copies = 0;
+        assert(!skip_temporary_replacement(first, field, { reserve, final }, visited, 2, choose));
+    }
+
+    {
+        ReplacementMember old { "过渡射手", PlacementRole::Ranged, {}, 0, 430, 380, true };
+        ReplacementMember support { "过渡辅助", PlacementRole::Ranged, {}, 0, 620, 300, true };
+        ReplacementMember bridge { "暂上射手", PlacementRole::Ranged, {}, 0 };
+        ReplacementMember final { "最终射手", PlacementRole::Ranged, {}, 0 };
+        ReplacementMember synergy { "成型辅助", PlacementRole::Ranged, {}, 0 };
+        old.grid_cell = BoardCell { 2, 4 };
+        support.grid_cell = BoardCell { 4, 3 };
+        old.route_membership_registered = support.route_membership_registered = true;
+        old.single_elite_form = support.single_elite_form = false;
+        bridge.single_elite_form = final.single_elite_form = synergy.single_elite_form = true;
+        const std::vector<ReplacementMember> field { old, support };
+        const std::vector<ReplacementMember> bench { bridge, final, synergy };
+        const std::set<ReplacementLineup> visited { replacement_lineup_identity(field) };
+        auto context_value = [&](const auto& lineup) {
+            const auto& a = lineup.front().name;
+            const auto& b = lineup.back().name;
+            if (b != support.name && b != synergy.name) {
+                return -5000;
+            }
+            const bool supported = b == synergy.name;
+            if (a == bridge.name) {
+                return supported ? 4800 : 4000;
+            }
+            if (a == final.name) {
+                return supported ? 6000 : 0;
+            }
+            return a == old.name && supported ? 800 : 0;
+        };
+        const auto choose = [&](const auto& lineup, const auto& available, const auto& seen) {
+            return choose_replacement("维多利亚", lineup, available, {}, context_value, seen);
+        };
+        const auto first = choose(field, bench, visited);
+        assert(first.found && first.incoming == bridge.name && first.outgoing == old.name);
+        assert(!skip_temporary_replacement(first, field, bench, visited, 2, choose));
+        const auto earlier = skip_temporary_replacement(first, field, bench, visited, 3, choose);
+        assert(earlier && earlier->incoming == synergy.name && earlier->outgoing == support.name);
+        auto after = field;
+        after.back() = replacement_member_at(synergy, support);
+        after.back().replaceable = true;
+        auto past = visited;
+        past.insert(replacement_lineup_identity(after));
+        const std::vector<ReplacementMember> remaining { bridge, final };
+        const auto next = choose(after, remaining, past);
+        assert(next.found && next.incoming == final.name && next.outgoing == old.name);
+    }
+
+    {
+        const auto field_member = [](std::string name, const int x, const int col) {
+            ReplacementMember member { std::move(name), PlacementRole::Ranged, {}, 0, x, 380, true };
+            member.grid_cell = BoardCell { col, 4 };
+            member.route_membership_registered = true;
+            member.single_elite_form = false;
+            return member;
+        };
+        const auto reserve_member = [](std::string name) {
+            ReplacementMember member { std::move(name), PlacementRole::Ranged };
+            member.single_elite_form = true;
+            return member;
+        };
+        const auto original = field_member("过渡射手", 430, 2);
+        const auto first_support = field_member("过渡辅助", 510, 3);
+        const auto second_support = field_member("过渡狙击", 590, 4);
+        const auto temporary = reserve_member("暂上射手");
+        const auto final = reserve_member("最终射手");
+        const auto utility = reserve_member("成型辅助");
+        const auto support = reserve_member("成型狙击");
+        const std::vector field { original, first_support, second_support };
+        const std::vector bench { temporary, final, utility, support };
+        const std::set<ReplacementLineup> visited { replacement_lineup_identity(field) };
+        bool utility_requires_temporary = false;
+        const auto value = [&](const auto& lineup) {
+            const auto& damage = lineup[0].name;
+            const auto& buff = lineup[1].name;
+            const auto& cover = lineup[2].name;
+            if ((damage != original.name && damage != temporary.name && damage != final.name) ||
+                (buff != first_support.name && buff != utility.name) ||
+                (cover != second_support.name && cover != support.name)) {
+                return -5000;
+            }
+            const bool has_utility = buff == utility.name;
+            const bool has_support = cover == support.name;
+            const int utility_gain = has_utility && (!utility_requires_temporary || damage != original.name) ? 1500 : 0;
+            const int base = utility_gain + (has_support ? 900 : 0);
+            if (damage == temporary.name) {
+                return base + 2200;
+            }
+            if (damage == final.name) {
+                return has_utility && has_support ? base + 3300 : -5000;
+            }
+            return base;
+        };
+        const auto choose = [&](const auto& lineup, const auto& available, const auto& seen) {
+            return choose_replacement("叙拉古", lineup, available, {}, value, seen);
+        };
+        const auto first = choose(field, bench, visited);
+        assert(first.found && first.incoming == temporary.name && first.outgoing == original.name);
+        assert(!skip_temporary_replacement(first, field, bench, visited, 3, choose));
+        const auto shorter = skip_temporary_replacement(first, field, bench, visited, 4, choose);
+        assert(shorter && shorter->incoming == utility.name && shorter->outgoing == first_support.name);
+        utility_requires_temporary = true;
+        assert(!skip_temporary_replacement(first, field, bench, visited, 4, choose));
+    }
 
     auto duplicate_field = precision_replacement;
     auto duplicate = duplicate_field[1];
@@ -3419,6 +6064,8 @@ int main()
     assert(choose_replacement("乌萨斯", self_sustained, { { "辅助叠层", PlacementRole::Ranged, {}, 1200 } }).found);
     self_sustained.back().provides_regeneration = true;
     assert(!choose_replacement("乌萨斯", self_sustained, { { "辅助叠层", PlacementRole::Ranged, {}, 1200 } }).found);
+    verify_pressured_lane_replacement();
+    verify_marginal_sustain_replacement();
     assert(!accepts_direct_healing(asst::battle::SubRole::Warrior_Reaper));
     assert(!accepts_direct_healing(asst::battle::SubRole::Warrior_Musha));
     assert(!accepts_direct_healing(asst::battle::SubRole::Tank_Unyield));
@@ -3459,6 +6106,56 @@ int main()
     assert(!choose_replacement("阿戈尔", duplicate_egir_board, { spare_shadow }).found);
     duplicate_egir_board.back() = spare_shadow;
     assert(replacement_primary_members(duplicate_egir_board, "阿戈尔") == 3);
+    // m11 R8: the off-chain Ghost preserves the faction count while the
+    // second Skadi takes the registered head tile and makes the chain unusable.
+    std::vector<ReplacementMember> egir_guard {
+        { .name = "幽灵鲨",
+          .role = PlacementRole::Frontline,
+          .pacts = { "阿戈尔" },
+          .value = 700,
+          .x = 467,
+          .y = 438,
+          .replaceable = true,
+          .egir_material_tier = 1,
+          .grid_cell = BoardCell { 3, 4 },
+          .facing = 'E' },
+        { .name = "幽灵鲨",
+          .role = PlacementRole::Frontline,
+          .pacts = { "阿戈尔" },
+          .value = 700,
+          .x = 467,
+          .y = 370,
+          .egir_material_tier = 1,
+          .grid_cell = BoardCell { 3, 3 },
+          .facing = 'E' },
+        { .name = "斯卡蒂",
+          .role = PlacementRole::Frontline,
+          .pacts = { "阿戈尔" },
+          .value = 2000,
+          .x = 550,
+          .y = 438,
+          .egir_material_tier = 3,
+          .grid_cell = BoardCell { 4, 4 },
+          .facing = 'E' },
+        { .name = "安哲拉",
+          .role = PlacementRole::Ranged,
+          .pacts = { "阿戈尔" },
+          .value = 1000,
+          .x = 630,
+          .y = 438,
+          .egir_material_tier = 3,
+          .grid_cell = BoardCell { 5, 4 },
+          .facing = 'W' },
+    };
+    const auto extra_skadi = egir_guard[2];
+    assert(choose_replacement("阿戈尔", egir_guard, { extra_skadi }).found);
+    register_egir_replacement_head(egir_guard, { 2, 4 });
+    assert(!choose_replacement("阿戈尔", egir_guard, { extra_skadi }).found);
+    auto ulpianus = extra_skadi;
+    ulpianus.name = "乌尔比安";
+    ulpianus.value = 3500;
+    ulpianus.egir_material_tier = 6;
+    assert(choose_replacement("阿戈尔", egir_guard, { ulpianus }).found);
     assert(choose_replacement("乌萨斯", five_ursus_with_duplicate, { { "小幅升级", PlacementRole::Ranged, {}, 1000 } })
                .found);
     auto five_ursus_with_harmony = six_ursus;
@@ -3492,6 +6189,20 @@ int main()
     const std::vector<TextObservation> collapsed_shop { { "准备就绪", .999, 1164, 103 },
                                                         { "8", .999, 489, 23 },
                                                         { "展开", .999, 1152, 652 } };
+    const std::vector<TextObservation> shifted_hud { { "回合", .999, 425, 23 },
+                                                     { "3", .99, 457, 23 },
+                                                     { "准备就绪", .999, 1165, 101 },
+                                                     { "剩余可放置角色", .999, 1104, 390 } };
+    assert(shifted_numeric_round_badge(shifted_hud) == 3);
+    assert(observe_page(shifted_hud, {}).round == 3);
+    assert(!shifted_numeric_round_badge({ { "3", .99, 457, 23 } }));
+    auto conflicting_rounds = shifted_hud;
+    conflicting_rounds.push_back({ "8", .99, 462, 23 });
+    assert(!shifted_numeric_round_badge(conflicting_rounds));
+    assert(shifted_numeric_round_badge({ { "回合10", .99, 424, 22 } }) == 10);
+    assert(shifted_numeric_round_badge({ { "回合 14", .99, 424, 22 } }) == 14);
+    assert(!shifted_numeric_round_badge({ { "回合100", .99, 424, 22 } }));
+    assert(!shifted_numeric_round_badge({ { "回合10", .99, 421, 65 } }));
     assert(shop_expansion_control(collapsed_shop, 8));
     assert(!shop_expansion_control(collapsed_shop, 9));
     auto shop_in_battle = collapsed_shop;
@@ -3573,6 +6284,12 @@ int main()
     opening_grid(cv::Rect(1218, 112, 5, 120)).setTo(thumb_color);
     assert(opening_strategy_scrollbar_center(opening_grid, true) == 375);
     assert(opening_strategy_scrollbar_center(opening_grid, false) == 171);
+    cv::Mat lower_edge = cv::Mat::zeros(720, 1280, CV_8UC3);
+    lower_edge(cv::Rect(1218, 465, 5, 243)).setTo(cv::Scalar(170, 170, 170));
+    assert(opening_strategy_scrollbar_center(lower_edge, false) == 582);
+    assert(opening_strategy_next_view(0, false, 230) == OpeningStrategyView::Bottom);
+    assert(opening_strategy_next_view(1, true, 582) == OpeningStrategyView::Previous);
+    assert(opening_strategy_next_view(0, false, std::nullopt) == OpeningStrategyView::Next);
     opening_grid(cv::Rect(954, 120, 5, 72)).setTo(thumb_color);
     assert(!opening_strategy_scrollbar_center(opening_grid, true));
     assert(opening_strategy_scrollbar_center(opening_grid, false) == 171);
@@ -3638,7 +6355,20 @@ int main()
     assert(!preparation_countdown({ { "54", .999, 1144, 37 }, { "7", .999, 1180, 40 } }));
     assert(!preparation_countdown({ { "准备就绪", .999, 1166, 103 }, { "999", .999, 1144, 37 } }));
     assert(lifecycle_next({ "tactical_decision" }) == "MiniGame@SPA@LifecycleExecute");
+    assert(lifecycle_next({ "instruction_replacement" }) == "MiniGame@SPA@LifecycleExecute");
+    LifecyclePage existing_instruction { "instruction_replacement" };
+    existing_instruction.issued_start_required = true;
+    assert(lifecycle_next(existing_instruction).empty());
     assert(lifecycle_next({ "data_updated" }) == "MiniGame@SPA@LifecycleAckSync");
+    assert(strategy_report_lobby_navigation("data_updated") == "MiniGame@SPA@LifecycleAckSync");
+    assert(strategy_report_lobby_navigation("authentication_expired") == "MiniGame@SPA@LifecycleLogin");
+    assert(strategy_report_lobby_navigation("strategy_report") == "MiniGame@SPA@LifecycleFindLobby");
+    assert(strategy_report_lobby_navigation("unknown") == "MiniGame@SPA@LifecycleFindLobby");
+    assert(strategy_report_lobby_navigation("").empty());
+    assert(strategy_report_lobby_navigation("lobby").empty());
+    assert(strategy_report_lobby_navigation("battle").empty());
+    assert(strategy_report_lobby_navigation("preparation").empty());
+    assert(strategy_report_lobby_navigation("reconnecting").empty());
     const std::vector<TextObservation> idle_removal {
         { "当前多回合无操作，即将离开模拟", .999842, 446, 308 }, { "确认", .999, 620, 476 }
     };
@@ -3681,23 +6411,80 @@ int main()
             emote_open(cv::Rect(x, 624, width, 4)).setTo(cv::Scalar::all(active ? 255 : 122));
             x += width + 3;
         }
-        assert(joint_emote_page(emote_closed, emote_open) == page);
+        const JointEmotePage expected { page, 6 };
+        assert(joint_emote_page(emote_closed, emote_open) == expected);
         assert(!joint_emote_page(emote_open, emote_open));
         emote_open(cv::Rect(139, 624, 45, 4)).setTo(cv::Scalar::all(255));
         assert(!joint_emote_page(emote_closed, emote_open));
     }
-    assert(joint_emote_column(2, 5) == 2);
-    assert(joint_emote_column(2, 6) == 1);
-    assert(joint_emote_column(2, std::nullopt) == 0);
-    assert(joint_emote_column(3, 0) == 2);
-    assert(joint_emote_column(6, 0) == 0);
+    auto free_emote_open = emote_closed.clone();
+    free_emote_open(cv::Rect(16, 438, 292, 195)).setTo(cv::Scalar::all(32));
+    // Marker positions from the official account's round 3 palette.
+    free_emote_open(cv::Rect(153, 624, 4, 4)).setTo(cv::Scalar::all(122));
+    free_emote_open(cv::Rect(160, 624, 10, 4)).setTo(cv::Scalar::all(255));
+    const JointEmotePage free_praise_sheet { 2, 2 };
+    assert(joint_emote_page(emote_closed, free_emote_open) == free_praise_sheet);
+    assert(!joint_emote_page(free_emote_open, free_emote_open));
+    assert(!joint_wave_emote(false, 8, 4));
+    assert(!joint_wave_emote(true, std::nullopt, 4));
+    assert(joint_wave_emote(true, 0, 1) == JointEmote::Neutral);
+    assert(joint_wave_emote(true, 5, 4) == JointEmote::SmallLeak);
+    assert(joint_wave_emote(true, 6, 4) == JointEmote::LargeLeak);
+    assert(joint_context_emote_page(2) == 1 && joint_context_emote_page(6) == 2 && !joint_context_emote_page(4));
+    for (const auto page : { JointEmotePage { 1, 2 }, JointEmotePage { 2, 6 } }) {
+        assert(joint_emote_button(page, JointEmote::SmallLeak) == cv::Point(254, 480));
+        assert(joint_emote_button(page, JointEmote::LargeLeak) == cv::Point(162, 480));
+        assert(joint_emote_button(page, JointEmote::ThankTeammate) == cv::Point(70, 574));
+    }
+    assert(!joint_emote_button(free_praise_sheet, JointEmote::ThankTeammate));
+    assert(!joint_emote_button({ 2, 4 }, JointEmote::SmallLeak));
+    assert(joint_emote_button(free_praise_sheet, JointEmote::Neutral) == cv::Point(254, 480));
+    assert(joint_emote_button({ 2, 6 }, JointEmote::Neutral) == cv::Point(70, 480));
+    const std::vector<TextObservation> covering { { "player#1234", .99, 515, 606 } };
+    assert(joint_teammate_view(covering) && !joint_teammate_has_return(covering));
+    auto spectating = covering;
+    spectating.push_back({ "返回战场", .99, 18, 175 });
+    assert(joint_teammate_has_return(spectating));
+    assert(joint_teammate_return_control({ "返回战场", 1., 21, 349 }));
+    assert(!joint_teammate_return_control({ "返回战场", 1., 621, 349 }));
+    assert(!joint_teammate_return_control({ "返回战场", .89, 21, 349 }));
+    JointEmoteBudget emote_budget;
+    assert(emote_budget.can_attempt(1, JointEmote::Neutral));
+    emote_budget.note_attempt(1, JointEmote::Neutral);
+    emote_budget.note_sent();
+    assert(!emote_budget.can_attempt(1, JointEmote::SmallLeak));
+    emote_budget.note_attempt(4, JointEmote::SmallLeak); // Unconfirmed input does not spend quota.
+    assert(emote_budget.can_attempt(4, JointEmote::ThankTeammate));
+    emote_budget.note_attempt(4, JointEmote::ThankTeammate);
+    emote_budget.note_sent();
+    assert(!emote_budget.can_attempt(4, JointEmote::ThankTeammate));
+    assert(emote_budget.can_attempt(5, JointEmote::LargeLeak));
+    emote_budget.note_sent();
+    assert(!emote_budget.can_attempt(6, JointEmote::LargeLeak));
+    assert(!emote_budget.can_attempt(6, JointEmote::ThankTeammate));
+    const JointEmoteBudget next_match(1);
+    assert(!next_match.can_attempt(1, JointEmote::Neutral));
+    assert(next_match.can_attempt(1, JointEmote::SmallLeak));
+    JointEmoteBudget resumed_match(3, 2);
+    assert(resumed_match.can_attempt(13, JointEmote::LargeLeak));
+    resumed_match.note_sent();
+    assert(resumed_match.sent() == 3);
+    assert(!resumed_match.can_attempt(13, JointEmote::ThankTeammate));
+    const std::vector<TextObservation> joint_result_rounds {
+        { "通过回合", .999, 140, 411 }, { "14", .999, 224, 408 }, { "通过回合", .999, 434, 411 },
+        { "11", .999, 524, 406 },       { "14", .999, 270, 643 },
+    };
+    assert(joint_settlement_card_rounds(joint_result_rounds, 0) == 14);
+    assert(joint_settlement_card_rounds(joint_result_rounds, 1) == 11);
+    assert(!joint_settlement_card_rounds(joint_result_rounds, 2));
+    assert(!joint_settlement_card_rounds({ { "14", .99, 524, 406 } }, 1));
     cv::Mat team_report(720, 1280, CV_8UC3, cv::Scalar::all(20));
     team_report(cv::Rect(236, 556, 16, 9)).setTo(cv::Scalar(24, 122, 224));
     team_report(cv::Rect(211, 550, 8, 12)).setTo(cv::Scalar(24, 122, 224));
-    assert(joint_settlement_like_button(team_report, 0) == cv::Point(244, 561));
-    assert(!joint_settlement_like_button(team_report, 1));
+    assert(joint_settlement_like_button(team_report, 0, 2) == cv::Point(244, 561));
+    assert(!joint_settlement_like_button(team_report, 1, 2));
     team_report(cv::Rect(210, 545, 68, 32)).setTo(cv::Scalar(24, 122, 224));
-    assert(!joint_settlement_like_button(team_report, 0));
+    assert(!joint_settlement_like_button(team_report, 0, 2));
     LifecyclePage loading_page { "unknown" };
     loading_page.loading_verified = true;
     assert(lifecycle_next(loading_page) == "MiniGame@SPA@LifecycleWait");
@@ -3795,6 +6582,20 @@ int main()
     joint.joint_selected = false;
     assert(lifecycle_next(joint) == "MiniGame@SPA@ReconnectCurrent");
     joint.page = "unknown";
+    joint.setup_stage = "1/3";
+    const std::vector<TextObservation> pact_setup_ready { { "1/3 确认本局信息", .97, 426, 22 },
+                                                          { "已就绪", .999, 888, 663 },
+                                                          { "已就绪", .999, 1045, 640 } };
+    assert(joint_pact_setup_committed(pact_setup_ready));
+    assert(!joint_pact_setup_committed({ pact_setup_ready[0], pact_setup_ready[1] }));
+    assert(!joint_pact_setup_committed({ pact_setup_ready[2] }));
+    assert(lifecycle_next(joint) == "MiniGame@SPA@SetupPacts");
+    joint.joint_setup_committed = true;
+    for (int frame = 0; frame < 8; ++frame) {
+        assert(lifecycle_next(joint) == "MiniGame@SPA@LifecycleWait");
+        assert(navigation.allow(joint, lifecycle_next(joint)));
+    }
+    joint.joint_setup_committed = false;
     joint.setup_stage = "2/3";
     assert(lifecycle_next(joint) == "MiniGame@SPA@LifecycleWait");
     assert(joint_strategy_own_turn({ { "请选择策略", .999925, 937, 17 } }));
@@ -4226,6 +7027,81 @@ int main()
             identities)
             .page == Page::BountySelection);
     assert(observe_page({ { "请选择奖励", 0.99, 1030, 105 } }, identities).page == Page::BountySelection);
+
+    // Official risk after round 8 exposes six bounties and a timed turn.
+    const std::vector<TextObservation> orange_hud_bounty {
+        { "悬赏決策|", .846, 182, 30 },           { "选定悬赏目标，获取额外奖励。", .999, 368, 35 },
+        { "当前轮到你决策", .999, 829, 30 },      { "倒计时结束仍未选定将自动分配", .999, 368, 56 },
+        { "悬赏·飞行I", .92, 284, 138 },          { "悬赏·持续I", .94, 626, 138 },
+        { "悬赏·损伤ⅡI", .92, 968, 138 },         { "悬赏·特异IⅢ", .89, 285, 438 },
+        { "悬赏·频次ⅡI", .85, 626, 436 },         { "悬赏·折射ⅡI", .93, 968, 434 },
+        { "将其击倒者获得1资金", .97, 182, 234 }, { "将其击倒者获得1资金", .99, 526, 234 },
+        { "将其击倒者获得2资金", .99, 866, 232 }, { "将其击倒者获得3资金", .99, 184, 530 },
+        { "将其击倒者获得2资金", .99, 526, 530 }, { "将其击倒者获得2资金", .99, 868, 530 },
+    };
+    assert(observe_page(orange_hud_bounty, {}).page == Page::BountySelection);
+    assert(supply_own_turn(orange_hud_bounty) == true);
+    const auto orange_bounty_offers = observe_reward_card_offers(orange_hud_bounty);
+    assert(orange_bounty_offers.size() == 6);
+    assert(orange_bounty_offers[1].title == "悬赏·持续I" && bounty_reward(orange_bounty_offers[1].description) == 1);
+    assert(orange_bounty_offers[5].title == "悬赏·折射ⅡI" && bounty_reward(orange_bounty_offers[5].description) == 2);
+    auto missing_auto_assignment = orange_hud_bounty;
+    missing_auto_assignment.erase(missing_auto_assignment.begin() + 3);
+    assert(observe_page(missing_auto_assignment, {}).page != Page::BountySelection);
+
+    const std::vector<TextObservation> orange_hud_tactical {
+        { "战术决策|", .84, 178, 30 },
+        { "进行协同调整，做好迎战准备。", .999, 366, 34 },
+        { "当前轮到你决策", .999, 829, 30 },
+        { "倒计时结束仍未选定将自动分配", .999, 368, 56 },
+        { "整备", .999, 282, 137 },
+        { "补给", .999, 624, 136 },
+        { "补给", .999, 966, 137 },
+        { "你接下来的2次刷新变为免费", .99, 526, 210 },
+        { "你接下来的2次刷新变为免费", .99, 869, 213 },
+    };
+    assert(observe_page(orange_hud_tactical, {}).page == Page::TacticalDecision);
+    assert(supply_own_turn(orange_hud_tactical) == true);
+    const auto orange_tactical_offers = observe_reward_card_offers(orange_hud_tactical);
+    assert(choose_tactical_adjustment(orange_tactical_offers, "炎", {}, 2) == 1);
+    auto missing_tactical_explanation = orange_hud_tactical;
+    missing_tactical_explanation.erase(missing_tactical_explanation.begin() + 1);
+    assert(observe_page(missing_tactical_explanation, {}).page != Page::TacticalDecision);
+
+    const std::vector<TextObservation> timed_bounty {
+        { "悬赏决策", .93, 180, 27 },
+        { "选定悬赏目标，获取额外奖励。", .99, 368, 35 },
+        { "倒计时结束仍未选定将自动分配", .99, 368, 56 },
+        { "当前轮到你决策", .99, 946, 31 },
+        { "悬赏·隐匿I", .98, 282, 136 },
+        { "悬赏·特异Ⅲ", .98, 626, 138 },
+        { "悬赏·损伤Ⅱ", .95, 968, 138 },
+        { "将其击倒者获得1资金", .99, 184, 234 },
+        { "将其击倒者获得3资金", .99, 526, 232 },
+        { "击倒者获得2资金", .99, 868, 234 },
+        { "悬赏·特异Ⅲ", .97, 284, 434 },
+        { "悬赏·折射ⅡI", .92, 625, 434 },
+        { "悬赏·特异I", .98, 966, 434 },
+        { "将其击倒者获得3资金", .99, 185, 530 },
+        { "士队长，将其击倒者获得2资金", .99, 526, 530 },
+        { "α，将其击倒者获得1资金", .99, 865, 529 },
+    };
+    assert(observe_page(timed_bounty, identities).page == Page::BountySelection);
+    assert(supply_own_turn(timed_bounty) == true);
+    const auto timed_cards = observe_reward_card_offers(timed_bounty);
+    assert(timed_cards.size() == 6);
+    assert(timed_cards[1].title == timed_cards[3].title && timed_cards[1].slot == 1 && timed_cards[3].slot == 3);
+    assert(timed_cards[5].title == "悬赏·特异I" && timed_cards[5].slot == 5);
+    assert(bounty_reward(timed_cards[5].description) == 1);
+    auto another_turn = timed_bounty;
+    another_turn[3].text = "队友正在决策";
+    assert(observe_page(another_turn, identities).page == Page::BountySelection);
+    assert(supply_own_turn(another_turn) == false);
+    auto no_turn_marker = timed_bounty;
+    no_turn_marker.erase(no_turn_marker.begin() + 3);
+    assert(observe_page(no_turn_marker, identities).page == Page::BountySelection);
+    assert(!supply_own_turn(no_turn_marker));
+
     assert(acquired_operator_names().size() == 25);
     for (const auto& name : acquired_operator_names()) {
         assert(acquired_effects(name, false, 1) && acquired_effects(name, true, 6));
@@ -4345,10 +7221,32 @@ int main()
     };
     const auto reconnecting = observe_page(result_reconnecting, identities);
     assert(reconnecting.page == Page::Reconnecting && !settlement_text_verified(reconnecting));
+    assert(!reconnecting.reconnecting_solo_summary);
     assert(lifecycle_next({ "reconnecting" }) == "MiniGame@SPA@LifecycleWait");
     auto cleared_reconnect = result_reconnecting;
     cleared_reconnect.pop_back();
     assert(observe_page(cleared_reconnect, identities).page == Page::Result);
+    // The N12 summary underneath the reconnect overlay had no actionable
+    // return control. Keep the result visible in the log without crediting it.
+    std::vector<TextObservation> reconnecting_solo {
+        { "规程等级12", .999935, 201, 152 }, { "模拟完成", .999892, 161, 191 }, { "通过回合", .999920, 49, 270 },
+        { "14", .999944, 44, 299 },          { "14", .999994, 1113, 526 },      { "等待重新连接中", .999492, 566, 627 },
+    };
+    const auto blocked_solo = observe_page(reconnecting_solo, identities);
+    assert(blocked_solo.page == Page::Reconnecting && !settlement_text_verified(blocked_solo));
+    assert(blocked_solo.reconnecting_solo_summary && blocked_solo.reconnecting_solo_summary->completed);
+    assert(blocked_solo.reconnecting_solo_summary->difficulty == 12);
+    assert(blocked_solo.reconnecting_solo_summary->passed_rounds == 14);
+    reconnecting_solo.push_back({ "13", .999, 45, 300 });
+    assert(!observe_page(reconnecting_solo, identities).reconnecting_solo_summary);
+    reconnecting_solo.pop_back();
+    reconnecting_solo[0].text = "险境模拟";
+    assert(!observe_page(reconnecting_solo, identities).reconnecting_solo_summary);
+    reconnecting_solo[0].text = "规程等级12";
+    reconnecting_solo[1].text = "模拟中断";
+    const auto blocked_interruption = observe_page(reconnecting_solo, identities);
+    assert(
+        blocked_interruption.reconnecting_solo_summary && !blocked_interruption.reconnecting_solo_summary->completed);
     assert(observe_page({ { "尚在模拟中", .999, 436, 412 }, { "返回主页", .999, 1110, 653 } }, identities).page !=
            Page::JointTeamWaiting);
     std::vector<TextObservation> joint_result_texts {
@@ -4912,6 +7810,17 @@ int main()
     const ObservedOperatorInventory after_later_purchase { true, { { "深靛", { 1, 1 } } } };
     assert(!verify_pact_recruitment_delta(before_reinforcement, after_later_purchase, "伊比利亚", 1).verified);
     assert(verify_pact_recruitment_delta(after_reinforcement, after_later_purchase, "伊比利亚", 1).verified);
+    const ObservedOperatorInventory before_leithania_reward { true, { { "折光", { 2, 0 } } } };
+    const auto new_leithania_forms = new_tactical_recruitment_forms(before_leithania_reward, "莱塔尼亚", 4);
+    assert(new_leithania_forms.contains("卡涅利安") && !new_leithania_forms.at("卡涅利安"));
+    assert(!new_leithania_forms.contains("折光") && !new_leithania_forms.contains("归溟幽灵鲨"));
+    assert(!new_tactical_recruitment_forms(before_leithania_reward, "莱塔尼亚", 2).contains("卡涅利安"));
+    assert(new_tactical_recruitment_forms({ false, before_leithania_reward.members }, "莱塔尼亚", 4).empty());
+    auto after_leithania_reward = before_leithania_reward;
+    after_leithania_reward.members.emplace("卡涅利安", OperatorFormCounts { 1, 0 });
+    assert(verify_pact_recruitment_delta(before_leithania_reward, after_leithania_reward, "莱塔尼亚", 1).verified);
+    after_leithania_reward.members.at("卡涅利安") = { 0, 1 };
+    assert(!verify_pact_recruitment_delta(before_leithania_reward, after_leithania_reward, "莱塔尼亚", 1).verified);
     // Real round-9 tactical OCR for the stalled difficulty-2 purchase.
     const auto elite_offer = observe_tactical_offers(
         { { "升华", .99, 281, 285 }, { "你接下来购买的1名干员变为精锐状", .99, 184, 358 }, { "态", .99, 182, 381 } });
@@ -5037,6 +7946,27 @@ int main()
     assert(late_core.action == PreparationAction::Refresh);
     const auto late_pair = choose_preparation(preparation_policy, 4, { { "雪猎", 2, 0 } }, catalog);
     assert(late_pair.action == PreparationAction::Buy && late_pair.name == "雪猎");
+    PreparationPolicy last_coin_probe;
+    last_coin_probe.selected_strategy_id = "band_fang";
+    last_coin_probe.primary_pact = "维多利亚";
+    last_coin_probe.early_board_ready = true;
+    last_coin_probe.dynamic_decision_mode = true;
+    last_coin_probe.allow_refresh = true;
+    last_coin_probe.round = 5;
+    last_coin_probe.bench_occupied = 1;
+    last_coin_probe.ordinary_refreshes_this_round = 0;
+    last_coin_probe.economy_scenario_horizon_round = 14;
+    assert(can_search_before_funds_expire(last_coin_probe, 1));
+    assert(!can_search_before_funds_expire(last_coin_probe, 0));
+    assert(!can_search_before_funds_expire(last_coin_probe, 2));
+    last_coin_probe.selected_strategy_id = "band_cannot";
+    assert(!can_search_before_funds_expire(last_coin_probe, 1));
+    last_coin_probe.selected_strategy_id = "band_fang";
+    last_coin_probe.ordinary_refreshes_this_round = 1;
+    assert(!can_search_before_funds_expire(last_coin_probe, 1));
+    last_coin_probe.ordinary_refreshes_this_round = 0;
+    last_coin_probe.primary_locked_after_activation = true;
+    assert(!can_search_before_funds_expire(last_coin_probe, 1));
     PreparationPolicy freeze_value;
     freeze_value.primary_pact = "谢拉格";
     freeze_value.primary_locked_after_activation = true;
@@ -5379,6 +8309,31 @@ int main()
     assert(std::none_of(unaffordable_pivot.ranking.begin(), unaffordable_pivot.ranking.end(), [](const auto& signal) {
         return signal.pact == "阿戈尔";
     }));
+    // On N12 m09 R4 one Siracusa quote briefly displaced the fielded Wild
+    // Mane route. The upgrade then made the same shop quote unaffordable.
+    PreparationPolicy r4_route;
+    r4_route.primary_pact = "卡西米尔";
+    r4_route.dynamic_primary_pact = true;
+    r4_route.dynamic_decision_mode = true;
+    r4_route.shop_level = 2;
+    r4_route.round = 4;
+    r4_route.bench_occupied = 0;
+    r4_route.deployed_population = 5;
+    r4_route.enabled_core_pacts = { "卡西米尔", "叙拉古" };
+    r4_route.owned = {
+        { "野鬃", { 1, false, true } },
+        { "拉普兰德", { 1, false, true } },
+        { "摆渡人", { 2, false, true } },
+        { "夏栎", { 1, false, true } },
+    };
+    const std::vector<ShopOffer> single_siracusa_quote { { "复奏", 3, 0 } };
+    const auto stable_opening = choose_dynamic_primary_pact(r4_route, single_siracusa_quote, catalog, 8);
+    assert(stable_opening.valid && stable_opening.ranking.front().pact == "叙拉古");
+    assert(stable_opening.primary_pact == "卡西米尔");
+    auto siracusa_activation_quotes = single_siracusa_quote;
+    siracusa_activation_quotes.push_back({ "伺夜", 3, 1 });
+    assert(choose_dynamic_primary_pact(r4_route, siracusa_activation_quotes, catalog, 8).primary_pact == "叙拉古");
+
     // The round-six shop had two Victoria engines and an installed Iberia
     // pair. Paying five funds for the two could still activate neither pact.
     auto installed_iberia = dynamic_policy;
@@ -5428,6 +8383,79 @@ int main()
         }();
         const auto unknown_slots = choose_dynamic_primary_pact(locked_iberia, partial_victoria, catalog, 10);
         assert(!victoria_signal(unknown_slots).funded_growth_package_cost && unknown_slots.primary_pact == "伊比利亚");
+    }
+
+    {
+        // N12 R6: a verified recruit filled Victoria's remaining membership
+        // slot before a paid refresh produced the competing Kjerag quotes.
+        PreparationPolicy route;
+        route.primary_pact = "卡西米尔";
+        route.selected_strategy_id = "band_survive";
+        route.dynamic_primary_pact = true;
+        route.round = 6;
+        route.shop_level = 3;
+        route.deployed_population = 8;
+        route.bench_occupied = 1;
+        route.owned = { { "哈洛德", { 1, false, true } }, { "慕斯", { 1, false, true } },
+                        { "拜松", { 1, false, true } },   { "波登可", { 1, false, true } },
+                        { "瑕光", { 1, false, true } },   { "褐果", { 1, false, false } },
+                        { "角峰", { 1, false, true } },   { "野鬃", { 1, false, true } },
+                        { "霜叶", { 1, true, true } } };
+        const std::vector<ShopOffer> first_shop { { "拜松", 2, 3 },
+                                                  { "幽灵鲨", 2, 2 },
+                                                  { "风絮", 3, 1 },
+                                                  { "Miss.Christine", 3, 0 } };
+        const std::vector<ShopOffer> refreshed_shop { { "极光", 3, 3 },
+                                                      { "哈洛德", 3, 2 },
+                                                      { "摆渡人", 2, 1 },
+                                                      { "初雪", 3, 0 } };
+        assert(choose_dynamic_primary_pact(route, first_shop, catalog, 9).primary_pact == "维多利亚");
+        route.primary_pact = "维多利亚";
+        assert(choose_dynamic_primary_pact(route, refreshed_shop, catalog, 5).primary_pact == "谢拉格");
+        route.owned["Miss.Christine"] = { 1, false, false };
+        ++route.bench_occupied;
+        const auto funded = choose_dynamic_primary_pact(route, refreshed_shop, catalog, 5);
+        assert(funded.primary_pact == "维多利亚" && funded.ranking.front().pact == "谢拉格");
+        assert(funded.ranking.front().funded_growth_package_cost == 3);
+        const auto incumbent = std::ranges::find(funded.ranking, "维多利亚", &DynamicPactSignal::pact);
+        assert(incumbent != funded.ranking.end() && incumbent->funded_growth_package_cost == 0);
+        assert(choose_preparation(route, 5, refreshed_shop, catalog).selected_pact == "维多利亚");
+
+        auto alternate_ready = route;
+        alternate_ready.owned.erase("拜松");
+        alternate_ready.owned.erase("野鬃");
+        alternate_ready.owned["初雪"] = { 1, false, true };
+        alternate_ready.owned["极光"] = { 1, false, true };
+        assert(choose_dynamic_primary_pact(alternate_ready, {}, catalog, 5).primary_pact == "谢拉格");
+        route.disabled_pacts = { "维多利亚" };
+        assert(choose_dynamic_primary_pact(route, refreshed_shop, catalog, 5).primary_pact == "谢拉格");
+    }
+
+    {
+        // N12 R6: two newly purchased Syracuse operators were still on the
+        // bench when a refresh offered Istina and no third Ursus member.
+        PreparationPolicy syracusa_opening;
+        syracusa_opening.primary_pact = "叙拉古";
+        syracusa_opening.selected_strategy_id = "band_copy";
+        syracusa_opening.dynamic_primary_pact = true;
+        syracusa_opening.round = 6;
+        syracusa_opening.shop_level = 3;
+        syracusa_opening.deployed_population = 8;
+        syracusa_opening.bench_occupied = 3;
+        syracusa_opening.enabled_core_pacts = { "阿戈尔", "叙拉古", "乌萨斯" };
+        syracusa_opening.owned = { { "霜叶", { 1, false, true } },
+                                   { "幽灵鲨", { 2, false, true } },
+                                   { "折桠", { 1, false, true } },
+                                   { "复奏", { 1, false, false } },
+                                   { "忍冬", { 1, false, false } } };
+        std::vector<ShopOffer> refreshed { { "深巡", 3, 3 }, { "真理", 1, 2 }, { "灰喉", 2, 1 }, { "极光", 3, 0 } };
+        const auto speculative = choose_dynamic_primary_pact(syracusa_opening, refreshed, catalog, 3);
+        assert(speculative.primary_pact == "叙拉古" && speculative.ranking.front().pact == "乌萨斯");
+        assert(!speculative.ranking.front().funded_growth_package_cost);
+        refreshed.push_back({ "奥尔佳", 2, 4 });
+        assert(choose_dynamic_primary_pact(syracusa_opening, refreshed, catalog, 3).primary_pact == "乌萨斯");
+        syracusa_opening.disabled_pacts = { "叙拉古" };
+        assert(choose_dynamic_primary_pact(syracusa_opening, refreshed, catalog, 3).primary_pact == "乌萨斯");
     }
 
     // Live regulation 5 R5. Purchasing Pramanix kept two owned Kjerag
@@ -5873,6 +8901,30 @@ int main()
     d4_ursus.shop_discount_wait_round = 6;
     assert(should_upgrade_dynamic_shop(d4_ursus, 11, 9, d4_ursus_round7, catalog));
 
+    // The N12 m12 round-7 pair already owned Istina. Its remaining
+    // activation choices cannot be bought with the single post-refresh coin.
+    auto n12_ursus = d4_ursus;
+    n12_ursus.selected_strategy_id = "band_fang";
+    n12_ursus.current_life = 24;
+    n12_ursus.bench_occupied = 0;
+    n12_ursus.free_refreshes = 0;
+    n12_ursus.owned = { { "折桠", { 1, false, true } }, { "真理", { 1, false, true } },
+                        { "野鬃", { 1, false, true } }, { "拉普兰德", { 1, false, true } },
+                        { "渡桥", { 1, false, true } }, { "夏栎", { 1, false, true } },
+                        { "复奏", { 1, false, true } }, { "莎草", { 1, false, true } } };
+    const std::vector<ShopOffer> n12_ursus_round7 {
+        { "罗比菈塔", 3, 0 },
+        { "伊桑", 3, 2 },
+        { "瑕光", 3, 3 },
+        { "折光", 3, 4 },
+    };
+    assert(!should_upgrade_dynamic_shop(n12_ursus, 11, 9, n12_ursus_round7, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("activation roll") != std::string::npos);
+    assert(choose_preparation(n12_ursus, 11, n12_ursus_round7, catalog).action == PreparationAction::Refresh);
+    assert(should_upgrade_dynamic_shop(n12_ursus, 11, 8, n12_ursus_round7, catalog));
+    n12_ursus.free_refreshes = 1;
+    assert(should_upgrade_dynamic_shop(n12_ursus, 11, 9, n12_ursus_round7, catalog));
+
     // Recorded regulation-3 round-7 shop and roster. The positive and zero
     // outcomes isolate the live replacement review input to the policy.
     auto kjerag_market = discount_window;
@@ -5962,6 +9014,10 @@ int main()
     assert(!is_terminal_output_candidate("斯卡蒂", "阿戈尔"));
     assert(is_terminal_output_candidate("克莱门莎", "阿戈尔"));
     assert(is_terminal_output_candidate("乌尔比安", "阿戈尔"));
+    assert(is_primary_output_candidate("维伊", "乌萨斯"));
+    assert(!is_terminal_output_candidate("维伊", "乌萨斯"));
+    assert(is_terminal_output_candidate("怒潮凛冬", "乌萨斯"));
+    assert(is_terminal_output_candidate("塔露拉", "乌萨斯"));
     assert(!is_primary_output_candidate("归溟幽灵鲨", "阿戈尔"));
     assert(!is_primary_output_candidate("浊心斯卡蒂", "阿戈尔"));
     auto egir_gift = egir_terminal_window;
@@ -6011,6 +9067,294 @@ int main()
     assert(should_upgrade_dynamic_shop(damaged_ursus_board, 11, 11, {}, catalog, &upgrade_hold));
     assert(!upgrade_hold);
 
+    // At the N12 boss shop neither individually quoted Hellagur improved
+    // the full field. Two separate refreshes could not pay for a promotion.
+    auto ursus_boss_shop = damaged_ursus_board;
+    ursus_boss_shop.round = 14;
+    ursus_boss_shop.shop_level = 5;
+    ursus_boss_shop.boss_preparation = true;
+    ursus_boss_shop.bench_occupied = 8;
+    ursus_boss_shop.full_field_offer_improvements["赫拉格"] = 0;
+    const std::vector<ShopOffer> hellagur_quote { { "赫拉格", 3, 3 } };
+    assert(choose_preparation(ursus_boss_shop, 9, hellagur_quote, catalog).action != PreparationAction::Buy);
+    ursus_boss_shop.owned["赫拉格"] = { 1, false, false };
+    assert(choose_preparation(ursus_boss_shop, 6, hellagur_quote, catalog).action != PreparationAction::Buy);
+    const std::vector<ShopOffer> hellagur_pair { { "赫拉格", 3, 3 }, { "赫拉格", 3, 4 } };
+    assert(choose_preparation(ursus_boss_shop, 6, hellagur_pair, catalog).name == "赫拉格");
+    assert(choose_preparation(ursus_boss_shop, 5, hellagur_pair, catalog).action != PreparationAction::Buy);
+    ursus_boss_shop.owned.erase("赫拉格");
+    ursus_boss_shop.full_field_offer_improvements["赫拉格"] = 600;
+    assert(choose_preparation(ursus_boss_shop, 9, hellagur_quote, catalog).name == "赫拉格");
+    ursus_boss_shop.full_field_offer_improvements["赫拉格"] = 0;
+    ursus_boss_shop.boss_preparation = false;
+    assert(choose_preparation(ursus_boss_shop, 9, hellagur_quote, catalog).name == "赫拉格");
+
+    // N12 R8: the projected full-field Black Key exchange is affordable,
+    // but paying the visible book quote leaves only enough for equipment.
+    auto damaged_kazimierz = damaged_ursus_board;
+    damaged_kazimierz.primary_pact = "卡西米尔";
+    damaged_kazimierz.selected_strategy_id = "band_survive";
+    damaged_kazimierz.current_life = 13;
+    damaged_kazimierz.round = 8;
+    damaged_kazimierz.bench_occupied = 2;
+    damaged_kazimierz.allow_refresh = true;
+    damaged_kazimierz.enabled_core_pacts = { "卡西米尔", "莱塔尼亚", "伊比利亚", "阿戈尔" };
+    damaged_kazimierz.owned = {
+        { "历阵锐枪芬", { 1, false, true } }, { "吉星", { 1, false, true } },   { "哈洛德", { 1, false, true } },
+        { "复奏", { 1, false, true } },       { "幽灵鲨", { 1, false, false } }, { "深靛", { 1, true, true } },
+        { "灰喉", { 1, false, true } },       { "砾", { 1, false, true } },       { "野鬃", { 2, false, true } }
+    };
+    assert(dynamic_target_shop_level(damaged_kazimierz, catalog) == 6);
+    damaged_kazimierz.full_field_offer_improvements = {
+        { "黑键", 360 }, { "伊桑", 240 }, { "夜莺", 240 }, { "斯卡蒂", 0 }, { "杰克", 0 }
+    };
+    const std::vector<ShopOffer> live_recovery { { "多功能补剂", 2, 5 }, { "黑键", 3, 4 }, { "斯卡蒂", 3, 3 },
+                                                  { "伊桑", 3, 2 }, { "杰克", 2, 1 }, { "夜莺", 3, 0 } };
+    auto black_key_recovery = choose_preparation(damaged_kazimierz, 13, live_recovery, catalog);
+    assert(black_key_recovery.action == PreparationAction::Buy && black_key_recovery.name == "黑键" &&
+           black_key_recovery.selected_pact == "卡西米尔");
+    assert(!should_upgrade_dynamic_shop(damaged_kazimierz, 13, 11, live_recovery, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("recent durability loss") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(damaged_kazimierz, 14, 11, live_recovery, catalog));
+    damaged_kazimierz.current_life = 21;
+    assert(choose_preparation(damaged_kazimierz, 13, live_recovery, catalog)
+               .reason.find("on-field improvement after recent durability loss") == std::string::npos);
+
+    // N12 Victoria R7 bought U-Official for a 240-point tier difference,
+    // then spent again to replace him with Catherine before either could fight.
+    auto victoria_recovery = damaged_kazimierz;
+    victoria_recovery.primary_pact = "维多利亚";
+    victoria_recovery.selected_strategy_id = "band_fang";
+    victoria_recovery.enabled_core_pacts = { "维多利亚" };
+    victoria_recovery.support_pacts = { "奥术", "远见" };
+    victoria_recovery.owned = { { "Miss.Christine", { 1, false, true } },
+                                { "慕斯", { 1, false, true } },
+                                { "渡桥", { 1, false, true } } };
+    victoria_recovery.round = 7;
+    victoria_recovery.growth_scenario_horizon_round = 14;
+    victoria_recovery.shop_level = 4;
+    victoria_recovery.last_round_life_loss = 7;
+    victoria_recovery.earlier_round_life_loss = 1;
+    victoria_recovery.current_life = 16;
+    victoria_recovery.ordinary_refreshes_this_round = 0;
+    victoria_recovery.full_field_offer_improvements = { { "乌有", 240 }, { "初雪", 0 }, { "星源", 0 }, { "莎草", 0 } };
+    victoria_recovery.full_field_tier_only_offers = { "乌有" };
+    const std::vector<ShopOffer> victoria_weak_shop { { "乌有", 3, 4 },
+                                                      { "初雪", 3, 3 },
+                                                      { "星源", 3, 2 },
+                                                      { "莎草", 3, 1 } };
+    const auto kate_search = choose_preparation(victoria_recovery, 10, victoria_weak_shop, catalog);
+    assert(
+        kate_search.action == PreparationAction::Refresh && kate_search.price == 1 &&
+        kate_search.reason.find("tier-only exchange") != std::string::npos);
+    assert(choose_preparation(victoria_recovery, 3, victoria_weak_shop, catalog).name == "乌有");
+    assert(prefer_owned_urgent_reinforcement(victoria_recovery, 10, victoria_weak_shop, catalog, 120));
+    victoria_recovery.ordinary_refreshes_this_round = 1;
+    assert(choose_preparation(victoria_recovery, 10, victoria_weak_shop, catalog).name == "乌有");
+    victoria_recovery.ordinary_refreshes_this_round = 0;
+    victoria_recovery.current_life = 7;
+    assert(choose_preparation(victoria_recovery, 10, victoria_weak_shop, catalog).name == "乌有");
+    victoria_recovery.current_life = 16;
+    victoria_recovery.full_field_offer_improvements["凯瑟琳"] = 1600;
+    const std::vector<ShopOffer> victoria_real_recruit { { "凯瑟琳", 3, 2 }, { "乌有", 3, 4 } };
+    assert(choose_preparation(victoria_recovery, 10, victoria_real_recruit, catalog).name == "凯瑟琳");
+
+    // N12 R11 spent three on U-Official before using the stronger owned Fang.
+    // Compare verified full-field quotes before spending or selling for space.
+    auto late_kazimierz = damaged_kazimierz;
+    late_kazimierz.round = 11;
+    late_kazimierz.current_life = 2;
+    late_kazimierz.last_round_life_loss = 7;
+    late_kazimierz.earlier_round_life_loss = 1;
+    late_kazimierz.bench_occupied = 8;
+    late_kazimierz.full_field_offer_improvements = { { "乌有", 1990 }, { "归溟幽灵鲨", 1210 } };
+    const std::vector<ShopOffer> late_recovery_quotes { { "乌有", 3, 3 }, { "归溟幽灵鲨", 3, 2 } };
+    assert(prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 3590));
+    assert(prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 1990));
+    assert(!prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 1210));
+    assert(!prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 0));
+    late_kazimierz.bench_occupied = 10;
+    assert(prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 3590));
+    assert(!prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 1210));
+    assert(prefer_owned_urgent_reinforcement(late_kazimierz, 1, late_recovery_quotes, catalog, 1210));
+    late_kazimierz.boss_preparation = true;
+    assert(!prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 3590));
+    late_kazimierz.boss_preparation = false;
+    late_kazimierz.last_round_life_loss = 0;
+    assert(!prefer_owned_urgent_reinforcement(late_kazimierz, 11, late_recovery_quotes, catalog, 3590));
+
+    const ReplacementChoice held_reinforcement { .found = true,
+                                                 .incoming = "安洁莉娜",
+                                                 .outgoing = "摆渡人",
+                                                 .x = 620,
+                                                 .y = 330,
+                                                 .improvement = 2980 };
+    ReplacementChoice weak_quote { .found = true,
+                                   .incoming = "风丸",
+                                   .outgoing = "摆渡人",
+                                   .x = 620,
+                                   .y = 330,
+                                   .improvement = 120 };
+    assert(owned_reinforcement_reserves_receiver(held_reinforcement, weak_quote));
+    weak_quote.outgoing = "矩";
+    assert(!owned_reinforcement_reserves_receiver(held_reinforcement, weak_quote));
+    weak_quote.outgoing = held_reinforcement.outgoing;
+    weak_quote.improvement = 3100;
+    assert(!owned_reinforcement_reserves_receiver(held_reinforcement, weak_quote));
+    weak_quote.improvement = 120;
+    weak_quote.heals_frontline = true;
+    assert(!owned_reinforcement_reserves_receiver(held_reinforcement, weak_quote));
+    weak_quote.heals_frontline = false;
+    weak_quote.restores_strategy_core = true;
+    assert(!owned_reinforcement_reserves_receiver(held_reinforcement, weak_quote));
+
+    // N12 Sargon R9, entering with 17 life after losing 6 and 5 in
+    // consecutive waves. Paying 10 of 11 leaves no budget for Ethan.
+    auto damaged_sargon = damaged_kazimierz;
+    damaged_sargon.selected_strategy_id = "band_copy";
+    damaged_sargon.primary_pact = "萨尔贡";
+    damaged_sargon.round = 9;
+    damaged_sargon.growth_scenario_horizon_round = 14;
+    damaged_sargon.current_life = 17;
+    damaged_sargon.last_round_life_loss = 5;
+    damaged_sargon.earlier_round_life_loss = 6;
+    damaged_sargon.bench_occupied = 5;
+    damaged_sargon.enabled_core_pacts = { "萨尔贡", "乌萨斯", "莱塔尼亚", "炎" };
+    damaged_sargon.owned = { { "泡泡", { 1, false, true } },     { "艾丝黛尔", { 1, false, true } },
+                             { "卡涅利安", { 2, false, true } }, { "莎草", { 1, false, true } },
+                             { "空弦", { 1, false, true } },     { "灰喉", { 1, false, true } },
+                             { "至简", { 2, false, true } },     { "拜松", { 1, false, true } } };
+    damaged_sargon.full_field_offer_improvements = { { "伊桑", 240 }, { "锡人", 120 }, { "风絮", 0 }, { "凯瑟琳", 0 } };
+    const std::vector<ShopOffer> damaged_sargon_quotes { { "M3茧甲", 2, 5 }, { "凯瑟琳", 3, 4 }, { "风絮", 3, 3 },
+                                                         { "锡人", 3, 2 },   { "伊桑", 3, 1 },   { "风絮", 3, 0 } };
+    assert(choose_preparation(damaged_sargon, 11, damaged_sargon_quotes, catalog).name == "伊桑");
+    assert(!should_upgrade_dynamic_shop(damaged_sargon, 11, 10, damaged_sargon_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("recent durability loss") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(damaged_sargon, 13, 10, damaged_sargon_quotes, catalog));
+    damaged_sargon.earlier_round_life_loss = -1;
+    assert(should_upgrade_dynamic_shop(damaged_sargon, 11, 10, damaged_sargon_quotes, catalog));
+
+    // N12 Kjerag R10 entered with six life after two eight-life losses.
+    // Book V took nine of twelve gold and the last three bought an idle
+    // second Pramanix; a refresh would have required a useful recruit budget.
+    auto critical_kjerag = damaged_kazimierz;
+    critical_kjerag.primary_pact = "谢拉格";
+    critical_kjerag.enabled_core_pacts = { "谢拉格", "维多利亚", "卡西米尔" };
+    critical_kjerag.round = 10;
+    critical_kjerag.current_life = 6;
+    critical_kjerag.last_round_life_loss = 8;
+    critical_kjerag.earlier_round_life_loss = 8;
+    critical_kjerag.growth_scenario_horizon_round = 14;
+    critical_kjerag.bench_occupied = 9;
+    critical_kjerag.owned = {
+        { "初雪", { 1, false, true } },  { "哈洛德", { 1, false, true } }, { "星源", { 1, false, true } },
+        { "极光", { 1, false, true } },  { "空弦", { 1, false, true } },   { "耶拉", { 1, false, true } },
+        { "角峰", { 1, true, true } },   { "青枳", { 1, false, true } },   { "华法琳", { 1, false, false } },
+        { "忍冬", { 1, false, false } }, { "慕斯", { 1, false, false } },  { "摆渡人", { 1, false, false } },
+        { "深靛", { 1, false, false } }, { "瑰盐", { 1, false, false } },  { "蓝毒", { 1, false, false } },
+        { "褐果", { 1, false, false } }, { "锡人", { 1, false, false } }
+    };
+    const std::vector<ShopOffer> critical_kjerag_quotes {
+        { "拉普兰德", 2, 0 }, { "初雪", 3, 1 },   { "白铁", 3, 2 },
+        { "夏栎", 2, 3 },     { "凯瑟琳", 3, 4 }, { "卡西米尔竞技旗", 2, 5 },
+    };
+    critical_kjerag.full_field_offer_improvements = {
+        { "拉普兰德", 0 }, { "初雪", 0 }, { "白铁", 0 }, { "夏栎", 0 }, { "凯瑟琳", 0 },
+    };
+    assert(
+        choose_preparation(critical_kjerag, 12, critical_kjerag_quotes, catalog).action == PreparationAction::Refresh);
+    assert(!should_upgrade_dynamic_shop(critical_kjerag, 12, 9, critical_kjerag_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("recent durability loss") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(critical_kjerag, 13, 9, critical_kjerag_quotes, catalog));
+    // The N12 Victoria R12 sale brought funds from 12 to 13, with nine
+    // needed for book VI and none of the visible recruits strengthening the field.
+    auto late_victoria = critical_kjerag;
+    late_victoria.primary_pact = "维多利亚";
+    late_victoria.selected_strategy_id = "band_fang";
+    late_victoria.enabled_core_pacts = { "维多利亚" };
+    late_victoria.round = 12;
+    late_victoria.shop_level = 5;
+    late_victoria.current_life = 3;
+    late_victoria.earlier_round_life_loss = 6;
+    late_victoria.owned = { { "Miss.Christine", { 1, false, true } }, { "凯瑟琳", { 1, true, true } },
+                            { "卡达", { 1, false, false } },          { "塔露拉", { 1, false, false } },
+                            { "夜莺", { 1, false, true } },           { "慕斯", { 1, false, true } },
+                            { "摆渡人", { 1, true, false } },         { "水灯心", { 1, false, true } },
+                            { "涤火杰西卡", { 2, false, true } },     { "深巡", { 1, false, false } },
+                            { "空弦", { 1, false, true } },           { "维娜·维多利亚", { 1, false, true } },
+                            { "罗比菈塔", { 1, false, false } } };
+    late_victoria.full_field_offer_improvements = { { "深巡", 0 },
+                                                    { "雪猎", 0 },
+                                                    { "奥尔佳", 0 },
+                                                    { "烈夏", 0 },
+                                                    { "山", 0 } };
+    const std::vector<ShopOffer> late_victoria_quotes { { "深巡", 3, 3 },
+                                                        { "雪猎", 3, 4 },
+                                                        { "奥尔佳", 3, 1 },
+                                                        { "烈夏", 2, 0 },
+                                                        { "山", 3, 2 } };
+    assert(next_wave_may_be_lethal(late_victoria));
+    assert(choose_preparation(late_victoria, 13, late_victoria_quotes, catalog).action == PreparationAction::Refresh);
+    assert(!should_upgrade_dynamic_shop(late_victoria, 13, 9, late_victoria_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("potentially fatal late wave") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(late_victoria, 14, 9, late_victoria_quotes, catalog));
+    late_victoria.last_round_life_loss = 0;
+    assert(!next_wave_may_be_lethal(late_victoria));
+    critical_kjerag.owned["初雪"].copies = 2;
+    assert(choose_preparation(critical_kjerag, 12, critical_kjerag_quotes, catalog).name == "初雪");
+    critical_kjerag.owned["初雪"].copies = 1;
+    critical_kjerag.current_life = 14;
+    assert(choose_preparation(critical_kjerag, 12, critical_kjerag_quotes, catalog).name == "初雪");
+
+    // N12 m03 R11 had 9 durability, kept after one clean round and a
+    // seven-point loss. Wendy had no available swap on either shop.
+    auto late_iberia = late_victoria;
+    late_iberia.primary_pact = "伊比利亚";
+    late_iberia.enabled_core_pacts = { "伊比利亚" };
+    late_iberia.round = 11;
+    late_iberia.shop_level = 4;
+    late_iberia.current_life = 9;
+    late_iberia.earlier_round_life_loss = 7;
+    late_iberia.bench_occupied = 5;
+    late_iberia.owned = { { "历阵锐枪芬", { 1, false, true } }, { "复奏", { 1, true, true } },
+                          { "拉普兰德", { 2, false, true } },   { "旅骨", { 2, false, true } },
+                          { "深靛", { 1, true, true } },        { "蓝毒", { 2, false, true } },
+                          { "褐果", { 1, false, true } },       { "流明", { 1, false, true } } };
+    late_iberia.full_field_offer_improvements = { { "温蒂", 0 } };
+    const std::vector<ShopOffer> wendy_quote { { "温蒂", 3, 0 } };
+    assert(choose_preparation(late_iberia, 11, wendy_quote, catalog).action == PreparationAction::Refresh);
+    late_iberia.owned["温蒂"] = { 1, false, false };
+    assert(choose_preparation(late_iberia, 6, wendy_quote, catalog).action == PreparationAction::Refresh);
+    const std::vector<ShopOffer> wendy_pair { { "温蒂", 3, 0 }, { "温蒂", 3, 1 } };
+    assert(choose_preparation(late_iberia, 6, wendy_pair, catalog).name == "温蒂");
+    late_iberia.owned.erase("温蒂");
+    late_iberia.full_field_offer_improvements.at("温蒂") = 500;
+    assert(choose_preparation(late_iberia, 11, wendy_quote, catalog).name == "温蒂");
+    late_iberia.full_field_offer_improvements.at("温蒂") = 0;
+    late_iberia.current_life = 16;
+    assert(choose_preparation(late_iberia, 11, wendy_quote, catalog).name == "温蒂");
+
+    // N12 m03 R12 with three durability. Paying eight for book V exhausted
+    // all funds beyond Pith, while the visible board still needed help.
+    late_iberia.round = 12;
+    late_iberia.bench_occupied = 9;
+    late_iberia.current_life = 3;
+    late_iberia.last_round_life_loss = 6;
+    late_iberia.earlier_round_life_loss = 0;
+    late_iberia.full_field_offer_improvements = {
+        { "莎草", 450 }, { "山", 120 }, { "海沫", 0 }, { "安洁莉娜", 0 }, { "奥斯塔", 0 },
+    };
+    late_iberia.full_field_tier_only_offers = { "山" };
+    const std::vector<ShopOffer> lethal_iberia_quotes {
+        { "莎草", 3, 3 }, { "山", 3, 4 }, { "海沫", 3, 2 }, { "安洁莉娜", 3, 1 }, { "奥斯塔", 3, 0 },
+    };
+    assert(choose_preparation(late_iberia, 11, lethal_iberia_quotes, catalog).name == "莎草");
+    assert(!should_upgrade_dynamic_shop(late_iberia, 11, 8, lethal_iberia_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("another recruit opportunity") != std::string::npos);
+    assert(should_upgrade_dynamic_shop(late_iberia, 11, 4, lethal_iberia_quotes, catalog));
+    late_iberia.allow_refresh = false;
+    assert(should_upgrade_dynamic_shop(late_iberia, 11, 8, lethal_iberia_quotes, catalog));
+
     auto same_shop_window = dynamic_decision;
     same_shop_window.primary_pact = "乌萨斯";
     same_shop_window.shop_level = 2;
@@ -6035,6 +9379,101 @@ int main()
     assert(should_upgrade_dynamic_shop(same_shop_window, 2, 2, ursus_triple, catalog, &upgrade_hold));
     same_shop_window.tactical_elite_purchase_pending = true;
     assert(should_upgrade_dynamic_shop(same_shop_window, 7, 7, ursus_triple, catalog, &upgrade_hold));
+    // N12 band_survive, round 3. Paying 3 gold for book II first
+    // leaves only enough for one of the two visible Indigo copies.
+    auto opening_indigo = dynamic_decision;
+    opening_indigo.selected_strategy_id = "band_survive";
+    opening_indigo.primary_pact = "卡西米尔";
+    opening_indigo.enabled_core_pacts = { "卡西米尔", "伊比利亚", "阿戈尔" };
+    opening_indigo.dynamic_primary_pact = true;
+    opening_indigo.shop_level = 1;
+    opening_indigo.round = 3;
+    opening_indigo.deployed_population = 4;
+    opening_indigo.bench_occupied = 0;
+    opening_indigo.early_board_ready = true;
+    opening_indigo.last_round_life_loss = 0;
+    opening_indigo.owned = {
+        { "幽灵鲨", { 1, false, true } }, { "野鬃", { 2, false, true } }, { "深靛", { 1, false, true } }
+    };
+    const std::vector<ShopOffer> indigo_shop {
+        { "深靛", 2, 0 }, { "卡达", 2, 1 }, { "深靛", 2, 2 }, { "虹彩活血饮料", 1, 3 }
+    };
+    assert(!should_upgrade_dynamic_shop(opening_indigo, 6, 3, indigo_shop, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->promotion_target == "深靛" && upgrade_hold->promotion_recruit_budget == 4);
+    const auto first_indigo = choose_preparation(opening_indigo, 6, indigo_shop, catalog);
+    assert(first_indigo.action == PreparationAction::Buy && first_indigo.name == "深靛" &&
+           first_indigo.selected_pact == "卡西米尔");
+    assert(first_indigo.reason.find("opening field stacker") != std::string::npos);
+    auto paired_indigo = opening_indigo;
+    assert(add_initial_copies(paired_indigo.owned.at("深靛")));
+    ++paired_indigo.bench_occupied;
+    const std::vector<ShopOffer> after_first_indigo(indigo_shop.begin() + 1, indigo_shop.end());
+    assert(!should_upgrade_dynamic_shop(paired_indigo, 4, 3, after_first_indigo, catalog));
+    const auto last_indigo = choose_preparation(paired_indigo, 4, after_first_indigo, catalog);
+    assert(last_indigo.action == PreparationAction::Buy && last_indigo.name == "深靛");
+    opening_indigo.primary_locked_after_activation = true;
+    const auto locked_opening = choose_preparation(opening_indigo, 6, indigo_shop, catalog);
+    assert(locked_opening.reason.find("opening field stacker") == std::string::npos);
+    opening_indigo.primary_locked_after_activation = false;
+    opening_indigo.disabled_pacts = { "伊比利亚" };
+    const auto banned_opening = choose_preparation(opening_indigo, 6, indigo_shop, catalog);
+    assert(banned_opening.reason.find("opening field stacker") == std::string::npos);
+
+    // N12 m03 R4. After leaking three, five deployed and no healer, the
+    // seven-coin book upgrade consumed the entire budget on this live shop.
+    auto damaged_opening = dynamic_decision;
+    damaged_opening.allow_refresh = true;
+    damaged_opening.dynamic_primary_pact = true;
+    damaged_opening.selected_strategy_id = "band_fang";
+    damaged_opening.primary_pact = "莱塔尼亚";
+    damaged_opening.round = 4;
+    damaged_opening.shop_level = 2;
+    damaged_opening.deployed_population = 5;
+    damaged_opening.bench_occupied = 0;
+    damaged_opening.early_board_ready = true;
+    damaged_opening.early_frontline_count = 3;
+    damaged_opening.last_round_life_loss = 3;
+    damaged_opening.earlier_round_life_loss = 0;
+    damaged_opening.current_life = 21;
+    damaged_opening.ordinary_refreshes_this_round = 0;
+    damaged_opening.owned = { { "地灵", { 1, false, true } },
+                              { "慕斯", { 1, false, true } },
+                              { "拜松", { 1, false, true } },
+                              { "摆渡人", { 1, false, true } },
+                              { "陨星", { 1, false, true } } };
+    damaged_opening.early_board_scores = { { "矩", 600 },
+                                           { "砾", 500 },
+                                           { "幽灵鲨", 500 },
+                                           { "摆渡人", 500 },
+                                           { "莎草", early_recruit_score(PlacementRole::Healer, 3, 2, 0, false, true) },
+                                           { "褐果",
+                                             early_recruit_score(PlacementRole::Healer, 3, 2, 0, false, true) } };
+    damaged_opening.opening_healer_recruits = { "莎草", "褐果" };
+    const std::vector<ShopOffer> damaged_opening_shop { { "砾", 3, 0 },
+                                                        { "矩", 3, 1 },
+                                                        { "幽灵鲨", 2, 2 },
+                                                        { "摆渡人", 2, 3 } };
+    assert(!should_upgrade_dynamic_shop(damaged_opening, 7, 7, damaged_opening_shop, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reserved_refresh && upgrade_hold->reserved_refresh->price == 1);
+    damaged_opening.free_refreshes = 1;
+    assert(!should_upgrade_dynamic_shop(damaged_opening, 7, 7, damaged_opening_shop, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reserved_refresh && upgrade_hold->reserved_refresh->free_refresh);
+    damaged_opening.free_refreshes = 0;
+    damaged_opening.ordinary_refreshes_this_round = 1;
+    assert(should_upgrade_dynamic_shop(damaged_opening, 7, 7, damaged_opening_shop, catalog));
+    const std::vector<ShopOffer> visible_opening_healer { { "莎草", 3, 2 }, { "矩", 3, 1 } };
+    assert(!should_upgrade_dynamic_shop(damaged_opening, 7, 7, visible_opening_healer, catalog, &upgrade_hold));
+    assert(upgrade_hold && !upgrade_hold->reserved_refresh);
+    assert(choose_preparation(damaged_opening, 7, visible_opening_healer, catalog).name == "莎草");
+    damaged_opening.ordinary_refreshes_this_round = 0;
+    assert(should_upgrade_dynamic_shop(damaged_opening, 11, 7, damaged_opening_shop, catalog));
+    assert(should_upgrade_dynamic_shop(damaged_opening, 7, 0, damaged_opening_shop, catalog));
+    damaged_opening.last_round_life_loss = 0;
+    assert(should_upgrade_dynamic_shop(damaged_opening, 7, 7, damaged_opening_shop, catalog));
+    damaged_opening.last_round_life_loss = 3;
+    damaged_opening.opening_healer_recruits.clear();
+    assert(should_upgrade_dynamic_shop(damaged_opening, 7, 7, damaged_opening_shop, catalog));
+
     auto emperor_drone_opening = dynamic_decision;
     emperor_drone_opening.selected_strategy_id = "band_emperor";
     emperor_drone_opening.primary_pact = "乌萨斯";
@@ -6067,6 +9506,40 @@ int main()
     assert(should_upgrade_dynamic_shop(stocked_drones, 7, 7, emperor_drone_shop, catalog));
     emperor_drone_opening.bench_occupied = 3;
     assert(should_upgrade_dynamic_shop(emperor_drone_opening, 7, 7, emperor_drone_shop, catalog));
+    // N12 m04 R3, after the last Wild Mane copy and the Angela reward.
+    auto drone_wave = dynamic_decision;
+    drone_wave.selected_strategy_id = "band_fang";
+    drone_wave.primary_pact = "阿戈尔";
+    drone_wave.round = 3;
+    drone_wave.shop_level = 1;
+    drone_wave.deployed_population = 3;
+    drone_wave.bench_occupied = 1;
+    drone_wave.early_frontline_count = 3;
+    drone_wave.last_round_life_loss = 0;
+    drone_wave.owned = {
+        { "幽灵鲨", { 1, false, true } },
+        { "摆渡人", { 1, false, true } },
+        { "野鬃", { 1, true, true } },
+        { "安哲拉", { 1, false, false } },
+    };
+    drone_wave.opening_anti_air_count = 1;
+    drone_wave.opening_anti_air_recruits = { "霜叶", "安哲拉" };
+    const std::vector<ShopOffer> frostleaf_quotes { { "霜叶", 2, 0 }, { "霜叶", 2, 1 } };
+    assert(should_upgrade_dynamic_shop(drone_wave, 4, 3, frostleaf_quotes, catalog));
+    drone_wave.opening_anti_air_target = 2;
+    assert(!should_upgrade_dynamic_shop(drone_wave, 4, 3, frostleaf_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("霜叶") != std::string::npos);
+    const auto second_shooter = choose_preparation(drone_wave, 4, frostleaf_quotes, catalog);
+    assert(second_shooter.action == PreparationAction::Buy && second_shooter.name == "霜叶");
+    assert(should_upgrade_dynamic_shop(drone_wave, 5, 3, frostleaf_quotes, catalog));
+    assert(should_upgrade_dynamic_shop(drone_wave, 4, 0, frostleaf_quotes, catalog));
+    const std::vector<ShopOffer> only_existing_shooter { { "安哲拉", 2, 0 } };
+    assert(should_upgrade_dynamic_shop(drone_wave, 4, 3, only_existing_shooter, catalog));
+    drone_wave.opening_anti_air_count = 2;
+    drone_wave.owned["霜叶"] = { 1, false, false };
+    ++drone_wave.bench_occupied;
+    assert(should_upgrade_dynamic_shop(drone_wave, 4, 3, frostleaf_quotes, catalog));
+
     auto leave_first_shop = dynamic_decision;
     leave_first_shop.shop_level = 1;
     leave_first_shop.deployed_population = 2;
@@ -6163,6 +9636,72 @@ int main()
     // activation members, even though they may be useful for synthesis.
     assert(should_upgrade_dynamic_shop(live_activation_window, 8, 6, { { "折光", 3, 1 }, { "折光", 3, 3 } }, catalog));
     assert(should_upgrade_dynamic_shop(live_activation_window, 6, 0, real_activation_shop, catalog));
+    // N12 R5: one Aegir member was deployed. Buying book III left one
+    // coin, so neither the newly unlocked recruits nor a useful roll fit.
+    auto egir_pre_activation_search = live_activation_window;
+    egir_pre_activation_search.selected_strategy_id = "band_fang";
+    egir_pre_activation_search.primary_pact = "阿戈尔";
+    egir_pre_activation_search.round = 5;
+    egir_pre_activation_search.shop_level = 2;
+    egir_pre_activation_search.deployed_population = 6;
+    egir_pre_activation_search.bench_occupied = 1;
+    egir_pre_activation_search.current_life = 23;
+    egir_pre_activation_search.economy_scenario_horizon_round = 14;
+    egir_pre_activation_search.growth_scenario_horizon_round = 14;
+    egir_pre_activation_search.ordinary_refreshes_this_round = 0;
+    egir_pre_activation_search.allow_refresh = true;
+    egir_pre_activation_search.owned = { { "安哲拉", { 1, false, true } },
+                                         { "角峰", { 1, false, false } },
+                                         { "雪猎", { 1, false, true } } };
+    const std::vector<ShopOffer> old_book_quotes { { "雪猎", 3, 1 }, { "奥斯塔", 3, 2 }, { "艾丝黛尔", 2, 4 } };
+    assert(!should_upgrade_dynamic_shop(egir_pre_activation_search, 7, 6, old_book_quotes, catalog, &upgrade_hold));
+    assert(upgrade_hold && upgrade_hold->reason.find("missing stacker") != std::string::npos);
+    assert(
+        choose_preparation(egir_pre_activation_search, 7, old_book_quotes, catalog).action ==
+        PreparationAction::Refresh);
+    assert(should_upgrade_dynamic_shop(egir_pre_activation_search, 10, 6, old_book_quotes, catalog));
+    egir_pre_activation_search.ordinary_refreshes_this_round = 1;
+    assert(should_upgrade_dynamic_shop(egir_pre_activation_search, 7, 6, old_book_quotes, catalog));
+    egir_pre_activation_search.ordinary_refreshes_this_round = 0;
+    egir_pre_activation_search.bench_occupied = 2;
+    assert(should_upgrade_dynamic_shop(egir_pre_activation_search, 7, 6, old_book_quotes, catalog));
+    {
+        // N12 round 5. The ordinary purchase fallback filled the final slot
+        // with Indigo and caused the reserved book-II search to disappear.
+        auto search = live_activation_window;
+        search.selected_strategy_id = "band_fang";
+        search.round = 5;
+        search.deployed_population = 7;
+        search.bench_occupied = 0;
+        search.current_life = 23;
+        search.economy_scenario_horizon_round = 14;
+        search.growth_scenario_horizon_round = 14;
+        search.ordinary_refreshes_this_round = 0;
+        search.allow_refresh = true;
+        search.early_board_scores = { { "深靛", 600 }, { "蛇屠箱", 500 }, { "砾", 500 }, { "星源", 600 } };
+        const std::vector<ShopOffer> book_two {
+            { "星源", 3, 0 }, { "深靛", 2, 1 }, { "蛇屠箱", 3, 4 }, { "砾", 3, 5 }
+        };
+        assert(choose_preparation(search, 9, book_two, catalog).name == "深靛");
+        assert(!should_upgrade_dynamic_shop(search, 9, 6, book_two, catalog, &upgrade_hold));
+        assert(upgrade_hold && upgrade_hold->reserved_refresh);
+        assert(
+            upgrade_hold->reserved_refresh->action == PreparationAction::Refresh &&
+            upgrade_hold->reserved_refresh->price == 1 && !upgrade_hold->reserved_refresh->free_refresh);
+        search.free_refreshes = 1;
+        assert(should_upgrade_dynamic_shop(search, 9, 6, book_two, catalog));
+        assert(!should_upgrade_dynamic_shop(search, 8, 6, book_two, catalog, &upgrade_hold));
+        assert(
+            upgrade_hold && upgrade_hold->reserved_refresh && upgrade_hold->reserved_refresh->free_refresh &&
+            upgrade_hold->reserved_refresh->price == 0);
+        search.free_refreshes = 0;
+        search.ordinary_refreshes_this_round = 1;
+        should_upgrade_dynamic_shop(search, 8, 6, book_two, catalog, &upgrade_hold);
+        assert(!upgrade_hold || !upgrade_hold->reserved_refresh);
+        search.ordinary_refreshes_this_round = 0;
+        should_upgrade_dynamic_shop(search, 9, 6, { { "复奏", 3, 1 } }, catalog, &upgrade_hold);
+        assert(!upgrade_hold || !upgrade_hold->reserved_refresh);
+    }
     // D5 R9 had no primary units in the shop, two free refreshes and an
     // upgrade that would drop available funds from twelve to one.
     auto egir_free_refresh_window = live_activation_window;
@@ -6257,6 +9796,26 @@ int main()
     const auto paired = choose_preparation(offered_pair, 4, { { "烈夏", 2, 0 }, { "拉普兰德", 2, 1 } }, catalog);
     assert(paired.action == PreparationAction::Buy && paired.name == "拉普兰德");
     {
+        auto leaking_opening = offered_pair;
+        leaking_opening.primary_pact = "莱塔尼亚";
+        leaking_opening.selected_strategy_id = "band_fang";
+        leaking_opening.round = 2;
+        leaking_opening.current_life = 23;
+        leaking_opening.last_round_life_loss = 1;
+        leaking_opening.bench_occupied = 1;
+        leaking_opening.owned = {
+            { "卡达", { 1, false, true } }, { "地灵", { 1, false, true } }, { "拜松", { 1, false, false } },
+        };
+        leaking_opening.early_board_scores = { { "地灵", 600 }, { "深靛", 600 } };
+        const std::vector<ShopOffer> after_buying_bison { { "地灵", 2, 1 }, { "深靛", 2, 0 } };
+        assert(choose_preparation(leaking_opening, 3, after_buying_bison, catalog).name == "深靛");
+        leaking_opening.last_round_life_loss = 0;
+        assert(choose_preparation(leaking_opening, 3, after_buying_bison, catalog).name == "地灵");
+        leaking_opening.last_round_life_loss = 1;
+        leaking_opening.owned["地灵"].copies = 2;
+        assert(choose_preparation(leaking_opening, 3, after_buying_bison, catalog).name == "地灵");
+    }
+    {
         using asst::battle::Role;
         using asst::battle::SubRole;
         assert(can_attack_air_with_basic_attack(Role::Warrior, SubRole::Warrior_Lord));
@@ -6326,6 +9885,32 @@ int main()
     vacant_opening.deployed_population = 6;
     vacant_opening.selected_strategy_id = "band_cannot";
     assert(spend_surplus().action == PreparationAction::Review);
+    // N12 m04 R4: the two remaining bench cards were a same-name healer pair.
+    auto healer_pair_vacancy = vacant_opening;
+    healer_pair_vacancy.primary_pact = "卡西米尔";
+    healer_pair_vacancy.dynamic_primary_pact = true;
+    healer_pair_vacancy.enabled_core_pacts = { "卡西米尔", "萨尔贡" };
+    healer_pair_vacancy.early_board_ready = true;
+    healer_pair_vacancy.early_frontline_count = 3;
+    healer_pair_vacancy.selected_strategy_id = "band_fang";
+    healer_pair_vacancy.round = 4;
+    healer_pair_vacancy.shop_level = 2;
+    healer_pair_vacancy.bench_occupied = 2;
+    healer_pair_vacancy.owned = { { "摆渡人", { 1, false, true } },   { "灰喉", { 2, false, true } },
+                                  { "艾丝黛尔", { 1, false, true } }, { "褐果", { 2, false, false } },
+                                  { "野鬃", { 1, true, true } },      { "锡人", { 1, false, true } } };
+    healer_pair_vacancy.verified_field_copies = {
+        { "摆渡人", 1 }, { "灰喉", 2 }, { "艾丝黛尔", 1 }, { "野鬃", 1 }, { "锡人", 1 },
+    };
+    healer_pair_vacancy.early_board_scores = { { "角峰", 500 } };
+    const std::vector<ShopOffer> matterhorn_quote { { "角峰", 2, 2 } };
+    const auto fill_after_healer = [&] {
+        return choose_preparation(healer_pair_vacancy, 2, matterhorn_quote, catalog);
+    };
+    assert(fill_after_healer().name == "角峰");
+    healer_pair_vacancy.verified_field_copies.clear();
+    assert(fill_after_healer().action == PreparationAction::Review);
+
     // The regulation 5 R3 offer was 卡达 at 2 with 2 funds, vacant
     // positions and no faction yet. The already fielded copy can form a pair.
     PreparationPolicy early_surplus_pair;
@@ -6377,6 +9962,33 @@ int main()
     assert(healer_repair.action == PreparationAction::Buy && healer_repair.name == "褐果");
     const auto full_field_pair = choose_preparation(full_missing_healer, 2, { { "野鬃", 2, 0 } }, catalog);
     assert(full_field_pair.action == PreparationAction::Buy && full_field_pair.name == "野鬃");
+    {
+        // N12 m06 R6 could fund both 泡泡 and the last 雪猎 copy.
+        auto sargon = full_missing_healer;
+        sargon.primary_pact = "萨尔贡";
+        sargon.round = 6;
+        sargon.shop_level = 3;
+        sargon.bench_occupied = 2;
+        sargon.owned = { { "雪猎", { 2, false, true } },
+                         { "艾丝黛尔", { 1, false, true } },
+                         { "莎草", { 1, false, true } },
+                         { "至简", { 1, false, false } } };
+        sargon.early_board_scores = { { "雪猎", 600 }, { "泡泡", 500 }, { "真理", 600 } };
+        sargon.full_field_offer_improvements = { { "泡泡", 6420 }, { "雪猎", 280 }, { "真理", 520 } };
+        const std::vector<ShopOffer> visible { { "泡泡", 3, 1 }, { "雪猎", 3, 2 }, { "真理", 1, 3 } };
+        const auto stacker_first = choose_preparation(sargon, 6, visible, catalog);
+        assert(stacker_first.action == PreparationAction::Buy && stacker_first.name == "泡泡");
+        assert(choose_preparation(sargon, 5, visible, catalog).name == "雪猎");
+        sargon.bench_occupied = 9;
+        assert(choose_preparation(sargon, 6, visible, catalog).name == "雪猎");
+        sargon.bench_occupied = 2;
+        sargon.full_field_offer_improvements["泡泡"] = 0;
+        assert(choose_preparation(sargon, 6, visible, catalog).name == "雪猎");
+        sargon.full_field_offer_improvements["泡泡"] = 6420;
+        sargon.owned["泡泡"] = { 1, false, false };
+        ++sargon.bench_occupied;
+        assert(choose_preparation(sargon, 3, { visible[1], visible[2] }, catalog).name == "雪猎");
+    }
     auto full_field_no_pair = full_missing_healer;
     full_field_no_pair.owned["野鬃"].copies = 1;
     assert(choose_preparation(full_field_no_pair, 2, { { "野鬃", 2, 0 } }, catalog).action != PreparationAction::Buy);
@@ -6455,6 +10067,23 @@ int main()
     const auto buy_healer_instead_of_refresh = choose_preparation(siracusa_healing_gap, 3, r10_healer_shop, catalog);
     assert(buy_healer_instead_of_refresh.action == PreparationAction::Buy && buy_healer_instead_of_refresh.name == "哈洛德");
     assert(choose_preparation(siracusa_healing_gap, 2, r10_healer_shop, catalog).name == "褐果");
+    {
+        auto unformed = siracusa_healing_gap;
+        unformed.primary_locked_after_activation = false;
+        unformed.round = 6;
+        unformed.early_board_scores = { { "哈洛德", 250 } };
+        const std::vector<ShopOffer> visible_healer { { "哈洛德", 3, 0 } };
+        const auto direct = choose_preparation(unformed, 3, visible_healer, catalog);
+        assert(direct.action == PreparationAction::Buy && direct.name == "哈洛德");
+        assert(direct.reason.find("first healer") != std::string::npos);
+        const auto funding = choose_funding_purchase(unformed, 2, visible_healer, catalog);
+        assert(funding && funding->deficit == 1 && funding->offer.name == "哈洛德");
+        unformed.early_board_scores.clear();
+        assert(choose_preparation(unformed, 3, visible_healer, catalog).name == "哈洛德");
+        unformed.full_field_offer_improvements["哈洛德"] = 0;
+        assert(!choose_funding_purchase(unformed, 2, visible_healer, catalog));
+        assert(choose_preparation(unformed, 3, visible_healer, catalog).action != PreparationAction::Buy);
+    }
     siracusa_healing_gap.owned["褐果"] = { 1, false, false };
     assert(choose_preparation(siracusa_healing_gap, 2, r10_healer_shop, catalog).action != PreparationAction::Buy);
     siracusa_healing_gap.owned.erase("褐果");
@@ -6482,11 +10111,20 @@ int main()
         const std::vector<BoardCell> boss_route { { 3, 2 } };
         const ReplacementBossTargets stationary { boss_opening, {} };
         const ReplacementBossTargets moving { boss_opening, boss_route };
-        assert(replacement_boss_attack_weight(incoming, *outgoing.grid_cell, moving) == 195);
+        outgoing.facing = 'W';
+        const auto moving_attack = replacement_boss_attack(incoming, *outgoing.grid_cell, moving, outgoing.facing);
+        assert(moving_attack.weight == 195 && moving_attack.facing == 'W');
         assert(!choose_replacement("乌萨斯", { outgoing }, { incoming }).found);
         const auto boss_exchange =
             choose_replacement("乌萨斯", { outgoing }, { incoming }, {}, {}, {}, {}, {}, stationary);
         assert(boss_exchange.found && boss_exchange.boss_attack_weight_gain == 390);
+        assert(boss_exchange.boss_attack_facing == 'E');
+        const auto mirrored_target =
+            choose_replacement("乌萨斯", { outgoing }, { incoming }, {}, {}, {}, {}, {}, { boss_route, {} });
+        assert(mirrored_target.boss_attack_facing == 'W');
+        const std::vector<BoardCell> on_receiver { *outgoing.grid_cell };
+        const auto all_facings = replacement_boss_attack(incoming, *outgoing.grid_cell, { on_receiver, {} }, 'W');
+        assert(all_facings.weight == 390 && all_facings.facing == '\0');
         auto six_member_outgoing = outgoing;
         six_member_outgoing.pacts = { "乌萨斯" };
         std::vector<ReplacementMember> six_member_field { six_member_outgoing };
@@ -6496,6 +10134,49 @@ int main()
         assert(!choose_replacement("乌萨斯", six_member_field, { incoming }, {}, {}, {}, {}, {}, stationary).found);
         outgoing.boss_basic_output_known = false;
         assert(!choose_replacement("乌萨斯", { outgoing }, { incoming }, {}, {}, {}, {}, {}, stationary).found);
+
+        // N12 m03 R14: a generic lineup gain paid for an estimated loss
+        // of 342 at the receiver when Ethan replaced Archetto.
+        auto archetto = outgoing;
+        archetto.name = "空弦";
+        archetto.boss_basic_output_known = true;
+        archetto.boss_basic_attack_weight = 513;
+        archetto.boss_basic_range = { { 2, 0 } };
+        auto ethan = incoming;
+        ethan.name = "伊桑";
+        ethan.boss_basic_attack_weight = 171;
+        const auto generic_gain = [](const std::vector<ReplacementMember>& lineup) {
+            return lineup.front().name == "伊桑" ? 800 : 0;
+        };
+        assert(choose_replacement("乌萨斯", { archetto }, { ethan }, {}, generic_gain).found);
+        assert(!choose_replacement("乌萨斯", { archetto }, { ethan }, {}, generic_gain, {}, {}, {}, stationary).found);
+        ethan.strategy_core = true;
+        const auto restore =
+            choose_replacement("乌萨斯", { archetto }, { ethan }, {}, generic_gain, {}, {}, {}, stationary);
+        assert(restore.restores_strategy_core && restore.boss_attack_weight_gain == -342);
+
+        ReplacementMember sole_boss_healer { "褐果", PlacementRole::Healer, { "萨尔贡" } };
+        sole_boss_healer.grid_cell = BoardCell { 4, 4 };
+        sole_boss_healer.route_membership_registered = true;
+        sole_boss_healer.boss_basic_output_known = true;
+        ReplacementMember nonattacking_pallas { "帕拉斯", PlacementRole::Frontline, {} };
+        nonattacking_pallas.boss_basic_output_known = true;
+        nonattacking_pallas.boss_basic_attack_weight = 600;
+        nonattacking_pallas.boss_basic_range = { { 1, 0 } };
+        const auto favour_pallas = [](const std::vector<ReplacementMember>& lineup) {
+            return lineup.front().name == "帕拉斯" ? 1000 : 0;
+        };
+        assert(!choose_replacement(
+                    "莱塔尼亚",
+                    { sole_boss_healer },
+                    { nonattacking_pallas },
+                    {},
+                    favour_pallas,
+                    {},
+                    {},
+                    {},
+                    stationary)
+                    .found);
 
         auto boss_shop_policy = siracusa_healing_gap;
         boss_shop_policy.round = 14;
@@ -6558,6 +10239,63 @@ int main()
         policy.boss_preparation = false;
         assert(choose_preparation(policy, 5, boss_shop, catalog).action != PreparationAction::Buy);
     }
+    {
+        // N12 m06 R14. Only the eastern copy's receiver gives Fartooth
+        // immediate range into the registered stationary boss footprint.
+        const auto terrain = terrain_layout_model("m06", true);
+        assert(terrain);
+        const auto cells = estimate_stationary_boss_edge_footprint(terrain->buildable, { 10, 3 }, true);
+        const ReplacementBossTargets target { cells, {}, true };
+        const auto set_attack = [](ReplacementMember& unit, bool elite) {
+            const auto stats = season_combat_stats(unit.name, elite);
+            assert(stats);
+            unit.boss_basic_output_known = true;
+            unit.boss_basic_range.assign(stats->basic_range.begin(), stats->basic_range.end());
+            unit.boss_basic_attack_weight = season_basic_attack_weight(*stats, {}, elite);
+        };
+        ReplacementMember west { "野鬃",
+                                 PlacementRole::Frontline,
+                                 { "卡西米尔", "突袭" },
+                                 590,
+                                 549,
+                                 438,
+                                 replacement_outgoing_identity_trackable(double_elite, 2) };
+        west.reliable_blocker = false;
+        west.route_membership_registered = true;
+        west.grid_cell = { 4, 4 };
+        west.facing = 'E';
+        set_attack(west, true);
+        auto east = west;
+        east.x = 633;
+        east.grid_cell = { 5, 4 };
+        ReplacementMember fartooth { "远牙", PlacementRole::Ranged, { "卡西米尔" }, 480 };
+        set_attack(fartooth, false);
+        assert(replacement_boss_attack(fartooth, *west.grid_cell, target, 'E').weight == 0);
+        const auto exchange = choose_replacement("卡西米尔", { west, east }, { fartooth }, {}, {}, {}, {}, {}, target);
+        assert(exchange.found && exchange.outgoing == "野鬃" && exchange.x == east.x);
+        assert(exchange.boss_attack_weight_gain > 0 && exchange.boss_attack_facing == 'E');
+        const auto receiver = replacement_growth_geometry({ west, east }, exchange);
+        assert(receiver && receiver->receiver.col == 5 && receiver->neighbors.front().col == 4);
+
+        auto policy = siracusa_healing_gap;
+        policy.primary_pact = "卡西米尔";
+        policy.round = 14;
+        policy.shop_level = 6;
+        policy.boss_preparation = true;
+        policy.bench_occupied = 8;
+        policy.owned["远牙"] = { 1, false, false };
+        policy.promotion_copies["远牙"] = 3;
+        policy.full_field_offer_improvements["远牙"] = exchange.improvement;
+        const std::vector<ShopOffer> one_offer { { "远牙", 3, 0 } };
+        const std::vector<ShopOffer> pair_offers { { "远牙", 3, 0 }, { "远牙", 3, 1 } };
+        assert(choose_preparation(policy, 6, one_offer, catalog).action != PreparationAction::Buy);
+        assert(choose_preparation(policy, 5, pair_offers, catalog).action != PreparationAction::Buy);
+        assert(choose_preparation(policy, 6, pair_offers, catalog).name == "远牙");
+        policy.bench_occupied = 9;
+        assert(choose_preparation(policy, 6, pair_offers, catalog).action != PreparationAction::Buy);
+        policy.owned["远牙"].copies = 2;
+        assert(choose_preparation(policy, 3, one_offer, catalog).name == "远牙");
+    }
     assert(!choose_bench_capacity_trade(siracusa_healing_gap, 3, r10_healer_shop, { { "斥罪", 1 } }, { "深巡" }));
     PreparationPolicy helper_line;
     PreparationPolicy awaiting_faction_deployment;
@@ -6617,6 +10355,21 @@ int main()
     assert(primary_growth_support_value("星源", helper_line, catalog) == 0);
     helper_line.observed_pact_layers.erase("精准");
     assert(primary_growth_support_value("夏栎", helper_line, catalog) == 0);
+    PreparationPolicy kazimierz_redeploy;
+    kazimierz_redeploy.primary_pact = "卡西米尔";
+    kazimierz_redeploy.owned = { { "砾", { 1, false, true } },
+                                 { "瑕光", { 1, false, true } },
+                                 { "野鬃", { 1, false, true } },
+                                 { "焰尾", { 1, false, true } } };
+    assert(primary_growth_support_value("远牙", kazimierz_redeploy, catalog) > 0);
+    assert(!is_primary_growth_engine("远牙", "卡西米尔"));
+    kazimierz_redeploy.boss_preparation = true;
+    assert(primary_growth_support_value("远牙", kazimierz_redeploy, catalog) == 0);
+    kazimierz_redeploy.boss_preparation = false;
+    kazimierz_redeploy.owned.at("砾").deployed = false;
+    kazimierz_redeploy.owned.at("瑕光").deployed = false;
+    kazimierz_redeploy.owned["历阵锐枪芬"] = { 1, false, true };
+    assert(primary_growth_support_value("远牙", kazimierz_redeploy, catalog) == 0);
     auto late_development = dynamic_policy;
     late_development.round = 9;
     late_development.shop_level = 4;
@@ -6646,6 +10399,44 @@ int main()
     assert(active_pivot.valid && active_pivot.primary_pact == "维多利亚");
     assert(choose_dynamic_primary_pact(active_transition, funded_transition, catalog, 2).primary_pact == "萨尔贡");
 
+    // N12 m04 R8 opened at 24 life. Ursus kept 12 layers from 5 at
+    // the previous preparation, while its combat HUD had reached 64.
+    PreparationPolicy clean_ursus;
+    clean_ursus.primary_pact = "乌萨斯";
+    clean_ursus.primary_locked_after_activation = true;
+    clean_ursus.selected_strategy_id = "band_fang";
+    clean_ursus.enabled_core_pacts = { "乌萨斯", "伊比利亚", "卡西米尔", "维多利亚" };
+    clean_ursus.round = 8;
+    clean_ursus.shop_level = 3;
+    clean_ursus.growth_scenario_horizon_round = 14;
+    clean_ursus.deployed_population = 8;
+    clean_ursus.bench_occupied = 6;
+    clean_ursus.current_life = 24;
+    clean_ursus.last_round_life_loss = 0;
+    clean_ursus.observed_pact_layers = { { "乌萨斯", 12 }, { "伊比利亚", 14 }, { "精准", 4 } };
+    clean_ursus.owned = { { "慕斯", { 1, false, false } }, { "折桠", { 1, true, true } },
+                          { "旅骨", { 1, false, true } },  { "星源", { 1, false, true } },
+                          { "杰克", { 1, false, false } }, { "流明", { 1, false, true } },
+                          { "深靛", { 2, false, true } },  { "灰喉", { 1, false, true } },
+                          { "烈夏", { 2, false, true } },  { "瑰盐", { 1, false, false } },
+                          { "真理", { 2, false, true } } };
+    const std::vector<ShopOffer> clean_ursus_quotes { { "历阵锐枪芬", 3, 0 },
+                                                      { "蓝毒", 3, 1 },
+                                                      { "锡人", 3, 2 },
+                                                      { "野鬃", 2, 3 } };
+    assert(choose_dynamic_primary_pact(clean_ursus, clean_ursus_quotes, catalog, 11).primary_pact == "伊比利亚");
+    clean_ursus.primary_with_retained_clean_growth = "乌萨斯";
+    const auto held_ursus = choose_dynamic_primary_pact(clean_ursus, clean_ursus_quotes, catalog, 11);
+    assert(held_ursus.primary_pact == "乌萨斯" && held_ursus.ranking.front().pact == "伊比利亚");
+    clean_ursus.last_round_life_loss = 6;
+    assert(choose_dynamic_primary_pact(clean_ursus, clean_ursus_quotes, catalog, 11).primary_pact == "伊比利亚");
+    clean_ursus.last_round_life_loss = 0;
+    clean_ursus.primary_locked_after_activation = false;
+    assert(choose_dynamic_primary_pact(clean_ursus, clean_ursus_quotes, catalog, 11).primary_pact == "伊比利亚");
+    clean_ursus.primary_locked_after_activation = true;
+    clean_ursus.disabled_pacts = { "乌萨斯" };
+    assert(choose_dynamic_primary_pact(clean_ursus, clean_ursus_quotes, catalog, 11).primary_pact == "伊比利亚");
+
     // Live regulation 7, round 11. The funded Kazimierz package was entirely
     // off the field when Sargon already had three deployed members and 29 layers.
     auto late_sargon = active_transition;
@@ -6658,14 +10449,99 @@ int main()
     late_sargon.bench_occupied = 4;
     late_sargon.growth_scenario_horizon_round = 14;
     const std::vector<ShopOffer> kazimierz_quotes { { "玛恩纳", 3, 0 }, { "砾", 3, 2 }, { "瑕光", 3, 3 } };
-    late_sargon.round = 10;
+    late_sargon.round = 8;
     assert(choose_dynamic_primary_pact(late_sargon, kazimierz_quotes, catalog, 6).primary_pact == "卡西米尔");
+    late_sargon.round = 10;
+    assert(choose_dynamic_primary_pact(late_sargon, kazimierz_quotes, catalog, 6).primary_pact == "萨尔贡");
     late_sargon.round = 11;
     const auto retained_sargon = choose_dynamic_primary_pact(late_sargon, kazimierz_quotes, catalog, 6);
     assert(retained_sargon.primary_pact == "萨尔贡");
     assert(retained_sargon.ranking.front().pact == "卡西米尔");
     late_sargon.disabled_pacts = { "萨尔贡" };
     assert(choose_dynamic_primary_pact(late_sargon, kazimierz_quotes, catalog, 6).primary_pact == "卡西米尔");
+
+    // N12 round 9: buying Ebenholz and Eyjafjalla did not activate
+    // Leithanien, and the next shop scan switched straight back to Sargon.
+    PreparationPolicy active_sargon;
+    active_sargon.primary_pact = "萨尔贡";
+    active_sargon.primary_locked_after_activation = true;
+    active_sargon.enabled_core_pacts = { "萨尔贡", "莱塔尼亚", "伊比利亚" };
+    active_sargon.round = 9;
+    active_sargon.shop_level = 4;
+    active_sargon.deployed_population = 8;
+    active_sargon.bench_occupied = 7;
+    active_sargon.growth_scenario_horizon_round = 14;
+    active_sargon.observed_pact_layers = { { "萨尔贡", 8 }, { "莱塔尼亚", 0 } };
+    active_sargon.owned = { { "伊桑", { 1, false, true } },  { "卡涅利安", { 1, false, true } },
+                            { "吉星", { 1, false, true } },  { "地灵", { 2, false, true } },
+                            { "复奏", { 1, false, false } }, { "摆渡人", { 1, false, false } },
+                            { "杰克", { 1, false, false } }, { "森蚺", { 1, false, false } },
+                            { "泡泡", { 2, false, true } },  { "瑰盐", { 1, false, true } },
+                            { "至简", { 1, false, true } },  { "艾丝黛尔", { 1, true, true } },
+                            { "铸铁", { 1, false, false } } };
+    const std::vector<ShopOffer> leithanien_quotes = { { "赫德雷", 3, 0 },
+                                                       { "艾雅法拉", 3, 1 },
+                                                       { "承曦格雷伊", 3, 2 },
+                                                       { "流明", 3, 3 },
+                                                       { "黑键", 3, 4 } };
+    const auto stable_sargon = choose_dynamic_primary_pact(active_sargon, leithanien_quotes, catalog, 8);
+    assert(stable_sargon.ranking.front().pact == "莱塔尼亚");
+    assert(stable_sargon.primary_pact == "萨尔贡");
+    active_sargon.disabled_pacts = { "萨尔贡" };
+    assert(choose_dynamic_primary_pact(active_sargon, leithanien_quotes, catalog, 8).primary_pact == "莱塔尼亚");
+
+    // N12 R10: one new purchase could fill the Ursus bench roster, but
+    // two field exchanges were still needed while Syracuse had six layers.
+    auto developing_syracusa = late_sargon;
+    developing_syracusa.primary_pact = "叙拉古";
+    developing_syracusa.selected_strategy_id = "band_copy";
+    developing_syracusa.enabled_core_pacts = { "叙拉古", "乌萨斯" };
+    developing_syracusa.disabled_pacts.clear();
+    developing_syracusa.round = 10;
+    developing_syracusa.observed_pact_layers = { { "叙拉古", 6 } };
+    developing_syracusa.owned = { { "复奏", { 1, false, true } },
+                                  { "忍冬", { 1, false, true } },
+                                  { "拉普兰德", { 1, false, true } },
+                                  { "折桠", { 1, false, true } },
+                                  { "真理", { 1, false, false } } };
+    const std::vector<ShopOffer> tempting_ursus { { "维伊", 3, 3 }, { "冻河", 4, 2 } };
+    const auto midgame_retention = choose_dynamic_primary_pact(developing_syracusa, tempting_ursus, catalog, 12);
+    assert(midgame_retention.ranking.front().pact == "乌萨斯");
+    assert(midgame_retention.ranking.front().funded_growth_package_cost == 3);
+    assert(midgame_retention.primary_pact == "叙拉古");
+    developing_syracusa.round = 9;
+    assert(choose_dynamic_primary_pact(developing_syracusa, tempting_ursus, catalog, 12).primary_pact == "乌萨斯");
+
+    // N12 m12 R5 had two distinct Ursus units on the board. The two
+    // Leithanien quotes could not deliver activation even before upgrading.
+    PreparationPolicy early_m12;
+    early_m12.primary_pact = "卡西米尔";
+    early_m12.selected_strategy_id = "band_fang";
+    early_m12.enabled_core_pacts = { "卡西米尔", "乌萨斯", "莱塔尼亚", "叙拉古" };
+    early_m12.round = 5;
+    early_m12.shop_level = 2;
+    early_m12.deployed_population = 7;
+    early_m12.bench_occupied = 0;
+    early_m12.owned = { { "野鬃", { 1, false, true } }, { "拉普兰德", { 1, false, true } },
+                        { "杰克", { 1, false, true } }, { "折桠", { 1, false, true } },
+                        { "夏栎", { 1, false, true } }, { "真理", { 1, false, true } },
+                        { "渡桥", { 1, false, true } } };
+    std::vector<ShopOffer> incomplete_hand {
+        { "折光", 3, 0 },
+        { "蛇屠箱", 3, 1 },
+        { "复奏", 3, 2 },
+        { "宴", 3, 3 },
+    };
+    const auto with_foundation = choose_dynamic_primary_pact(early_m12, incomplete_hand, catalog, 10);
+    assert(with_foundation.primary_pact == "乌萨斯");
+    assert(with_foundation.reason.find("fielded growth pair") != std::string::npos);
+    early_m12.primary_pact = "莱塔尼亚";
+    assert(choose_dynamic_primary_pact(early_m12, incomplete_hand, catalog, 10).primary_pact == "乌萨斯");
+    incomplete_hand.push_back({ "车尔尼", 3, 5 });
+    const auto with_funded_activation = choose_dynamic_primary_pact(early_m12, incomplete_hand, catalog, 10);
+    assert(with_funded_activation.primary_pact == "莱塔尼亚");
+    assert(with_funded_activation.ranking.front().funded_growth_package_cost == 9);
+    assert(choose_dynamic_primary_pact(early_m12, incomplete_hand, catalog, 7).primary_pact == "乌萨斯");
 
     // In regulation 5 R9, purchasing 乌啾 used the last bench slot.
     // The quote was affordable, but three battles started before the
@@ -6798,6 +10674,44 @@ int main()
     sargon_growth.observed_pact_layers["萨尔贡"] = 43;
     sargon_growth.last_round_life_loss = 10;
     assert(choose_preparation(sargon_growth, 4, growth_or_output, catalog).name == "异客");
+    {
+        // N12 m06 R8: 11 gold, 11 to book V, no current actionable offer.
+        // The active Sargon field had only Estelle, worth at most two layers.
+        auto slow_growth = sargon_shop;
+        slow_growth.shop_level = 4;
+        slow_growth.round = 8;
+        slow_growth.current_life = 23;
+        slow_growth.last_round_life_loss = 0;
+        slow_growth.earlier_round_life_loss = 0;
+        slow_growth.deployed_population = 8;
+        slow_growth.bench_occupied = 3;
+        slow_growth.early_board_ready = true;
+        slow_growth.growth_primary_active_verified = true;
+        slow_growth.growth_scenario_horizon_round = 14;
+        slow_growth.economy_scenario_horizon_round = 14;
+        slow_growth.allow_refresh = true;
+        slow_growth.ordinary_refreshes_this_round = 0;
+        slow_growth.selected_strategy_id = "band_fang";
+        slow_growth.owned = { { "艾丝黛尔", { 1, false, true } },
+                              { "至简", { 2, false, true } },
+                              { "莎草", { 1, false, true } },
+                              { "褐果", { 1, false, false } } };
+        const std::vector<ShopOffer> no_current_growth { { "陨星", 2, 4 },
+                                                         { "褐果", 2, 3 },
+                                                         { "W", 3, 2 },
+                                                         { "褐果", 2, 1 },
+                                                         { "折桠", 2, 0 } };
+        assert(!should_upgrade_dynamic_shop(slow_growth, 11, 11, no_current_growth, catalog, &upgrade_hold));
+        assert(upgrade_hold && upgrade_hold->reason.find("森蚺") != std::string::npos);
+        assert(choose_preparation(slow_growth, 11, no_current_growth, catalog).action == PreparationAction::Refresh);
+        assert(choose_preparation(slow_growth, 10, { { "森蚺", 3, 2 } }, catalog).name == "森蚺");
+        assert(should_upgrade_dynamic_shop(slow_growth, 15, 11, no_current_growth, catalog));
+        slow_growth.ordinary_refreshes_this_round = 1;
+        assert(should_upgrade_dynamic_shop(slow_growth, 13, 11, no_current_growth, catalog));
+        slow_growth.ordinary_refreshes_this_round = 0;
+        slow_growth.owned["艾丝黛尔"].elite = true;
+        assert(should_upgrade_dynamic_shop(slow_growth, 11, 11, no_current_growth, catalog));
+    }
     auto harmony_shop = dynamic_decision;
     harmony_shop.primary_pact = "维多利亚";
     harmony_shop.dynamic_primary_pact = false;
@@ -6965,6 +10879,20 @@ int main()
     assert(!profitable_next_round_cash_offer(recurring_budget, recurring_toy));
     recurring_budget.round = 10;
     assert(profitable_next_round_cash_offer(recurring_budget, recurring_toy));
+    // N12 round four had eight funds, a seven-fund upgrade and a three-fund toy.
+    auto live_upgrade = recurring_budget;
+    live_upgrade.funds = 8;
+    live_upgrade.round = 4;
+    live_upgrade.shop_level = 2;
+    assert(reserve_recurring_cash_before_upgrade(live_upgrade, 7, recurring_toy));
+    assert(!reserve_recurring_cash_before_upgrade(live_upgrade, 5, recurring_toy));
+    assert(!reserve_recurring_cash_before_upgrade(live_upgrade, 0, recurring_toy));
+    assert(!reserve_recurring_cash_before_upgrade(live_upgrade, 8, toy_profile));
+    live_upgrade.round = 11;
+    assert(!reserve_recurring_cash_before_upgrade(live_upgrade, 7, recurring_toy));
+    live_upgrade.round = 4;
+    live_upgrade.target_deployed = false;
+    assert(!reserve_recurring_cash_before_upgrade(live_upgrade, 7, recurring_toy));
     toy_buy.round = 8;
     toy_buy.target_is_carry = true;
     toy_buy.primary_active = true;
@@ -6992,6 +10920,103 @@ int main()
     assert(choose_equipment_assignment(assignment_context, { "乌萨斯呼吸器" }, equipment_team).recipient == "泡泡");
     assert(choose_equipment_assignment(assignment_context, { "护盾无人机" }, equipment_team).recipient == "夜莺");
     assert(choose_equipment_assignment(assignment_context, { "精准狙击镜" }, equipment_team).recipient == "空弦");
+    assert(equipment_base_block_delta("乌萨斯呼吸器") == 1);
+    assert(equipment_base_block_delta("进阶乌萨斯呼吸器") == 1);
+    assert(equipment_base_block_delta("不退者力场") == 2);
+    assert(equipment_base_block_delta("不退者卫护系统") == 2);
+    assert(equipment_base_block_delta("进阶雪祀之衣") == -1);
+    assert(equipment_base_block_delta("精准狙击镜") == 0);
+    auto rear_carrier = equipment_tank;
+    rear_carrier.name = "赫拉格";
+    rear_carrier.carry = true;
+    auto lane_contact = equipment_tank;
+    lane_contact.frontline_contact = true;
+    assert(
+        choose_equipment_assignment(assignment_context, { "乌萨斯呼吸器" }, { rear_carrier, lane_contact }).recipient ==
+        "泡泡");
+    lane_contact.equipped = { "乌萨斯呼吸器" };
+    assert(
+        choose_equipment_assignment(assignment_context, { "乌萨斯呼吸器" }, { rear_carrier, lane_contact }).recipient ==
+        "赫拉格");
+    assert(!choose_equipment_assignment(assignment_context, { "不退者卫护系统" }, { equipment_sniper }).found);
+    auto monstr = equipment_medic;
+    monstr.name = "Mon3tr";
+    monstr.carry = true;
+    auto elemental_team = assignment_context;
+    elemental_team.elemental_source_known = true;
+    assert(!choose_equipment_assignment(elemental_team, { "瓶装烈性反应" }, { monstr }).found);
+    assert(
+        choose_equipment_assignment(elemental_team, { "瓶装烈性反应" }, { monstr, equipment_tank }).recipient ==
+        "泡泡");
+    assert(!choose_equipment_assignment(assignment_context, { "瓶装烈性反应" }, { equipment_tank }).found);
+
+    // Verified N12 boss preparation: Viy had two empty slots and Winter
+    // already had the respirator. Compare the body that can receive the suit.
+    auto viy = equipment_sniper;
+    viy.name = "维伊";
+    viy.elite = true;
+    viy.carry = is_primary_output_candidate(viy.name, "乌萨斯");
+    auto winter = equipment_tank;
+    winter.name = "怒潮凛冬";
+    winter.carry = is_primary_output_candidate(winter.name, "乌萨斯");
+    winter.equipped = { "乌萨斯呼吸器" };
+    assert(choose_equipment_assignment(assignment_context, { "叙拉古正装" }, { winter, viy }).recipient == "维伊");
+    viy.slots_known = false;
+    assert(choose_equipment_assignment(assignment_context, { "叙拉古正装" }, { winter, viy }).recipient == "怒潮凛冬");
+
+    // N12 R12: a level-V shop quoted 11 to upgrade and 2 for combat gear.
+    // A known free slot is required before committing the competing budget.
+    const EquipmentContext emergency_shop { .funds = 11, .round = 12, .boss_round = 14, .shop_level = 5 };
+    const auto& gear_profiles = equipment_profiles();
+    auto suit = *std::ranges::find(gear_profiles, "叙拉古正装", &EquipmentProfile::name);
+    suit.price = 2;
+    auto shui = equipment_sniper;
+    shui.name = "水灯心";
+    const auto reservation = choose_combat_equipment_before_upgrade(
+        emergency_shop,
+        11,
+        assignment_context,
+        { suit, toy_profile },
+        { shui },
+        {});
+    assert(reservation.found && reservation.equipment == "叙拉古正装" && reservation.recipient == "水灯心");
+    assert(
+        !choose_combat_equipment_before_upgrade(emergency_shop, 9, assignment_context, { suit }, { shui }, {}).found);
+    assert(
+        !choose_combat_equipment_before_upgrade(emergency_shop, 0, assignment_context, { suit }, { shui }, {}).found);
+    assert(
+        !choose_combat_equipment_before_upgrade(emergency_shop, 11, assignment_context, { toy_profile }, { shui }, {})
+             .found);
+    assert(!choose_combat_equipment_before_upgrade(emergency_shop, 11, assignment_context, { suit, suit }, { shui }, {})
+                .found);
+    assert(!choose_combat_equipment_before_upgrade(
+                emergency_shop,
+                11,
+                assignment_context,
+                { suit },
+                { shui },
+                { { suit.name, shui.name } })
+                .found);
+    shui.slots_known = false;
+    assert(
+        !choose_combat_equipment_before_upgrade(emergency_shop, 11, assignment_context, { suit }, { shui }, {}).found);
+
+    EquipmentRecipient drum_caster {
+        .name = "黑键", .slots_known = true, .attacks = true, .carry = true, .drum_engagement_cells = 2
+    };
+    EquipmentRecipient drum_medic {
+        .name = "纯烬艾雅法拉", .slots_known = true, .healer = true, .drum_engagement_cells = 3
+    };
+    auto idle_drum_caster = drum_caster;
+    idle_drum_caster.drum_engagement_cells = 0;
+    assert(!choose_equipment_assignment(assignment_context, { "莱塔尼亚小鼓" }, { idle_drum_caster }).found);
+    assert(
+        choose_equipment_assignment(assignment_context, { "莱塔尼亚小鼓" }, { idle_drum_caster, drum_medic }).recipient ==
+        "纯烬艾雅法拉");
+    assert(choose_equipment_assignment(assignment_context, { "莱塔尼亚小鼓" }, { drum_caster }).recipient == "黑键");
+    assert(!choose_equipment_assignment(assignment_context, { "可靠怀表" }, { drum_caster }).found);
+    drum_caster.equipped = { "莱塔尼亚小鼓" };
+    assert(!choose_equipment_assignment(assignment_context, { "莱塔尼亚小鼓" }, { drum_caster }).found);
     auto kjerag_equipment = assignment_context;
     kjerag_equipment.kjerag_freeze_growth_active = true;
     EquipmentRecipient kjera { .name = "耶拉", .slots_known = true, .attacks = true, .max_range_distance = 3 };
@@ -7016,6 +11041,34 @@ int main()
     assert(choose_equipment_assignment(assignment_context, { "萨尔贡浓茶" }, equipment_team).recipient == "泡泡");
     assert(!choose_equipment_assignment(assignment_context, { "虹彩活血饮料" }, equipment_team).found);
     assert(!choose_equipment_assignment(assignment_context, { "盟约之币", "信标", "源石溶剂" }, equipment_team).found);
+    // m04 R10: the two range-eligible recipients were both in the projected chain.
+    auto andreana = equipment_sniper;
+    andreana.name = "安哲拉";
+    andreana.equipped = { "雪祀之衣" };
+    andreana.carry = false;
+    andreana.sniper_engagement_attack_weight = 313;
+    andreana.active_primary_pact = true;
+    andreana.active_own_pact = true;
+    andreana.sniper_three_tile_reach = true;
+    auto gladiia = andreana;
+    gladiia.name = "歌蕾蒂娅";
+    gladiia.equipped.clear();
+    gladiia.sniper_engagement_attack_weight = 0;
+    assert(
+        choose_equipment_assignment(assignment_context, { "精准狙击镜" }, { andreana, gladiia }).recipient == "安哲拉");
+    andreana.marked_for_egir_consumption = true;
+    gladiia.marked_for_egir_consumption = true;
+    assert(
+        choose_equipment_assignment(assignment_context, { "精准狙击镜" }, { andreana, gladiia }).recipient == "安哲拉");
+    gladiia.marked_for_egir_consumption = false;
+    assert(
+        choose_equipment_assignment(assignment_context, { "精准狙击镜" }, { andreana, gladiia }).recipient == "安哲拉");
+    gladiia.equipped = andreana.equipped;
+    gladiia.sniper_engagement_attack_weight = andreana.sniper_engagement_attack_weight;
+    assert(
+        choose_equipment_assignment(assignment_context, { "精准狙击镜" }, { andreana, gladiia }).recipient ==
+        "歌蕾蒂娅");
+    assert(choose_equipment_assignment(assignment_context, { "卫戍推荐信" }, { andreana }).found);
     auto unknown_slots = equipment_sniper;
     unknown_slots.slots_known = false;
     assert(!choose_equipment_assignment(assignment_context, { "维式重锤" }, { unknown_slots }).found);
@@ -7077,11 +11130,72 @@ int main()
     assert(equipment_fact("寻呼模块").consumable);
     assert(equipment_fact("博士投影").consumable);
     assert(equipment_fact("信标").consumable);
+    {
+        const std::vector<std::string> scope { "精准狙击镜" };
+        EquipmentRecipient earthspirit {
+            .name = "地灵", .slots_known = true, .attacks = true, .carry = true, .max_range_distance = 3,
+        };
+        EquipmentRecipient ebenholz {
+            .name = "黑键",
+            .slots_known = true,
+            .attacks = true,
+            .carry = true,
+            .max_range_distance = 4,
+            .sniper_three_tile_reach = true,
+            .sniper_engagement_attack_weight = 378,
+        };
+        assert(choose_equipment_assignment(assignment_context, scope, { earthspirit, ebenholz }).recipient == "黑键");
+        ebenholz.equipped = { "雪祀之衣", "占位装备" };
+        assert(choose_equipment_assignment(assignment_context, scope, { earthspirit, ebenholz }).recipient == "地灵");
+    }
+    {
+        const auto& letter = equipment_fact("卫戍推荐信");
+        EquipmentContext shop {
+            .funds = 4, .round = 9, .boss_round = 14, .target_deployed = true, .primary_active = true,
+        };
+        assert(prefer_growth_letter_before_refresh(shop, letter, 0, std::nullopt));
+        assert(!prefer_growth_letter_before_refresh(shop, letter, 3, 22));
+        assert(!prefer_growth_letter_before_refresh(shop, letter, 0, 998));
+        shop.round = 12;
+        assert(!prefer_growth_letter_before_refresh(shop, letter, 0, 22));
+        shop.round = 9;
+        shop.funds = 1;
+        assert(!prefer_growth_letter_before_refresh(shop, letter, 0, 22));
+        shop.funds = 4;
+        shop.primary_active = false;
+        assert(!prefer_growth_letter_before_refresh(shop, letter, 0, 22));
+    }
     assert(!equipment_fact("萨尔贡浓茶").consumable);
     assert(equipment_fact("萨尔贡浓茶").role == EquipmentRole::SkillRecovery);
     assert(equipment_fact("乌萨斯呼吸器").role == EquipmentRole::Defense);
     assert(equipment_fact("多功能补剂").role == EquipmentRole::Growth);
     assert(equipment_fact("多功能补剂").normal_effect.find("临时层数") != std::string::npos);
+    {
+        // Live N12 R6: the only active membership on the proposed recipient
+        // was incidental, while the primary still needed a third member.
+        const std::vector<std::string> letter { "卫戍推荐信" };
+        assert(equipment_fact(letter.front()).normal_effect.find("已激活") != std::string::npos);
+        EquipmentRecipient carnelian { .name = "卡涅利安",
+                                       .slots_known = true,
+                                       .attacks = true,
+                                       .carry = true,
+                                       .active_own_pact = true };
+        assert(!choose_equipment_assignment({}, letter, { carnelian }).found);
+        assert(choose_equipment_assignment({}, { "伊比利亚骨刺刀" }, { carnelian }).found);
+        carnelian.active_planned_support_pact = true;
+        assert(choose_equipment_assignment({}, letter, { carnelian }).recipient == carnelian.name);
+
+        EquipmentRecipient czerny { .name = "车尔尼",
+                                    .slots_known = true,
+                                    .equipped = { "坚守盾牌" },
+                                    .frontline = true,
+                                    .active_own_pact = true,
+                                    .active_primary_pact = true };
+        const auto growth = choose_equipment_assignment({}, letter, { carnelian, czerny });
+        assert(growth.found && growth.recipient == czerny.name);
+        czerny.slots_known = false;
+        assert(choose_equipment_assignment({}, letter, { carnelian, czerny }).recipient == carnelian.name);
+    }
     assert(equipment_cash_gain("盟约之币", "装备时销毁，并获得1资金") == 1);
     const auto& identity_tag = equipment_fact("随身身份牌");
     assert(identity_tag_growth_quote(identity_tag.normal_effect) == 3);
@@ -7113,6 +11227,32 @@ int main()
     assert(!choose_identity_tag_target("乌萨斯", {}, {}, { { "精准", 2 } }, { greythroat }, false));
     assert(!choose_identity_tag_target("乌萨斯", {}, { "精准" }, { { "精准", 2 } }, { greythroat }, true));
     assert(!choose_identity_tag_target("乌萨斯", {}, {}, { { "精准", 998 } }, { greythroat }, true));
+    EquipmentRecipient opening_tag_indigo;
+    opening_tag_indigo.name = "深靛";
+    opening_tag_indigo.slots_known = true;
+    const std::map<std::string, int> opening_layers { { "乌萨斯", 0 }, { "伊比利亚", 0 }, { "不屈", 1 } };
+    assert(!choose_identity_tag_target("乌萨斯", {}, {}, opening_layers, { opening_tag_indigo }, true));
+    EquipmentRecipient opening_tag_ferryman;
+    opening_tag_ferryman.name = "摆渡人";
+    opening_tag_ferryman.slots_known = true;
+    const auto tag_after_deploy = choose_identity_tag_target(
+        "乌萨斯",
+        {},
+        {},
+        opening_layers,
+        { opening_tag_indigo, opening_tag_ferryman },
+        true);
+    assert(tag_after_deploy && tag_after_deploy->recipient == "摆渡人" && tag_after_deploy->pact == "不屈");
+    // N12 m06 R3: Lappland revealed Siracusa's layer counter after the
+    // deployment. An already equipped shield still leaves an open slot.
+    EquipmentRecipient lappland_tag;
+    lappland_tag.name = "拉普兰德";
+    lappland_tag.slots_known = true;
+    lappland_tag.equipped = { "坚守盾牌" };
+    assert(!choose_identity_tag_target("乌萨斯", {}, {}, { { "乌萨斯", 0 } }, { lappland_tag }, true));
+    const auto newly_visible_tag =
+        choose_identity_tag_target("乌萨斯", {}, {}, { { "乌萨斯", 0 }, { "叙拉古", 2 } }, { lappland_tag }, true);
+    assert(newly_visible_tag && newly_visible_tag->recipient == "拉普兰德" && newly_visible_tag->pact == "叙拉古");
     const std::string mech_recipient = "“暴躁铁皮”";
     const std::vector<TextObservation> empty_mech_panel { { mech_recipient, .99, 15, 190 } };
     const auto empty_mech_items = equipment_panel_items(empty_mech_panel, mech_recipient);
@@ -7202,19 +11342,29 @@ int main()
         { "炎国短刀", .999, 968, 435 },      { "攻击力+15%", .999, 184, 209 }, { "防御力+20%", .999, 182, 506 }
     };
     assert(supply_own_turn(joint_supply_texts) == true);
-    const auto joint_supply_cards = observe_supply_offers(joint_supply_texts);
+    const auto joint_supply_cards = observe_reward_card_offers(joint_supply_texts);
     assert(joint_supply_cards.size() == 6);
     assert(joint_supply_cards[0].title == "维式重锤" && joint_supply_cards[0].slot == 0);
     assert(joint_supply_cards[3].title == "坚守盾牌" && joint_supply_cards[3].slot == 3);
     assert(joint_supply_cards[4].title == "坚守盾牌" && joint_supply_cards[4].slot == 4);
     assert(joint_supply_cards[5].title == "炎国短刀" && joint_supply_cards[5].slot == 5);
     assert(joint_supply_cards[3].description == "防御力+20%");
+    const auto joint_tactical_cards = observe_reward_card_offers(
+        {
+            { "当前轮到你决策", .98, 944, 31 },
+            { "财富", .99, 286, 138 },
+            { "获得1资金", .99, 185, 213 },
+            { "耶拉的盟誓", .99, 968, 438 },
+            { "【谢拉格】【奇迹】层数+15", .99, 868, 510 },
+        });
+    assert(joint_tactical_cards.size() == 6);
+    assert(choose_tactical_adjustment(joint_tactical_cards, "谢拉格", { "谢拉格" }, 6) == 5);
     joint_supply_texts[0] = { "正在决策…", .999, 868, 45 };
     assert(supply_own_turn(joint_supply_texts) == false);
     joint_supply_texts.push_back({ "当前轮到你决策", .999, 829, 31 });
     assert(!supply_own_turn(joint_supply_texts));
     assert(!supply_own_turn(supply_texts));
-    assert(observe_supply_offers(supply_texts).size() == 3);
+    assert(observe_reward_card_offers(supply_texts).size() == 3);
     assert(supply_preparation_restored(true, Page::Preparation, 4, 11));
     assert(!supply_preparation_restored(false, Page::Preparation, 4, 11));
     assert(supply_preparation_restored(false, Page::Preparation, 4, 4));
@@ -7345,6 +11495,18 @@ int main()
     assert(is_primary_growth_engine("夜莺", "聚合"));
     assert(is_primary_growth_engine("夜莺", "协防干员"));
     assert(!is_primary_growth_engine("夜莺", "伊比利亚"));
+    assert(fielded_preparation_end_growth("折光", "莱塔尼亚", false) == 4);
+    assert(fielded_preparation_end_growth("折光", "莱塔尼亚", true) == 8);
+    assert(fielded_preparation_end_growth("地灵", "莱塔尼亚", false) == 0);
+    assert(fielded_preparation_end_growth("复奏", "莱塔尼亚", true) == 0);
+    assert(fielded_preparation_end_growth("折光", "伊比利亚", false) == 0);
+    const ReplacementMember fog { "折光", PlacementRole::Ranged, { "莱塔尼亚" }, 1120 };
+    auto second_fog = fog;
+    second_fog.repeated_body_value = 240 + 4 * 4 * 100;
+    const std::vector<ReplacementMember> one_fog { fog };
+    const std::vector<ReplacementMember> two_fogs { fog, second_fog };
+    assert(replacement_primary_members(two_fogs, "莱塔尼亚") == 1);
+    assert(replacement_lineup_value(two_fogs, "莱塔尼亚") > replacement_lineup_value(one_fog, "莱塔尼亚"));
     const auto nightingale_unknown = project_primary_growth("聚合", 11, 14, true, { { "夜莺", true } });
     assert(nightingale_unknown.unmodeled_sources == 1);
     assert(nightingale_unknown.population_phase_additions_if_unchanged == 0);
@@ -7379,6 +11541,47 @@ int main()
     assert(is_front_growth_target("塞雷娅", "罗比菈塔", "坚守"));
     // A printed per-member gain is a real engine signal, but without the
     // observed eligible population it must not invent a fixed layer yield.
+    // R9 Victoria field: each tier counts once. Vina enters from the bench as tier V.
+    const std::map<std::string, std::vector<std::string>> victoria_pacts { { "慕斯", { "维多利亚" } },
+                                                                           { "Miss.Christine", { "维多利亚" } },
+                                                                           { "凯瑟琳", { "维多利亚" } },
+                                                                           { "哈洛德", { "维多利亚" } },
+                                                                           { "水灯心", { "维多利亚" } },
+                                                                           { "涤火杰西卡", { "维多利亚" } },
+                                                                           { "维娜·维多利亚", { "维多利亚", "奇迹" } },
+                                                                           { "空弦", {} } };
+    std::vector<RosterUnit> vina_lineup { { "慕斯", true },   { "Miss.Christine", true }, { "凯瑟琳", true },
+                                             { "哈洛德", true }, { "水灯心", true },         { "涤火杰西卡", true },
+                                             { "空弦", true },   { "维娜·维多利亚", false } };
+    assert(victoria_tier_population(vina_lineup, victoria_pacts) == 4);
+    vina_lineup.back().deployed = true;
+    vina_lineup[vina_lineup.size() - 2].deployed = false;
+    const auto five_victoria_tiers = victoria_tier_population(vina_lineup, victoria_pacts);
+    assert(five_victoria_tiers == 5 && is_primary_growth_engine("维娜·维多利亚", "维多利亚"));
+    assert(
+        project_primary_growth("维多利亚", 9, 9, true, { { "维娜·维多利亚", false, true, five_victoria_tiers } })
+            .population_phase_additions_if_unchanged == 10);
+    assert(
+        project_primary_growth("奇迹", 9, 9, true, { { "维娜·维多利亚", true, true, five_victoria_tiers } })
+            .population_phase_additions_if_unchanged == 20);
+    assert(
+        project_primary_growth("维多利亚", 9, 14, true, { { "维娜·维多利亚", false, false, five_victoria_tiers } })
+            .population_phase_additions_if_unchanged == 0);
+    vina_lineup.push_back({ "未识别干员", true });
+    assert(!victoria_tier_population(vina_lineup, victoria_pacts));
+    assert(is_primary_growth_engine("焰尾", "卡西米尔"));
+    assert(
+        project_primary_growth("卡西米尔", 10, 14, true, { { "焰尾", false, true, 9 } })
+            .population_phase_additions_if_unchanged == 45);
+    assert(
+        project_primary_growth("卡西米尔", 10, 14, true, { { "焰尾", true, true, 9 } })
+            .population_phase_additions_if_unchanged == 90);
+    assert(
+        project_primary_growth("卡西米尔", 10, 14, true, { { "焰尾", true, false, 9 } })
+            .population_phase_additions_if_unchanged == 0);
+    const auto sonia_unknown = project_primary_growth("卡西米尔", 10, 14, true, { { "焰尾", false } });
+    assert(sonia_unknown.unmodeled_sources == 1 && sonia_unknown.population_phase_additions_if_unchanged == 0);
+
     const auto population_unknown = project_primary_growth("维多利亚", 7, 14, true, { { "涤火杰西卡", false } });
     assert(
         population_unknown.unmodeled_sources == 1 && population_unknown.fixed_phase_additions == 0 &&
@@ -7506,6 +11709,21 @@ int main()
     const auto one_defeat_forecast = project_primary_growth("乌萨斯", 13, 14, true, ursus_conversion_field, 6);
     assert(one_defeat_forecast.ursus_converted_opening_layers_if_unchanged == 8);
     assert(one_defeat_forecast.ursus_cycle.converted_with_one_qualifying_defeat == 14);
+    // N12 round 11 leaked, but its HUD fell from 185 in battle to 95 on
+    // the next preparation. Six Ursi and elite Papyrus can still make use
+    // of more temporary layers than either opening-only lineup predicts.
+    const int observed_surplus = observed_ursus_expiring_layers(62, 185, 95);
+    assert(observed_surplus == 90);
+    const auto papyrus_only = assess_ursus_layer_cycle({ { "乌啾", true, true, 6 } }, 6);
+    const auto papyrus_and_akafuyu = assess_ursus_layer_cycle({ { "乌啾", true, true, 6 }, { "折桠", false } }, 6);
+    assert(ursus_conversion_scenario(papyrus_only, observed_surplus, false) == 12);
+    assert(ursus_conversion_scenario(papyrus_and_akafuyu, observed_surplus, false) == 14);
+    assert(ursus_conversion_scenario(papyrus_and_akafuyu, 0, false) == 0);
+    assert(ursus_conversion_scenario(six_distinct, 3, false) == 8);
+    assert(ursus_conversion_scenario(six_distinct, 3, true) == 14);
+    assert(observed_ursus_expiring_layers(62, 185, 50) == 0);
+    assert(observed_ursus_expiring_layers(62, 95, 95) == 0);
+    assert(observed_ursus_expiring_layers(62, 1000, 95) == 0);
     const std::vector<GrowthSource> unknown_conversion { { "烈夏", false }, { "乌啾", true } };
     const auto unknown_ursus = project_primary_growth("乌萨斯", 13, 14, true, unknown_conversion);
     assert(
@@ -7593,6 +11811,57 @@ int main()
     assert(deployment_change_worth_input(
         preparation_pair,
         sequence_deployment(trait_only_layout, preparation_pair.units)));
+    const auto pressured_pair = [&](const auto& units, const auto& growth) {
+        return propose_deployment(
+            units,
+            route_cases,
+            legal_cells,
+            4000,
+            engagement_only,
+            {},
+            {},
+            growth,
+            1,
+            {},
+            true,
+            {},
+            {},
+            true);
+    };
+    const auto growth_tie = pressured_pair(trait_only_layout, rest_pair);
+    assert(growth_tie.units.back().facing == 'N' && growth_tie.preparation_growth_preference_improvement == 1200);
+
+    const std::vector<BoardCell> contact_cells { { 4, 0 }, { 2, 0 } };
+    const std::vector<DeploymentLane> contact_lane { { "contact", { { 6, 0 }, { 5, 0 }, { 4, 0 }, { 3, 0 } }, 0 } };
+    DeploymentUnit fixed_contact { .id = "first-block",
+                                   .cell = { 4, 0 },
+                                   .block_count = 3,
+                                   .frontline = true,
+                                   .placement_cells = { { 4, 0 } },
+                                   .movable = false };
+    DeploymentUnit contested_attacker { .id = "growth-and-damage",
+                                        .cell = { 2, 0 },
+                                        .damage_output = true,
+                                        .range_known = true,
+                                        .local_range = { { 2, 0 } },
+                                        .placement_cells = { { 2, 0 } },
+                                        .basic_attack_weight = 900 };
+    const auto keep_damage = propose_deployment(
+        { fixed_contact, contested_attacker },
+        contact_lane,
+        contact_cells,
+        40,
+        {},
+        {},
+        {},
+        rest_pair,
+        1,
+        {},
+        true,
+        {},
+        {},
+        true);
+    assert(keep_damage.input_complete && keep_damage.units.back().facing == 'E');
     const auto boss_instead = propose_deployment(
         trait_only_layout,
         route_cases,
@@ -7603,6 +11872,53 @@ int main()
         {},
         rest_pair);
     assert(boss_instead.preparation_growth_preference_improvement == 0);
+    {
+        const std::vector<DeploymentLane> lanes { { "boss-map-lane", { { 3, 0 }, { 2, 0 }, { 1, 0 } } } };
+        DeploymentUnit first { .id = "first",
+                               .cell = { 4, 1 },
+                               .damage_output = true,
+                               .range_known = true,
+                               .local_range = { { 2, 0 } },
+                               .placement_cells = { { 4, 1 } },
+                               .movable = false,
+                               .basic_attack_weight = 240 };
+        auto second = first;
+        second.id = "second";
+        second.cell = { 4, 2 };
+        second.placement_cells = { { 4, 2 }, { 4, 4 } };
+        second.movable = true;
+        const std::vector<DeploymentUnit> formation { first, second };
+        const std::vector<BoardCell> legal { { 2, 0 }, { 4, 1 }, { 4, 2 }, { 4, 4 } };
+        const std::vector<BoardCell> boss { { 6, 1 }, { 6, 2 }, { 6, 4 } };
+        const auto plan = [&](const auto& target, bool splash) {
+            return propose_deployment(
+                formation,
+                lanes,
+                legal,
+                128,
+                {},
+                target,
+                {},
+                {},
+                1,
+                {},
+                false,
+                {},
+                {},
+                false,
+                splash);
+        };
+        const auto unaffected = plan(boss, false);
+        assert(unaffected.input_complete && unaffected.units.back().cell == second.cell);
+        const auto dispersed = plan(boss, true);
+        assert(dispersed.input_complete && dispersed.units.back().cell == BoardCell(4, 4));
+        assert(dispersed.boss_coverage_improvement == 0 && dispersed.boss_sustained_attack_improvement > 0);
+        assert(dispersed.boss_splash_exposure_after * 2 == dispersed.boss_splash_exposure_before);
+        assert(deployment_change_worth_input(dispersed, sequence_deployment(formation, dispersed.units)));
+        const std::vector<BoardCell> limited_boss { { 6, 1 }, { 6, 2 } };
+        const auto keep_contact = plan(limited_boss, true);
+        assert(keep_contact.input_complete && keep_contact.units.back().cell == second.cell);
+    }
     {
         const std::vector<BoardCell> cells { { 2, 0 }, { 1, 2 }, { 2, 2 }, { 4, 2 } };
         const std::vector<DeploymentLane> lanes { { "boss-map-lane", { { 3, 0 }, { 2, 0 }, { 1, 0 } }, 0, 1 } };
@@ -7675,6 +11991,23 @@ int main()
     marginal_move.steps.front().displaced = "healer";
     marginal_move.steps.push_back({ DeploymentStepKind::Face, "healer", "", { 3, 1 }, { 3, 1 }, 'S' });
     assert(deployment_preference_input_cost(marginal_move) == 350);
+    marginal_proposal.preference_improvement = 0;
+    marginal_proposal.gate_guard_lanes_improvement = 1;
+    assert(deployment_input_steps_with_facing_repairs(marginal_move) == 2);
+    assert(deployment_change_worth_input(marginal_proposal, marginal_move));
+    assert(!deployment_change_worth_input(marginal_proposal, marginal_move, 1));
+    marginal_proposal.gate_guard_lanes_improvement = 0;
+    // N12 m09 R9 lost eight lives in the preceding wave. One supported
+    // reserve requiring three inputs must be eligible within the solo budget.
+    auto urgent_reserve_move = marginal_move;
+    urgent_reserve_move.steps.push_back({ DeploymentStepKind::Face, "guard", "", { 4, 1 }, { 4, 1 }, 'E' });
+    marginal_proposal.preference_improvement = 100;
+    marginal_proposal.supported_reserve_lanes_improvement = 1;
+    assert(!deployment_change_worth_input(marginal_proposal, urgent_reserve_move));
+    assert(!deployment_change_worth_input(marginal_proposal, urgent_reserve_move, 2));
+    assert(deployment_change_worth_input(marginal_proposal, urgent_reserve_move, 3));
+    marginal_proposal.supported_reserve_lanes_improvement = 0;
+    assert(!deployment_change_worth_input(marginal_proposal, urgent_reserve_move, 3));
     marginal_proposal.preference_improvement = -5000;
     marginal_proposal.score_improvement = 1000;
     assert(deployment_change_worth_input(marginal_proposal, marginal_move));
@@ -8035,6 +12368,56 @@ int main()
     reserve.last_round_life_loss = 1;
     assert(choose_preparation(reserve, 5, {}, {}).action == PreparationAction::Refresh);
 
+    // N12 R10: nine of twelve coins for book V left one recruit and no paid refresh budget.
+    PreparationPolicy siracusa_refresh_hold;
+    siracusa_refresh_hold.selected_strategy_id = "band_fang";
+    siracusa_refresh_hold.primary_pact = "叙拉古";
+    siracusa_refresh_hold.dynamic_decision_mode = true;
+    siracusa_refresh_hold.primary_locked_after_activation = true;
+    siracusa_refresh_hold.growth_primary_active_verified = true;
+    siracusa_refresh_hold.deployed_population = 8;
+    siracusa_refresh_hold.bench_occupied = 8;
+    siracusa_refresh_hold.early_board_ready = true;
+    siracusa_refresh_hold.current_life = 13;
+    siracusa_refresh_hold.last_round_life_loss = 0;
+    siracusa_refresh_hold.earlier_round_life_loss = 5;
+    siracusa_refresh_hold.round = 10;
+    siracusa_refresh_hold.economy_scenario_horizon_round = 14;
+    siracusa_refresh_hold.growth_scenario_horizon_round = 14;
+    siracusa_refresh_hold.shop_level = 4;
+    siracusa_refresh_hold.free_refreshes = 1;
+    siracusa_refresh_hold.ordinary_refreshes_this_round = 0;
+    siracusa_refresh_hold.observed_pact_layers["叙拉古"] = 42;
+    siracusa_refresh_hold.owned["复奏"] = { 1, false, true };
+    siracusa_refresh_hold.owned["安洁莉娜"] = { 1, false, true };
+    siracusa_refresh_hold.owned["伺夜"] = { 1, false, true };
+    siracusa_refresh_hold.owned["忍冬"] = { 1, false, true };
+    siracusa_refresh_hold.owned["奥斯塔"] = { 1, true, true };
+    siracusa_refresh_hold.owned["拉普兰德"] = { 1, false, true };
+    const std::vector<ShopOffer> refresh_hold_offers { { "杰克", 2, 0 },
+                                                       { "水月", 3, 1 },
+                                                       { "忍冬", 3, 2 },
+                                                       { "伊桑", 3, 5 } };
+    std::optional<ShopUpgradeHold> refresh_hold;
+    assert(!should_upgrade_dynamic_shop(siracusa_refresh_hold, 12, 9, refresh_hold_offers, catalog, &refresh_hold));
+    assert(
+        refresh_hold && refresh_hold->projected_refresh_layers_current_book == 10 &&
+        refresh_hold->projected_refresh_layers_after_upgrade == 4);
+    siracusa_refresh_hold.free_refreshes = 0;
+    siracusa_refresh_hold.ordinary_refreshes_this_round = 1;
+    siracusa_refresh_hold.observed_paid_refresh_price = 2;
+    assert(!should_upgrade_dynamic_shop(siracusa_refresh_hold, 12, 9, refresh_hold_offers, catalog, &refresh_hold));
+    assert(
+        refresh_hold && refresh_hold->projected_refresh_layers_current_book == 6 &&
+        refresh_hold->projected_refresh_layers_after_upgrade == 0);
+    siracusa_refresh_hold.ordinary_refreshes_this_round = 4;
+    should_upgrade_dynamic_shop(siracusa_refresh_hold, 12, 9, refresh_hold_offers, catalog, &refresh_hold);
+    assert(!refresh_hold || !refresh_hold->projected_refresh_layers_current_book);
+    siracusa_refresh_hold.ordinary_refreshes_this_round = 1;
+    siracusa_refresh_hold.observed_pact_layers["叙拉古"] = 999;
+    should_upgrade_dynamic_shop(siracusa_refresh_hold, 12, 9, refresh_hold_offers, catalog, &refresh_hold);
+    assert(!refresh_hold || !refresh_hold->projected_refresh_layers_current_book);
+
     PreparationPolicy refresh_growth;
     refresh_growth.selected_strategy_id = "band_dance";
     refresh_growth.primary_pact = "叙拉古";
@@ -8048,6 +12431,77 @@ int main()
     refresh_growth.ordinary_refreshes_this_round = 0;
     const auto first = choose_preparation(refresh_growth, 1, {}, catalog);
     assert(first.action == PreparationAction::Refresh && first.price == 1 && first.expected_refresh_layers == 6);
+    {
+        // N12 R11: two Reprises work from either area, while one of the
+        // two Angelinas is registered on the field.
+        auto one_fielded = refresh_growth;
+        one_fielded.owned["复奏"] = { 2, false, true };
+        one_fielded.owned["安洁莉娜"] = { 2, false, true };
+        assert(choose_preparation(one_fielded, 1, {}, catalog).expected_refresh_layers == 4);
+        one_fielded.verified_field_copies["安洁莉娜"] = 1;
+        assert(choose_preparation(one_fielded, 1, {}, catalog).expected_refresh_layers == 6);
+        assert(set_owned_form_counts(one_fielded.owned["安洁莉娜"], { 1, 1 }));
+        assert(choose_preparation(one_fielded, 1, {}, catalog).expected_refresh_layers == 6);
+        one_fielded.verified_field_copies["安洁莉娜"] = 3;
+        assert(choose_preparation(one_fielded, 1, {}, catalog).expected_refresh_layers == 4);
+    }
+    {
+        auto ready = refresh_growth;
+        ready.ordinary_refreshes_this_round = 4;
+        assert(project_current_refresh_growth_at_ready(ready) == 16);
+        ready.owned["安洁莉娜"].deployed = false;
+        assert(project_current_refresh_growth_at_ready(ready) == 0);
+        ready.owned["安洁莉娜"].deployed = true;
+        ready.observed_pact_layers["叙拉古"] = 995;
+        assert(project_current_refresh_growth_at_ready(ready) == 4);
+        ready.ordinary_refreshes_this_round.reset();
+        assert(project_current_refresh_growth_at_ready(ready) == 0);
+    }
+    {
+        auto inactive = refresh_growth;
+        inactive.growth_primary_active_verified = false;
+        assert(project_first_refresh_layers_after_activation(inactive) == 2);
+        inactive.ordinary_refreshes_this_round = 1;
+        assert(project_first_refresh_layers_after_activation(inactive) == 0);
+        inactive.ordinary_refreshes_this_round.reset();
+        assert(project_first_refresh_layers_after_activation(inactive) == 0);
+
+        const std::vector<ReplacementMember> before_first_refresh {
+            { "奥斯塔", PlacementRole::Ranged, { "叙拉古" }, 200, 430, 380, true },
+            { "拉普兰德", PlacementRole::Ranged, { "叙拉古" }, 200, 520, 380, true },
+            { "野鬃", PlacementRole::Ranged, { "卡西米尔" }, 200, 610, 380, true },
+        };
+        const ReplacementMember reprise { "复奏", PlacementRole::Ranged, { "叙拉古", "莱塔尼亚" }, 600 };
+        const ReplacementMember unrelated { "旅骨", PlacementRole::Ranged, {}, 1200 };
+        const auto before_refresh = choose_replacement(
+            "叙拉古",
+            before_first_refresh,
+            { unrelated, reprise },
+            {},
+            body_value,
+            {},
+            {},
+            {},
+            {},
+            {},
+            {},
+            true);
+        assert(before_refresh.found && before_refresh.incoming == "复奏" && before_refresh.outgoing == "野鬃");
+        assert(!choose_replacement(
+                    "叙拉古",
+                    before_first_refresh,
+                    { unrelated },
+                    {},
+                    body_value,
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    {},
+                    true)
+                    .found);
+    }
     refresh_growth.ordinary_refreshes_this_round = 3;
     assert(choose_preparation(refresh_growth, 1, {}, catalog).expected_refresh_layers == 4);
     refresh_growth.ordinary_refreshes_this_round = 4;
@@ -8189,6 +12643,11 @@ int main()
     assert(choose_opening_strategy_card({ silver_finished, orange_only, unmarked }) == 2);
     assert(choose_opening_strategy_card({ silver_finished, orange_only }) == 1);
     assert(choose_opening_strategy_card({ silver_finished, orange_only }, false) == 0);
+    assert(choose_opening_strategy_card({ unmarked, orange_only }, true, orange_only.index) == orange_only.index);
+    auto occupied_request = orange_only;
+    occupied_request.available = false;
+    assert(
+        choose_opening_strategy_card({ unmarked, occupied_request }, true, occupied_request.index) == unmarked.index);
 
     PreparationPolicy promotion_roster;
     promotion_roster.bench_occupied = 3;

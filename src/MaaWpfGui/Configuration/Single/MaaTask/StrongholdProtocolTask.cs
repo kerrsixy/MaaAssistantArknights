@@ -17,6 +17,10 @@ namespace MaaWpfGui.Configuration.Single.MaaTask;
 
 public class StrongholdProtocolTask : BaseTask
 {
+    public const int DefaultJointEmoteMatchInterval = 1;
+    public const int DefaultJointEmotesPerMatch = 3;
+    public const int MaximumJointEmotesPerMatch = 20;
+
     public StrongholdProtocolTask() => TaskType = TaskType.StrongholdProtocol;
 
     public string SimulationMode { get; set; } = "independent";
@@ -28,6 +32,10 @@ public class StrongholdProtocolTask : BaseTask
     public int RunCount { get; set; } = 99_999;
 
     public bool SendJointEmotes { get; set; } = true;
+
+    public int JointEmoteMatchInterval { get; set; } = DefaultJointEmoteMatchInterval;
+
+    public int JointEmotesPerMatch { get; set; } = DefaultJointEmotesPerMatch;
 
     public bool CommendJointTeammates { get; set; } = true;
 

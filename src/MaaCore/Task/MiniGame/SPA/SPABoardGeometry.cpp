@@ -1,6 +1,7 @@
 #include "SPABoardGeometry.h"
 
 #include "SPABoardData.h"
+#include "SPAGreenCellTarget.h"
 #include "SPAProjection.h"
 #include <algorithm>
 #include <array>
@@ -125,8 +126,7 @@ std::array<int, 55> board_distances(const BoardTerrain& terrain, int start)
     return distances;
 }
 
-static BoardRegistration
-    populate_board_cells(BoardRegistration result, const BoardTerrain& terrain, const cv::Mat& image, bool melee_only)
+static std::optional<std::array<bool, 55>> board_ground_routes(const BoardTerrain& terrain, bool boss_phase)
 {
     int home = -1;
     std::vector<int> spawns;
@@ -140,7 +140,7 @@ static BoardRegistration
             }
         }
     }
-    if (result.boss_phase_visible && spawns.empty()) {
+    if (boss_phase && spawns.empty()) {
         const auto normal = std::find_if(BoardTerrains.begin(), BoardTerrains.end(), [&](const auto& row) {
             return row.id == terrain.id;
         });
@@ -153,7 +153,7 @@ static BoardRegistration
         }
     }
     if (home < 0 || spawns.empty()) {
-        return result;
+        return std::nullopt;
     }
     const auto from_home = board_distances(terrain, home);
     std::array<bool, 55> routes {};
@@ -166,10 +166,25 @@ static BoardRegistration
             routes[index] = routes[index] || from_home[index] + from_spawn[index] == from_home[spawn];
         }
     }
+    return routes;
+}
+
+static bool board_tile_buildable(char tile, bool melee_only)
+{
+    return tile == 'G' || tile == 'M' || tile == 'F' || (tile == 'R' && !melee_only);
+}
+
+static BoardRegistration
+    populate_board_cells(BoardRegistration result, const BoardTerrain& terrain, const cv::Mat& image, bool melee_only)
+{
+    const auto routes = board_ground_routes(terrain, result.boss_phase_visible);
+    if (!routes) {
+        return result;
+    }
     for (int row = 0; row < 5; ++row) {
         for (int col = 0; col < 11; ++col) {
             const char tile = terrain.rows[row][col];
-            if (tile != 'G' && tile != 'M' && tile != 'F' && !(tile == 'R' && !melee_only)) {
+            if (!board_tile_buildable(tile, melee_only)) {
                 continue;
             }
             const auto point = board_project(result.grid_to_screen, static_cast<float>(col), static_cast<float>(row));
@@ -177,7 +192,7 @@ static BoardRegistration
             if (center.y < 160 || center.y >= 495 || !green_deployment_hint(image, center)) {
                 continue;
             }
-            result.legal_cells.push_back({ row, col, center, terrain_walkable(tile), routes[row * 11 + col] });
+            result.legal_cells.push_back({ row, col, center, terrain_walkable(tile), (*routes)[row * 11 + col] });
         }
     }
     result.verified = !result.legal_cells.empty();
@@ -185,8 +200,57 @@ static BoardRegistration
     return result;
 }
 
-BoardRegistration
-    register_preparation_board(const cv::Mat& image, bool melee_only, const std::vector<cv::Point>& occupied)
+void recover_registered_deployment_interiors(
+    BoardRegistration& board,
+    const cv::Mat& held,
+    bool melee_only,
+    std::span<const GridPlacementMember> field,
+    int expected_occupied)
+{
+    if (!board.verified || !board.grid_verified || !board.identity_from_reference || expected_occupied <= 0 ||
+        field.size() != static_cast<size_t>(expected_occupied)) {
+        return;
+    }
+    std::array<bool, 55> occupied {};
+    for (const auto& member : field) {
+        if (member.col < 0 || member.col >= 11 || member.row < 0 || member.row >= 5 ||
+            occupied[member.row * 11 + member.col]) {
+            return;
+        }
+        occupied[member.row * 11 + member.col] = true;
+    }
+    const auto& catalogue = board.boss_phase_visible ? BossBoardTerrains : BoardTerrains;
+    const auto terrain = std::ranges::find(catalogue, board.map_id, &BoardTerrain::id);
+    if (terrain == catalogue.end()) {
+        return;
+    }
+    const auto routes = board_ground_routes(*terrain, board.boss_phase_visible);
+    if (!routes) {
+        return;
+    }
+    for (int row = 0; row < 5; ++row) {
+        for (int col = 0; col < 11; ++col) {
+            const char tile = terrain->rows[row][col];
+            if (occupied[row * 11 + col] || !board_tile_buildable(tile, melee_only) ||
+                std::ranges::any_of(board.legal_cells, [&](const auto& cell) {
+                    return cell.row == row && cell.col == col;
+                })) {
+                continue;
+            }
+            if (const auto target =
+                    registered_green_cell_target(held, board.grid_to_screen, { col, row }, true, true, true)) {
+                board.legal_cells.push_back({ row, col, *target, terrain_walkable(tile), (*routes)[row * 11 + col] });
+            }
+        }
+    }
+}
+
+BoardRegistration register_preparation_board(
+    const cv::Mat& image,
+    bool melee_only,
+    const std::vector<cv::Point>& occupied,
+    bool verified_boss_phase,
+    std::string_view verified_map_id)
 {
     BoardRegistration result;
     if (image.empty() || image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
@@ -225,7 +289,7 @@ BoardRegistration
     const auto initial = cv::getPerspectiveTransform(grid.data(), seed_pixels.data());
     const BoardTerrain* winner = nullptr;
     std::vector<std::pair<double, cv::Mat>> fitted_boards;
-    result.boss_phase_visible = preparation_boss_health_bar(image).has_value();
+    result.boss_phase_visible = verified_boss_phase || preparation_boss_health_bar(image).has_value();
     const auto& catalogue = result.boss_phase_visible ? BossBoardTerrains : BoardTerrains;
     for (const auto& terrain : catalogue) {
         cv::Mat model = cv::Mat::zeros(image.size(), CV_8UC1);
@@ -288,8 +352,39 @@ BoardRegistration
             result.alternative_score = std::max(result.alternative_score, score);
         }
     }
-    if (!winner || result.score < .80) {
+    if (!winner) {
         return result;
+    }
+    const bool weak_overlay = result.score < .80;
+    const bool clear_winner = result.score - result.alternative_score >= .04;
+    const bool same_run_map = result.map_id == verified_map_id;
+    if (weak_overlay) {
+        // A crowded field can obscure the green overlay. Use independently
+        // registered feet to corroborate a known map or a clear Boss fit.
+        const bool tightly_anchored_boss =
+            result.score < .75 && result.boss_phase_visible && same_run_map && clear_winner && result.score >= .74;
+        if ((!same_run_map && !(result.boss_phase_visible && clear_winner)) || occupied.size() != 8 ||
+            (result.score < .75 && !tightly_anchored_boss)) {
+            return result;
+        }
+        std::vector<cv::Point2f> screen(occupied.begin(), occupied.end()), logical;
+        cv::perspectiveTransform(screen, logical, result.grid_to_screen.inv());
+        std::array<bool, 55> occupied_cells {};
+        // Require tighter agreement from all eight feet when the
+        // corroborated Boss overlay narrowly misses its normal score floor.
+        const double tolerance = tightly_anchored_boss ? .10 : result.boss_phase_visible && same_run_map ? .20 : .15;
+        for (const auto& point : logical) {
+            if (!std::isfinite(point.x) || !std::isfinite(point.y) || point.x < -tolerance ||
+                point.x > 10 + tolerance || point.y < -tolerance || point.y > 4 + tolerance) {
+                return result;
+            }
+            const int col = cvRound(point.x), row = cvRound(point.y), index = row * 11 + col;
+            if (std::abs(point.x - col) > tolerance || std::abs(point.y - row) > tolerance || occupied_cells[index] ||
+                !board_tile_buildable(winner->rows[row][col], false)) {
+                return result;
+            }
+            occupied_cells[index] = true;
+        }
     }
     std::vector<cv::Mat> competing_grids;
     for (const auto& [score, fitted] : fitted_boards) {
@@ -298,7 +393,14 @@ BoardRegistration
         }
     }
     result.grid_verified = board_grid_consensus(result.grid_to_screen, competing_grids);
-    if (result.score - result.alternative_score < .04) {
+    // A weak fit relying on a same-run map still needs agreement among
+    // the current geometric fits, even if it has a clear terrain winner.
+    if (weak_overlay && same_run_map && !result.grid_verified) {
+        return result;
+    }
+    const bool prior_corroborated =
+        (result.boss_phase_visible || weak_overlay) && result.grid_verified && occupied.size() == 8 && same_run_map;
+    if (!clear_winner && !prior_corroborated) {
         if (result.grid_verified) {
             for (int row = 1; row <= 4; ++row) {
                 for (int col = 3; col <= 9; ++col) {
@@ -325,9 +427,10 @@ BoardRegistration reproject_preparation_board(
     const cv::Mat& image,
     const cv::Mat& grid_to_reference,
     const std::string& verified_map_id,
-    bool melee_only)
+    bool melee_only,
+    bool verified_boss_phase)
 {
-    const bool boss_phase = preparation_boss_health_bar(image).has_value();
+    const bool boss_phase = verified_boss_phase || preparation_boss_health_bar(image).has_value();
     const auto& catalogue = boss_phase ? BossBoardTerrains : BoardTerrains;
     const auto terrain =
         std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& item) { return item.id == verified_map_id; });

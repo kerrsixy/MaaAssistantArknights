@@ -1,5 +1,6 @@
 #include "SPASwapTaskPlugin.h"
 #include "Config/Miscellaneous/BattleDataConfig.h"
+#include "Config/TaskData.h"
 #include "Config/TemplResource.h"
 #include "MaaUtils/ImageIo.h"
 #include "SPABattleRole.h"
@@ -100,6 +101,33 @@ bool reread_single_operator_title(
            glyph->front().rect.x < 40 && glyph->front().rect.y >= 175 && glyph->front().rect.y <= 207;
 }
 
+std::optional<std::string>
+    reread_low_contrast_operator_glyph(const cv::Mat& image, const std::vector<std::string>& known_names)
+{
+    // Keep tier and level glyphs out of this recognition-only crop.
+    cv::Mat enlarged, gray, ink, normalized;
+    cv::resize(image(cv::Rect(10, 176, 35, 34)), enlarged, {}, 3, 3, cv::INTER_CUBIC);
+    cv::cvtColor(enlarged, gray, cv::COLOR_BGR2GRAY);
+    const auto recognize = [](const cv::Mat& crop) -> std::optional<asst::OCRer::Result> {
+        asst::OCRer ocr(crop);
+        ocr.set_without_det(true);
+        const auto texts = ocr.analyze();
+        return texts && texts->size() == 1 ? std::optional(texts->front()) : std::nullopt;
+    };
+    const auto first = recognize(enlarged);
+    if (!first || first->score < .80 || first->text.size() != 3 ||
+        std::ranges::find(known_names, first->text) == known_names.end()) {
+        return std::nullopt;
+    }
+    cv::threshold(gray, ink, 175, 255, cv::THRESH_BINARY_INV);
+    cv::cvtColor(ink, normalized, cv::COLOR_GRAY2BGR);
+    const auto second = recognize(normalized);
+    return second && second->text == first->text && second->score >= .80 &&
+                   asst::spa::repeated_single_operator_title(first->score, second->score)
+               ? std::optional(first->text)
+               : std::nullopt;
+}
+
 // Discover bench centres from the tier badges themselves.  The bench row is
 // right-aligned and its first occupied slot changes as the shop is purchased,
 // so a fixed x=220+N*80 probe is inherently wrong.  Returning badge-derived
@@ -147,6 +175,7 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_displaced_name.clear();
     m_strategy_only = options.get("strategy_only", false);
     m_strategy_target_on_field = options.get("strategy_target_on_field", false);
+    m_revival_description_verified = false;
     m_temporary_elite_description_verified = false;
     m_strategy_copy_contact_attempted = false;
     m_layers_before = options.get("layers_before", -1);
@@ -200,6 +229,7 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_origin_row = options.get("origin_row", m_reorient_row);
     m_reorientation_destination.reset();
     m_spatial_target_callback = {};
+    m_initial_deployment_model = {};
     m_reoriented_field_members.clear();
     m_reorientation_reconcile = {};
     m_swap_origin = Point(options.get("swap_origin_x", -1), options.get("swap_origin_y", -1));
@@ -226,6 +256,7 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_replacement_original_preserved = false;
     m_replacement_committed = false;
     m_replacement_target_unavailable = false;
+    m_replacement_receiver_preview_rejected = false;
     m_replacement_direction_unverified = false;
     m_replacement_above_blocking_device = false;
     m_registered_replacement_receiver.reset();
@@ -238,6 +269,7 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_preparation_hud_ocr_checks = 0;
     m_settled_held_target.reset();
     m_rejected_drop_target.reset();
+    m_unchanged_preparation_drop_target.reset();
     m_held_board.release();
     m_deployment_grid_to_screen.release();
     m_growth_grid_to_screen.release();
@@ -250,6 +282,7 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_registered_grid_reference.release();
     m_registered_grid_projection.release();
     m_registered_grid_map_id.clear();
+    m_registered_grid_boss_phase = false;
     if (const auto prior = options.find<json::object>("registered_grid")) {
         const auto values = prior->find<json::array>("projection");
         const auto file = prior->get("reference_file", std::string());
@@ -287,6 +320,25 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
     m_placement_members.clear();
     m_verified_preview_feet.clear();
     m_replacement_growth_bonuses.clear();
+    m_replacement_attack_facing = '\0';
+    const auto boss_facing = options.get("boss_replacement_facing", std::string());
+    const auto air_facing = options.get("air_replacement_facing", std::string());
+    const auto lineup_facing = options.get("lineup_replacement_facing", std::string());
+    if ((!boss_facing.empty() + !air_facing.empty() + !lineup_facing.empty()) > 1) {
+        return false;
+    }
+    m_replacement_air_facing = !air_facing.empty();
+    m_replacement_lineup_facing = !lineup_facing.empty();
+    const auto& attack_facing = m_replacement_air_facing ? air_facing
+                                : boss_facing.empty()    ? lineup_facing
+                                                         : boss_facing;
+    if (!attack_facing.empty()) {
+        if (!m_replace_only || attack_facing.size() != 1 ||
+            std::string_view("ENSW").find(attack_facing.front()) == std::string_view::npos) {
+            return false;
+        }
+        m_replacement_attack_facing = attack_facing.front();
+    }
     if (const auto bonuses = options.find<json::array>("replacement_growth_bonuses")) {
         if ((!m_replace_only && !bonuses->empty()) || bonuses->size() > 4) {
             return false;
@@ -320,7 +372,9 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
                   name,
                   facing.size() == 1 && std::string("ENSW").find(facing.front()) != std::string::npos ? facing.front()
                                                                                                       : '\0',
-                  !props || accepts_direct_healing(props->sub_role) });
+                  !props || accepts_direct_healing(props->sub_role),
+                  item.get("field_pose_verified", false) ? item.get("added_pacts", std::vector<std::string> {})
+                                                         : std::vector<std::string> {} });
         }
     }
     m_safe_target = Point(options.get("safe_target_x", 680), options.get("safe_target_y", 360));
@@ -472,6 +526,13 @@ bool asst::spa::SwapTaskPlugin::configure(const json::object& options)
                m_source.y >= 200 && m_source.y < 280 && m_round >= 1 && m_round <= 20 && m_remaining >= 0 &&
                m_remaining <= 8 && !m_face_only && !m_move_only && !m_deploy_only && !m_sell_only && !m_inspect_only &&
                !m_terrain_probe_only && !m_equip_only && !m_withdraw_only && !m_name.empty();
+    }
+    if (m_strategy_only && m_replaced == "意志鼓舞") {
+        return m_strategy_target_on_field && in_field(m_target) && m_drag_target == m_target &&
+               m_source == Point(1230, 235) && m_round >= 1 && m_round <= 20 && m_funds >= 0 && m_funds <= 999 &&
+               m_remaining >= 0 && m_remaining < 8 && !m_face_only && !m_move_only && !m_deploy_only &&
+               !m_sell_only && !m_inspect_only && !m_terrain_probe_only && !m_equip_only && !m_withdraw_only &&
+               operator_pacts().contains(m_name);
     }
     if (m_strategy_only) {
         const auto effects = acquired_effects(m_name, m_target_elite);
@@ -809,14 +870,28 @@ std::optional<std::string> asst::spa::SwapTaskPlugin::bench_identity(
     bool probe_shoulder_on_miss = false;
     if (overlaps_expanded_shop_controls(cv::Point(point.x, point.y))) {
         const auto frame = ctrler()->get_image();
-        const auto head = exposed_bench_head(frame, cv::Point(point.x, point.y));
-        if (!head || overlaps_expanded_shop_controls(*head) || !bench_inspection_panel_absent(frame)) {
-            return std::nullopt;
+        const cv::Point source(point.x, point.y);
+        const auto head = bench_inspection_panel_absent(frame) ? exposed_bench_head(frame, source) : std::nullopt;
+        if (head) {
+            target = Point(head->x, head->y);
+            if (verified_contact || !replacement_bench_name.empty()) {
+                retry_reference = frame;
+                probe_shoulder_on_miss = true;
+            }
         }
-        target = Point(head->x, head->y);
-        if (verified_contact || !replacement_bench_name.empty()) {
-            retry_reference = frame;
-            probe_shoulder_on_miss = true;
+        else if (
+            m_find_bench_source && ensure_shop_visibility(true, nullptr, frame, nullptr, false) &&
+            preparation_matches(frame)) {
+            // An open shop and the same badge-backed bench slot allow a side
+            // probe even on maps with no blank margin at the left.
+            const auto contact = exposed_bench_source_side(frame, source);
+            if (!contact) {
+                return std::nullopt;
+            }
+            target = Point(contact->x, contact->y);
+        }
+        else {
+            return std::nullopt;
         }
     }
     // Badge detection has already found an occupied bench hitbox. A different
@@ -852,7 +927,9 @@ std::optional<std::string> asst::spa::SwapTaskPlugin::bench_identity(
         }
         cv::Mat image;
         bool readable_title_seen = false;
+        bool form_retried = false;
         std::optional<double> previous_single_name;
+        std::string previous_single_title;
         int frame_limit = 2;
         for (int frame = 0; frame < frame_limit; ++frame) {
             image = ctrler()->get_image();
@@ -864,21 +941,43 @@ std::optional<std::string> asst::spa::SwapTaskPlugin::bench_identity(
                     readable_title_seen = readable_title_seen || text.score >= .8;
                 }
                 auto identity = operator_panel_identity(observations, known_names);
-                const auto& expected = replacement_bench_name.empty() ? m_name : replacement_bench_name;
+                auto expected = replacement_bench_name.empty() ? m_name : replacement_bench_name;
+                if (!identity && expected.empty()) {
+                    expected = single_operator_title_candidate(observations, known_names).value_or("");
+                }
                 const auto single_name = single_operator_title_confidence(observations, expected);
                 // Keep the same selected panel open. A one-character name
                 // needs a second exact read, including one near the normal
                 // threshold, before it can authorize any action.
-                const bool confirmed_single_name = repeated_single_operator_title(previous_single_name, single_name);
+                const bool confirmed_single_name = expected == previous_single_title &&
+                                                   repeated_single_operator_title(previous_single_name, single_name);
                 if (!identity &&
                     (confirmed_single_name || reread_single_operator_title(image, observations, expected))) {
                     identity = expected;
                 }
+                if (!identity && frame == 1 && std::ranges::any_of(*texts, [](const auto& text) {
+                        return text.rect.x < 40 && text.rect.y >= 175 && text.rect.y <= 202 && text.text.size() == 3 &&
+                               text.rect.width >= 15 && text.rect.width <= 32;
+                    })) {
+                    identity = reread_low_contrast_operator_glyph(image, known_names);
+                    if (!identity) {
+                        save_evidence(image, utils::path("debug/SPA/bench_glyph_unverified"), false);
+                    }
+                }
                 previous_single_name = single_name;
+                previous_single_title = expected;
                 if (identity) {
                     m_selected_panel_evidence.remember_recognized_title(image);
-                    if (*identity == m_name && !selected_form_matches(image, *identity)) {
-                        return std::nullopt;
+                    bool form_known = false;
+                    if (*identity == m_name && !selected_form_matches(image, *identity, &form_known)) {
+                        if (form_known || form_retried || !sleep(180)) {
+                            return std::nullopt;
+                        }
+                        // Recheck the same titled panel before probing other
+                        // slots. A verified different form is conclusive.
+                        form_retried = true;
+                        frame_limit = std::max(frame_limit, frame + 2);
+                        continue;
                     }
                     if (*identity == m_name && verified_contact) {
                         *verified_contact = target;
@@ -901,7 +1000,7 @@ std::optional<std::string> asst::spa::SwapTaskPlugin::bench_identity(
                 // selected panel. Verification still requires the normal
                 // confidence threshold and no competing recognized identity.
                 if (single_name || operator_title_contains_rank_artifact(observations, expected) ||
-                    bench_replacement_title_needs_settle(observations, replacement_bench_name)) {
+                    bench_title_needs_settle(observations, expected, known_names)) {
                     frame_limit = 3;
                 }
             }
@@ -962,7 +1061,10 @@ bool asst::spa::SwapTaskPlugin::selected_identity(const Point& point, const std:
                     : 700)) {
             return false;
         }
-        if (current_identity(name, verified_panel)) {
+        // A cold grid probe can see the blank opening frame of a field panel.
+        // Re-read the same selection once before dismissing or clicking again.
+        if (current_identity(name, verified_panel) ||
+            (m_grid_probe_only && !m_last_panel_identity && sleep(160) && current_identity(name, verified_panel))) {
             return true;
         }
         const bool wrong_identity = m_last_panel_identity && *m_last_panel_identity != name;
@@ -1255,8 +1357,12 @@ bool asst::spa::SwapTaskPlugin::revalidate_promoted_pose(
     const std::string& name,
     const Point& point,
     int round,
-    std::optional<bool> expected_elite)
+    std::optional<bool> expected_elite,
+    std::optional<std::vector<std::string>>* equipment)
 {
+    if (equipment) {
+        equipment->reset();
+    }
     if (name.empty() || point.x < 180 || point.x >= 1000 || point.y < 140 || point.y >= 510) {
         return false;
     }
@@ -1267,32 +1373,27 @@ bool asst::spa::SwapTaskPlugin::revalidate_promoted_pose(
     if (!close_selection() || !ensure_collapsed_shop()) {
         return false;
     }
-    // The selected panel can appear after the first capture at the exact
-    // prior footpoint. Re-read an unknown title without clicking again.
-    if (!ctrler()->click(point) || !sleep(250)) {
-        return false;
-    }
-    bool identity_verified = current_identity(name);
-    const bool retry_title = !identity_verified && !m_last_panel_identity && sleep(200);
-    if (retry_title) {
-        identity_verified = current_identity(name);
-    }
-    // The retreat control distinguishes a field selection from a bench card.
-    std::optional<RetreatControlMatch> retreat;
-    std::optional<OperatorCardObservation> card;
+    // Reuse the field hitbox correction. The previously verified footpoint
+    // can miss the selected sprite after synthesis or camera settling.
+    cv::Mat selected;
+    const bool field_verified = selected_field_identity(point, name, selected);
+    const bool identity_verified = !selected.empty();
+    const auto retreat = field_verified
+                             ? selected_retreat_control(
+                                   selected,
+                                   TemplResource::get_instance().get_templ("MiniGame@SPA@RetreatSelected.png"))
+                             : std::nullopt;
     if (identity_verified) {
-        const auto selected_image = ctrler()->get_image();
-        retreat = selected_retreat_control(
-            selected_image,
-            TemplResource::get_instance().get_templ("MiniGame@SPA@RetreatSelected.png"));
-        save_evidence(selected_image, utils::path("debug/SPA/promoted_pose_probe"), false);
-        if (expected_elite) {
-            card = selected_operator_card(selected_image, name);
-        }
+        save_evidence(selected, utils::path("debug/SPA/promoted_pose_probe"), false);
     }
+    const auto card = field_verified && expected_elite ? selected_operator_card(selected, name) : std::nullopt;
     const bool form_verified = expected_elite && card && card->name == name && card->elite == *expected_elite;
-    const bool verified = identity_verified && retreat.has_value() && (!expected_elite || form_verified);
+    const bool verified = field_verified && (!expected_elite || form_verified);
     const bool restored = close_selection() && ensure_collapsed_shop();
+    if (equipment && verified && restored) {
+        // Reuse the selected field frame. This verification does not scroll the panel.
+        *equipment = selected_equipment_names(0, name, selected);
+    }
     auto evidence = basic_info_with_what("SPAPromotedPoseProbe");
     evidence["details"] = json::object { { "name", name },
                                          { "round", round },
@@ -1300,7 +1401,6 @@ bool asst::spa::SwapTaskPlugin::revalidate_promoted_pose(
                                          { "y", point.y },
                                          { "identity_and_field_control_verified", verified },
                                          { "identity_verified", identity_verified },
-                                         { "selected_title_retried", retry_title },
                                          { "form_verification_required", expected_elite.has_value() },
                                          { "form_verified", form_verified },
                                          { "training_level", card ? card->training_level : 0 },
@@ -1319,7 +1419,9 @@ bool asst::spa::SwapTaskPlugin::probe_registered_grid(
     int round,
     int funds,
     int remaining,
-    bool verify_all_identities)
+    bool verify_all_identities,
+    bool verified_boss_phase,
+    const std::string& verified_map_id)
 {
     if (members.empty() || members.size() > 8 || remaining < 0 || remaining > 7 ||
         members.size() != static_cast<std::size_t>(8 - remaining) || round < 1 || round > 20 || funds < 0 ||
@@ -1327,6 +1429,8 @@ bool asst::spa::SwapTaskPlugin::probe_registered_grid(
         return false;
     }
     m_grid_probe_only = true;
+    m_registered_grid_boss_phase = verified_boss_phase;
+    m_registered_grid_map_id = verified_map_id;
     m_relocate_field = false;
     m_fast_mode = true;
     m_best_effort_deployment = true;
@@ -1382,12 +1486,15 @@ bool asst::spa::SwapTaskPlugin::reconcile_deployed_target()
     return observe_deployed_pose();
 }
 
-bool asst::spa::SwapTaskPlugin::selected_form_matches(const cv::Mat& image, const std::string& name)
+bool asst::spa::SwapTaskPlugin::selected_form_matches(const cv::Mat& image, const std::string& name, bool* form_known)
 {
     if (!m_verify_source_form) {
         return true;
     }
-    const auto card = selected_operator_card(image);
+    const auto card = selected_operator_card(image, name);
+    if (form_known) {
+        *form_known = card.has_value();
+    }
     const bool matched = card && card->name == name && card->elite == m_target_elite;
     auto evidence = basic_info_with_what("SPASelectedOperatorFormObserved");
     evidence["details"] = json::object { { "name", name },
@@ -1490,7 +1597,8 @@ bool asst::spa::SwapTaskPlugin::current_equipment(const std::string& name)
 
 std::optional<std::vector<std::string>> asst::spa::SwapTaskPlugin::selected_equipment_names(
     size_t expected_count,
-    const std::string& equipment_owner)
+    const std::string& equipment_owner,
+    const cv::Mat& initial_frame)
 {
     const auto& identity = equipment_owner.empty() ? m_replaced : equipment_owner;
     std::vector<std::string> result;
@@ -1499,7 +1607,7 @@ std::optional<std::vector<std::string>> asst::spa::SwapTaskPlugin::selected_equi
     // inferred from capacity or from successful input alone.
     const int page_limit = expected_count > 2 ? 6 : 1;
     for (int page = 0; page < page_limit; ++page) {
-        const auto frame = ctrler()->get_image();
+        const auto frame = page == 0 && !initial_frame.empty() ? initial_frame : ctrler()->get_image();
         // Include the fixed recipient title: a genuinely empty lower panel
         // produces no OCR tokens, whereas this same-frame identity anchor
         // distinguishes it from an unreadable/closed panel.
@@ -1700,7 +1808,8 @@ bool asst::spa::SwapTaskPlugin::ensure_shop_visibility(
     bool expanded,
     cv::Mat* already_visible_frame,
     const cv::Mat& initial_frame,
-    bool* toggle_input_issued)
+    bool* toggle_input_issued,
+    bool allow_toggle)
 {
     if (already_visible_frame) {
         already_visible_frame->release();
@@ -1739,6 +1848,9 @@ bool asst::spa::SwapTaskPlugin::ensure_shop_visibility(
             m_shop_toggle_evidence.remember(image, expanded);
             publish_frame();
             return true;
+        }
+        if (!allow_toggle) {
+            return false;
         }
         if (control && !input_issued) {
             if (toggle_input_issued) {
@@ -1864,7 +1976,8 @@ bool asst::spa::SwapTaskPlugin::verify_replacement_bench_identity(const std::str
 bool asst::spa::SwapTaskPlugin::set_registered_grid_context(
     const cv::Mat& reference,
     const cv::Mat& projection,
-    const std::string& map_id)
+    const std::string& map_id,
+    bool verified_boss_phase)
 {
     if (reference.type() != CV_8UC3 || reference.size() != cv::Size(1280, 720) || projection.type() != CV_64FC1 ||
         projection.rows != 3 || projection.cols != 3 || !cv::checkRange(projection) ||
@@ -1874,6 +1987,7 @@ bool asst::spa::SwapTaskPlugin::set_registered_grid_context(
     m_registered_grid_reference = reference.clone();
     m_registered_grid_projection = projection.clone();
     m_registered_grid_map_id = map_id;
+    m_registered_grid_boss_phase = verified_boss_phase;
     return true;
 }
 
@@ -1892,7 +2006,8 @@ asst::spa::BoardRegistration asst::spa::SwapTaskPlugin::preserve_registered_boar
         image,
         m_registered_grid_projection,
         m_registered_grid_map_id,
-        melee_only);
+        melee_only,
+        m_registered_grid_boss_phase);
     if (!projected.verified || !registered_grid_members(projected.grid_to_screen, held_members, FieldView::Held)) {
         return board;
     }
@@ -1908,7 +2023,8 @@ std::optional<std::vector<std::pair<std::string, bool>>> asst::spa::SwapTaskPlug
     int funds,
     int remaining,
     const std::map<std::string, bool>& unchanged_forms,
-    const std::map<std::string, std::vector<std::string>>& expected_equipment)
+    const std::map<std::string, std::vector<std::string>>& expected_equipment,
+    std::optional<size_t> expected_operator_count)
 {
     m_round = round;
     m_funds = funds;
@@ -1925,21 +2041,23 @@ std::optional<std::vector<std::pair<std::string, bool>>> asst::spa::SwapTaskPlug
     if (!preparation_matches(frame)) {
         return std::nullopt;
     }
-    const auto centres = detect_bench_centres(frame, true);
+    const bool inspect_occluded_edge = expected_operator_count.has_value();
+    const auto centres = bench_source_centres(frame, true, inspect_occluded_edge);
+    const bool read_all_forms = expected_operator_count && centres.size() > *expected_operator_count;
     std::vector<std::pair<std::string, bool>> operators;
     const auto catalogue = operator_pacts();
     for (const auto& centre : centres) {
         if (need_exit()) {
             return std::nullopt;
         }
-        const auto contact = bench_inventory_inspection_point(frame, { centre.x, centre.y });
+        const auto contact = bench_inventory_inspection_point(frame, centre, inspect_occluded_edge);
         cv::Mat panel;
         const auto name =
             contact ? bench_identity(Point(contact->x, contact->y), false, {}, nullptr, &panel) : std::nullopt;
         std::optional<bool> elite;
         if (name && catalogue.contains(*name)) {
             const auto unchanged = unchanged_forms.find(*name);
-            if (unchanged != unchanged_forms.end()) {
+            if (!read_all_forms && unchanged != unchanged_forms.end()) {
                 elite = unchanged->second;
             }
             else if (const auto card = selected_operator_card(panel, *name)) {
@@ -1972,10 +2090,320 @@ std::optional<std::vector<std::pair<std::string, bool>>> asst::spa::SwapTaskPlug
             return std::nullopt;
         }
     }
-    if (detect_bench_centres(frame, true) != centres || operators.size() > 10) {
+    if (expected_operator_count && *expected_operator_count > 0 && operators.size() == *expected_operator_count) {
+        // This caller can reconcile the exact roster with the field forms.
+        // All observed bench slots already passed their independent title
+        // and form probes without a roster-changing input in between.
+        return operators;
+    }
+    // Closing the last detail panel can leave the shop collapsed. Compare
+    // like views, rather than rejecting every confirmed form in that scan.
+    const auto last_frame = frame;
+    if (!ensure_shop_visibility(true, &frame, last_frame)) {
+        return std::nullopt;
+    }
+    if (frame.empty()) {
+        frame = ctrler()->get_image();
+    }
+    if (!preparation_matches(frame)) {
+        return std::nullopt;
+    }
+    const auto confirmed = bench_source_centres(frame, true, inspect_occluded_edge);
+    const bool same_slots = std::ranges::equal(confirmed, centres, [](const auto& a, const auto& b) {
+        return a.y == b.y && std::abs(a.x - b.x) <= 4;
+    });
+    if (!same_slots || operators.size() > 10) {
+        auto event = basic_info_with_what("SPABenchFormLayoutChanged");
+        event["details"] = json::object { { "round", round },
+                                          { "before_slots", centres.size() },
+                                          { "after_slots", confirmed.size() },
+                                          { "verified_forms", operators.size() } };
+        callback(AsstMsg::SubTaskExtraInfo, event);
         return std::nullopt;
     }
     return operators;
+}
+
+bool asst::spa::SwapTaskPlugin::use_bench_beacon(
+    const std::string& preferred_recipient,
+    Point beacon_hint,
+    int round,
+    int funds,
+    int remaining,
+    const std::function<void(const std::string&)>& before_contact,
+    const std::string& fallback_recipient)
+{
+    m_round = round;
+    m_funds = funds;
+    m_remaining = remaining;
+    m_fast_mode = true;
+    m_beacon_source_anchor_unverified = false;
+    m_unverified_beacon_recipient.clear();
+    m_cancelled_beacon_recipient_preview_x.reset();
+    std::string recipient = preferred_recipient;
+    const auto reject = [&](const char* reason, const cv::Mat& frame = {}) {
+        auto event = basic_info_with_what("SPABeaconPreflightRejected");
+        event["details"] = json::object { { "round", round }, { "recipient", recipient }, { "reason", reason } };
+        callback(AsstMsg::SubTaskExtraInfo, event);
+        if (!frame.empty()) {
+            save_evidence(frame, utils::path("debug/SPA/beacon_preflight_rejected"), false);
+        }
+        return false;
+    };
+    cv::Mat clean;
+    if (!close_selection() || !ensure_expanded_shop(&clean)) {
+        return reject("preparation_viewport_unavailable");
+    }
+    if (clean.empty()) {
+        clean = ctrler()->get_image();
+    }
+    const cv::Point hint(beacon_hint.x, beacon_hint.y);
+    const auto inventory = equipment_inventory_candidates(clean);
+    const auto source = stable_equipment_source(hint, inventory);
+    if (!preparation_matches(clean)) {
+        return reject("beacon_preparation_unverified", clean);
+    }
+    if (!source) {
+        m_beacon_source_anchor_unverified = static_cast<bool>(before_contact);
+        return reject("beacon_source_anchor_unverified", clean);
+    }
+    const auto beacon = inventory[*source];
+    cv::Mat source_panel;
+    const auto title = bench_identity(Point(beacon.x, beacon.y), false, {}, nullptr, &source_panel);
+    if (!close_selection(&clean, source_panel) || !title || !equipment_title_matches("信标", *title) ||
+        !ensure_expanded_shop(&clean)) {
+        return reject("beacon_title_or_viewport_unverified", source_panel);
+    }
+    if (clean.empty()) {
+        clean = ctrler()->get_image();
+    }
+
+    auto centres = detect_bench_centres(clean, true);
+    if (m_observed_bench_contact_x) {
+        std::stable_partition(centres.begin(), centres.end(), [&](const auto& centre) {
+            return std::abs(centre.x - *m_observed_bench_contact_x) <= 24;
+        });
+    }
+    if (m_bench_identity_hints) {
+        std::stable_partition(centres.begin(), centres.end(), [&](const auto& centre) {
+            const auto seen = inventory_operator_visual_hint(*m_bench_identity_hints, clean, { centre.x, centre.y });
+            return seen && seen->first == recipient;
+        });
+    }
+    std::optional<cv::Point> fallback_anchor;
+    bool preferred_unusable = false;
+    cv::Mat verified_recipient_frame;
+    const auto verify_recipient_at = [&](cv::Point anchor, bool allow_fallback = false) -> std::optional<bool> {
+        const auto point = bench_inventory_inspection_point(clean, anchor);
+        if (!point) {
+            return false;
+        }
+        cv::Mat panel;
+        const auto name = bench_identity(Point(point->x, point->y), false, {}, nullptr, &panel);
+        const bool is_fallback = allow_fallback && name && *name == fallback_recipient;
+        const bool matches_requested = name && (*name == recipient || is_fallback);
+        auto card = matches_requested ? selected_operator_card(panel, *name) : std::nullopt;
+        if (matches_requested && !card && !need_exit()) {
+            // The title can settle before the level glyph. Re-read the same
+            // panel once before inspecting unrelated bench slots.
+            const auto settled = ctrler()->get_image();
+            card = selected_operator_card(settled, *name);
+            if (card) {
+                panel = settled;
+            }
+        }
+        std::optional<std::vector<std::string>> equipment;
+        if (card && !card->elite) {
+            equipment = selected_equipment_names(0, *name, panel);
+        }
+        const bool verified = equipment && equipment->empty();
+        if (matches_requested && !verified) {
+            auto rejected = basic_info_with_what("SPABeaconRecipientPanelRejected");
+            rejected["details"] = json::object { { "round", round },
+                                                 { "recipient", *name },
+                                                 { "title_verified", true },
+                                                 { "form_verified", card.has_value() },
+                                                 { "elite", card && card->elite },
+                                                 { "equipment_verified", equipment.has_value() },
+                                                 { "input_committed", false } };
+            callback(AsstMsg::SubTaskExtraInfo, rejected);
+            preferred_unusable = preferred_unusable || !is_fallback;
+        }
+        if (verified && is_fallback) {
+            fallback_anchor = anchor;
+        }
+        else if (verified && before_contact) {
+            verified_recipient_frame = clean.clone();
+        }
+        if (!close_selection(&clean, panel) || !ensure_expanded_shop(&clean)) {
+            reject("recipient_panel_did_not_close", panel);
+            return std::nullopt;
+        }
+        if (clean.empty()) {
+            clean = ctrler()->get_image();
+        }
+        return verified && !is_fallback;
+    };
+    std::optional<cv::Point> recipient_anchor;
+    for (const auto& centre : centres) {
+        if (need_exit()) {
+            return false;
+        }
+        const cv::Point anchor(centre.x, centre.y);
+        const auto verified = verify_recipient_at(anchor, before_contact && !fallback_recipient.empty());
+        if (!verified) {
+            return false;
+        }
+        if (*verified) {
+            recipient_anchor = anchor;
+            break;
+        }
+        // The policy nominates exactly one initial copy of each recipient.
+        // Reading any more unrelated titles cannot resolve a known miss.
+        if (preferred_unusable && (fallback_recipient.empty() || fallback_anchor)) {
+            break;
+        }
+    }
+    if (!recipient_anchor && fallback_anchor && !need_exit()) {
+        recipient = fallback_recipient;
+        const auto verified = verify_recipient_at(*fallback_anchor);
+        if (!verified) {
+            return false;
+        }
+        if (*verified) {
+            recipient_anchor = fallback_anchor;
+            auto event = basic_info_with_what("SPABeaconRecipientFallback");
+            event["details"] = json::object { { "round", round },
+                                              { "preferred_recipient", preferred_recipient },
+                                              { "recipient", recipient } };
+            callback(AsstMsg::SubTaskExtraInfo, event);
+        }
+    }
+    auto fresh_inventory = equipment_inventory_candidates(clean);
+    auto fresh_source = stable_equipment_source(beacon, fresh_inventory);
+    if (!fresh_source || !preparation_matches(clean)) {
+        return reject("beacon_source_or_preparation_changed", clean);
+    }
+    if (!recipient_anchor) {
+        if (before_contact) {
+            m_unverified_beacon_recipient = recipient;
+        }
+        return reject("recipient_title_form_or_equipment_unverified", clean);
+    }
+    if (!before_contact) {
+        // Both original titles and the recipient's form and empty equipment
+        // slots were read after the cancelled drag. The animation check
+        // below authorizes a contact, which reconciliation never issues.
+        return !observe_beacon_reward_hand(clean);
+    }
+    auto destination = recheck_bench_item_recipient(verified_recipient_frame, clean, *recipient_anchor);
+    if (!destination && !need_exit()) {
+        // A settled slot can be unchanged even when the earlier selected-panel
+        // transition produced incompatible sprite frames. Re-read the same
+        // slot's identity, form and equipment before making a new comparison.
+        auto resampled = basic_info_with_what("SPABeaconRecipientResampled");
+        resampled["details"] =
+            json::object { { "round", round }, { "recipient", recipient }, { "contact_issued", false } };
+        callback(AsstMsg::SubTaskExtraInfo, resampled);
+        const auto verified = verify_recipient_at(*recipient_anchor);
+        if (!verified) {
+            return false;
+        }
+        if (*verified) {
+            fresh_inventory = equipment_inventory_candidates(clean);
+            fresh_source = stable_equipment_source(beacon, fresh_inventory);
+            if (!fresh_source || !preparation_matches(clean)) {
+                return reject("beacon_source_or_preparation_changed", clean);
+            }
+            destination = recheck_bench_item_recipient(verified_recipient_frame, clean, *recipient_anchor);
+        }
+    }
+    if (!destination) {
+        m_unverified_beacon_recipient = recipient;
+        if (!verified_recipient_frame.empty()) {
+            save_evidence(verified_recipient_frame, utils::path("debug/SPA/beacon_preflight_reference"), false);
+        }
+        return reject("recipient_slot_unverified_after_panel_close", clean);
+    }
+    if (need_exit()) {
+        return false;
+    }
+    before_contact(recipient);
+    const auto send = [&](InputEvent::Type type, cv::Point point = {}) {
+        InputEvent event;
+        event.type = type;
+        event.point = Point(point.x, point.y);
+        return ctrler()->inject_input_event(event);
+    };
+    bool moved = send(InputEvent::Type::TOUCH_DOWN, fresh_inventory[*fresh_source]) && send(InputEvent::Type::COMMIT) &&
+                 sleep(250);
+    const auto staging = (*destination + fresh_inventory[*fresh_source]) / 2;
+    if (moved) {
+        moved = send(InputEvent::Type::TOUCH_MOVE, staging) && send(InputEvent::Type::COMMIT) && sleep(160);
+    }
+    const auto held = moved ? ctrler()->get_image() : cv::Mat {};
+    bool held_title_verified = false;
+    if (!held.empty()) {
+        OCRer item(held, Rect(0, 165, 160, 58));
+        if (const auto read = item.analyze()) {
+            held_title_verified = std::ranges::any_of(*read, [](const auto& word) {
+                return word.score >= .90 && equipment_title_matches("信标", word.text);
+            });
+        }
+    }
+    auto held_destination =
+        held_title_verified ? held_beacon_recipient_contact(clean, held, *recipient_anchor) : std::nullopt;
+    const bool reuse_verified_reference = held_title_verified && !held_destination && !need_exit();
+    if (reuse_verified_reference) {
+        // Preflight matched this title-verified slot to the clean view.
+        // A different idle pose in the clean view can fail the held match.
+        held_destination = held_beacon_recipient_contact(verified_recipient_frame, held, *recipient_anchor);
+    }
+    const bool recipient_stable = held_destination.has_value();
+    moved = recipient_stable && !need_exit() && send(InputEvent::Type::TOUCH_MOVE, *held_destination) &&
+            send(InputEvent::Type::COMMIT) && sleep(120);
+    bool cancel_acknowledged = false;
+    if (!moved) {
+        const bool cancelled = send(InputEvent::Type::TOUCH_MOVE, { 20, 300 });
+        cancel_acknowledged = send(InputEvent::Type::COMMIT) && cancelled;
+    }
+    const bool released = send(InputEvent::Type::TOUCH_UP);
+    const bool committed = send(InputEvent::Type::COMMIT);
+    if (held_title_verified && !recipient_stable && cancel_acknowledged && released && committed) {
+        m_cancelled_beacon_recipient_preview_x = recipient_anchor->x;
+    }
+    LogInfo << "SPA beacon contact" << recipient << round << moved << released << committed;
+    auto observed = basic_info_with_what("SPABeaconContactObserved");
+    observed["details"] =
+        json::object { { "round", round },
+                       { "recipient", recipient },
+                       { "held_beacon_title_verified", held_title_verified },
+                       { "recipient_anchor_x", recipient_anchor->x },
+                       { "held_reference_rechecked", reuse_verified_reference },
+                       { "held_reference_recovered_recipient", reuse_verified_reference && recipient_stable },
+                       { "held_target_x", held_destination ? held_destination->x : -1 },
+                       { "held_target_y", held_destination ? held_destination->y : -1 },
+                       { "recipient_in_held_frame_verified", recipient_stable },
+                       { "target_input_acknowledged", moved },
+                       { "recipient_preview_cancelled", m_cancelled_beacon_recipient_preview_x.has_value() },
+                       { "release_acknowledged", released && committed },
+                       { "effect_verified", false } };
+    callback(AsstMsg::SubTaskExtraInfo, observed);
+    if (!held.empty() && !recipient_stable) {
+        save_evidence(held, utils::path("debug/SPA/beacon_held_recipient_unverified"), false);
+    }
+    if (reuse_verified_reference) {
+        save_evidence(clean, utils::path("debug/SPA/beacon_clean_before_contact"), false);
+        save_evidence(verified_recipient_frame, utils::path("debug/SPA/beacon_verified_recipient_reference"), false);
+        if (recipient_stable) {
+            save_evidence(held, utils::path("debug/SPA/beacon_held_recipient_recovered"), false);
+        }
+    }
+    if (sleep(400)) {
+        save_evidence(ctrler()->get_image(), utils::path("debug/SPA/beacon_after_contact"), false);
+    }
+    // Once the receipt is written the caller reconciles appearance or unchanged inventory.
+    return true;
 }
 
 std::optional<bool> asst::spa::SwapTaskPlugin::inspect_field_operator_form(
@@ -2012,7 +2440,8 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
     int funds,
     int remaining,
     std::vector<InventoryOperatorHint>& hints,
-    const std::function<bool()>& may_start_probe)
+    const std::function<bool()>& may_start_probe,
+    bool prioritize_beacon)
 {
     const auto started = std::chrono::steady_clock::now();
     m_inspected_equipment.clear();
@@ -2065,10 +2494,12 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
     auto fresh = original;
     bool complete = original.size() <= 20;
     bool deadline_deferred = false;
+    bool deferred_after_beacon = false;
     bool expanded_frame_restored = true;
     int candidate_frames = 1;
     int fresh_title_probes = 0;
     int operator_hints_reused = 0;
+    std::map<std::string, int> operator_probe_contacts;
     json::array observations;
     for (std::size_t index = 0; index < original.size() && index < 20 && !need_exit(); ++index) {
         // Visual hints do not issue input. The current frame was captured
@@ -2083,6 +2514,7 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
         }
         if (const auto hint = inventory_operator_visual_hint(hints, fresh_frame, *source)) {
             ++operator_hints_reused;
+            operator_probe_contacts.try_emplace(hint->first, source->x);
             observations.emplace_back(
                 json::object { { "x", source->x },
                                { "y", source->y },
@@ -2117,6 +2549,7 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
         }
         else if (identity && operator_pacts().contains(*identity)) {
             item_kind = "operator";
+            operator_probe_contacts.insert_or_assign(*identity, source->x);
             remember_inventory_operator_title(hints, fresh_frame, *source, *identity, true);
         }
         else if (identity && (summon_rule(*identity) || BattleData.find_first_oper(battle::Role::Drone, *identity))) {
@@ -2138,6 +2571,11 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
         expanded_frame_restored = restore_inventory_frame(fresh_frame);
         if (!expanded_frame_restored) {
             complete = false;
+            break;
+        }
+        if (prioritize_beacon && equipment == "信标" && index + 1 < original.size()) {
+            complete = false;
+            deferred_after_beacon = true;
             break;
         }
         if (index + 1 < original.size() && index + 1 < 20) {
@@ -2170,6 +2608,7 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
     if (need_exit()) {
         complete = false;
     }
+    deferred_after_beacon = deferred_after_beacon && restored && !ui_side_effect_observed && !need_exit();
     const auto scan_ms =
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started).count();
     // With no input, freeze_after describes the same frame as freeze_before.
@@ -2184,6 +2623,7 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
                        { "candidate_count", original.size() },
                        { "fresh_title_probes", fresh_title_probes },
                        { "deadline_deferred", deadline_deferred },
+                       { "deferred_after_beacon", deferred_after_beacon },
                        { "scan_ms", scan_ms },
                        { "candidate_frames", candidate_frames },
                        { "operator_visual_hints_reused", operator_hints_reused },
@@ -2206,7 +2646,10 @@ asst::spa::SwapTaskPlugin::EquipmentInventoryInspection asst::spa::SwapTaskPlugi
                        { "fresh_observation_required", !frame_reusable },
                        { "observations", std::move(observations) } };
     callback(AsstMsg::SubTaskExtraInfo, receipt);
-    return { complete && restored, frame_reusable };
+    if (!restored || ui_side_effect_observed) {
+        operator_probe_contacts.clear();
+    }
+    return { complete && restored, frame_reusable, deferred_after_beacon, std::move(operator_probe_contacts) };
 }
 
 std::optional<bool> asst::spa::SwapTaskPlugin::deploy_preparation_summon(
@@ -2272,6 +2715,7 @@ std::optional<bool> asst::spa::SwapTaskPlugin::deploy_preparation_summon(
     // legality even when every projected tile center is occluded.
     const auto grid = registered_grid_projection(m_registered_grid_reference, held, m_registered_grid_projection);
     const bool boss_phase = preparation_boss_health_bar(held).has_value();
+    const bool ground_only = deployable_summon_owner(name) != "温蒂" && name != "爬行号·防护单元";
     std::optional<SummonTarget> chosen;
     std::optional<cv::Point> destination;
     if (grid) {
@@ -2282,11 +2726,7 @@ std::optional<bool> asst::spa::SwapTaskPlugin::deploy_preparation_summon(
                 *grid,
                 cv::Point(col, row),
                 true,
-                terrain_allows_deployment(
-                    m_registered_grid_map_id,
-                    target.cell,
-                    deployable_summon_owner(name) != "温蒂",
-                    boss_phase),
+                terrain_allows_deployment(m_registered_grid_map_id, target.cell, ground_only, boss_phase),
                 true);
             if (interior) {
                 chosen = target;
@@ -2382,6 +2822,83 @@ std::optional<bool> asst::spa::SwapTaskPlugin::deploy_preparation_summon(
     }
     save_evidence(after, utils::path("debug/SPA/summon_field_title_unverified"), false);
     return false;
+}
+
+std::optional<std::pair<asst::Point, char>> asst::spa::SwapTaskPlugin::plan_initial_deployment(
+    const BoardRegistration& board,
+    const std::vector<GridPlacementMember>& field,
+    const std::vector<BoardCell>& legal,
+    Point initial,
+    char facing,
+    const std::vector<PlacementPreference>& preferences)
+{
+    if (!m_initial_deployment_model || !board.verified || !board.grid_verified || board.boss_phase_visible ||
+        field.size() != m_placement_members.size() || (field.empty() && m_remaining != 8)) {
+        return std::nullopt;
+    }
+    const auto terrain = terrain_layout_model(board.map_id);
+    const auto seed =
+        std::ranges::find(board.legal_cells, cv::Point(initial.x, initial.y), &RegisteredBoardCell::center);
+    if (!terrain || seed == board.legal_cells.end()) {
+        return std::nullopt;
+    }
+    const auto lanes = active_preparation_lanes(*terrain, m_round);
+    auto incoming =
+        m_initial_deployment_model({ seed->col, seed->row, operator_placement_role(m_name), m_name, facing });
+    if (!incoming || lanes.empty()) {
+        return std::nullopt;
+    }
+    std::vector<DeploymentUnit> units;
+    units.reserve(field.size());
+    for (const auto& member : field) {
+        auto unit = m_initial_deployment_model(member);
+        if (!unit) {
+            return std::nullopt;
+        }
+        units.push_back(std::move(*unit));
+    }
+    std::map<BoardCell, cv::Point> preview_centers;
+    for (const auto& cell : board.legal_cells) {
+        if (std::ranges::find(legal, BoardCell { cell.center.x, cell.center.y }) != legal.end()) {
+            const BoardCell coordinates { cell.col, cell.row };
+            incoming->placement_cells.push_back(coordinates);
+            preview_centers.emplace(coordinates, cell.center);
+        }
+    }
+    if (!preview_centers.contains(incoming->cell)) {
+        return std::nullopt;
+    }
+    const auto preference = [&](const std::vector<DeploymentUnit>& candidate) {
+        const auto& held = candidate.back();
+        const auto& center = preview_centers.at(held.cell);
+        return std::accumulate(preferences.begin(), preferences.end(), 0, [&](int sum, const auto& hint) {
+            return sum + (hint.x == center.x && hint.y == center.y && hint.facing == held.facing ? hint.bonus : 0);
+        });
+    };
+    const auto plan =
+        propose_initial_deployment(std::move(units), std::move(*incoming), lanes, terrain->buildable, preference);
+    if (!plan.input_complete || !plan.improved) {
+        return std::nullopt;
+    }
+    const auto& held = plan.units.back();
+    const auto& target = preview_centers.at(held.cell);
+    auto review = basic_info_with_what("SPAInitialDeploymentFormationChoice");
+    review["details"] =
+        json::object { { "round", m_round },
+                       { "name", m_name },
+                       { "map_id", board.map_id },
+                       { "initial_col", seed->col },
+                       { "initial_row", seed->row },
+                       { "initial_direction", std::string(1, facing) },
+                       { "chosen_col", held.cell.first },
+                       { "chosen_row", held.cell.second },
+                       { "chosen_direction", std::string(1, held.facing) },
+                       { "weighted_first_block_improvement", plan.first_block_capacity_improvement },
+                       { "gate_guard_lanes_improvement", plan.gate_guard_lanes_improvement },
+                       { "weakest_lane_attack_weight_improvement", plan.weakest_lane_attack_weight_improvement },
+                       { "placement_verified", false } };
+    callback(AsstMsg::SubTaskExtraInfo, review);
+    return std::pair { Point(target.x, target.y), held.facing };
 }
 
 bool asst::spa::SwapTaskPlugin::held_drag()
@@ -2520,10 +3037,11 @@ bool asst::spa::SwapTaskPlugin::held_drag()
             std::vector<Point> candidates;
             std::vector<cv::Point> measured;
             bool paired_target_verified = false;
+            bool registered_receiver_preview_rejected = false;
             if (m_replace_only || m_find_equipment_source) {
-                if (!m_equipment_reference.empty()) {
+                const auto measure_paired_recipient = [&](const CameraProjection& projection, bool recheck) {
                     const auto paired = equipment_target_preview(
-                        equipment_projection,
+                        projection,
                         m_equipment_reference,
                         map_image,
                         cv::Point(m_target.x, m_target.y),
@@ -2540,6 +3058,7 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                                        { "right_green", paired.right_green },
                                        { "target_x", paired.target.x },
                                        { "target_y", paired.target.y },
+                                       { "recheck", recheck },
                                        { "equipment", m_find_equipment_source },
                                        { "replacement_above_blocking_device", m_replacement_above_blocking_device },
                                        { "verified_blocking_device_occlusion", paired.blocking_device_assisted },
@@ -2549,7 +3068,18 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                     if (paired.verified) {
                         measured.push_back(paired.target);
                         paired_target_verified = true;
+                        registered_receiver_preview_rejected = false;
                     }
+                    else if (m_replace_only && m_registered_replacement_receiver &&
+                             paired.has_stable_target_comparison()) {
+                        // A partial overlay can still fail to identify a
+                        // usable receiver. Only record this after the held
+                        // occupancy fallback also exhausts its rechecks.
+                        registered_receiver_preview_rejected = true;
+                    }
+                };
+                if (!m_equipment_reference.empty()) {
+                    measure_paired_recipient(equipment_projection, false);
                 }
                 if (measured.empty()) {
                     std::vector<cv::Point> occupied { cv::Point(m_drag_target.x, m_drag_target.y) };
@@ -2585,6 +3115,11 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                         { "preview_rechecks", preview_rechecks }
                     };
                     callback(AsstMsg::SubTaskExtraInfo, alignment);
+                    if (ok && measured.empty() && preview_rechecks > 0 && registered_receiver_preview_rejected) {
+                        measure_paired_recipient(
+                            estimate_camera_projection(m_equipment_reference, map_image, true),
+                            true);
+                    }
                 }
             }
             else {
@@ -2594,6 +3129,21 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                     std::move(board),
                     held_location == battle::LocationType::Melee,
                     m_placement_members);
+            }
+            const auto center_candidates = board.legal_cells.size();
+            const int expected_occupied = 8 - m_remaining;
+            if (m_deploy_only && !m_replace_only && !m_joint_deployment && m_remaining > 0 && m_remaining < 8 &&
+                board.identity_from_reference && m_verified_preview_feet.size() == m_placement_members.size() &&
+                m_placement_members.size() == static_cast<size_t>(expected_occupied)) {
+                if (const auto field =
+                        registered_grid_members(board.grid_to_screen, m_placement_members, FieldView::Held)) {
+                    recover_registered_deployment_interiors(
+                        board,
+                        map_image,
+                        held_location == battle::LocationType::Melee,
+                        *field,
+                        expected_occupied);
+                }
             }
             if (!m_replace_only && !m_find_equipment_source && board.grid_verified) {
                 const auto terrain = terrain_layout_model(board.map_id, board.boss_phase_visible);
@@ -2638,6 +3188,7 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                                { "score", board.score },
                                { "alternative_score", board.alternative_score },
                                { "frontline_route_filter", board.verified && frontline },
+                               { "recovered_vacant_interiors", board.legal_cells.size() - center_candidates },
                                { "candidates", candidates.size() } };
             callback(AsstMsg::SubTaskExtraInfo, geometry);
             if (board.grid_verified) {
@@ -2646,11 +3197,15 @@ bool asst::spa::SwapTaskPlugin::held_drag()
             if (candidates.empty()) {
                 // Release back over the staging bench, never at an unverified
                 // field pixel. The preparation driver can reobserve/resume.
+                m_replacement_receiver_preview_rejected = registered_receiver_preview_rejected && ok;
                 ok = false;
                 m_replacement_target_unavailable = m_replace_only;
             }
             else {
                 bool role_target_selected = false;
+                char chosen_facing = '\0';
+                const bool use_attack_facing =
+                    m_replacement_attack_facing && m_registered_replacement_receiver && candidates.size() == 1;
                 if (m_role_aware_deployment) {
                     const auto role = BattleData.get_first_role(m_name);
                     const auto placement_role = operator_placement_role(m_name);
@@ -2689,7 +3244,13 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                                 continue;
                             }
                             grid_members.push_back(
-                                { col, row, member.role, member.name, member.facing, member.accepts_direct_healing });
+                                { col,
+                                  row,
+                                  member.role,
+                                  member.name,
+                                  member.facing,
+                                  member.accepts_direct_healing,
+                                  member.added_pacts });
                         }
                     }
                     if (board.grid_verified && grid_members.size() == m_placement_members.size()) {
@@ -2850,7 +3411,7 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                             range_placement_preferences(placement_role, grid_cells, grid_members, range, regeneration);
                         preferences.insert(preferences.end(), coverage.begin(), coverage.end());
                     }
-                    if (const auto chosen = choose_role_placement(
+                    if (auto chosen = choose_role_placement(
                             placement_role,
                             legal,
                             m_placement_members,
@@ -2859,31 +3420,46 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                             preferences,
                             registered_range_scoring,
                             regeneration)) {
+                        if (const auto planned = plan_initial_deployment(
+                                board,
+                                grid_members,
+                                legal,
+                                Point(chosen->first, chosen->second),
+                                facing,
+                                preferences)) {
+                            *chosen = { planned->first.x, planned->first.y };
+                            facing = planned->second;
+                        }
                         m_drag_target = Point(chosen->first, chosen->second);
-                        m_direction = facing == 'E'   ? Point(120, 0)
-                                      : facing == 'W' ? Point(-120, 0)
-                                      : facing == 'S' ? Point(0, 120)
-                                                      : Point(0, -120);
+                        if (use_attack_facing) {
+                            facing = m_replacement_attack_facing;
+                        }
+                        chosen_facing = facing;
                         role_target_selected = true;
                         auto planned = basic_info_with_what("SPADeploymentRoleTarget");
-                        planned["details"] =
-                            json::object { { "name", m_name },
-                                           { "role", static_cast<int>(placement_role) },
-                                           { "x", chosen->first },
-                                           { "y", chosen->second },
-                                           { "direction", std::string(1, facing) },
-                                           { "range_cells", range.size() },
-                                           { "spatial_growth_preferences", growth_preference_count },
-                                           { "frontline_support_preferences", frontline_support_count },
-                                           { "engagement_preferences", engagement_preferences },
-                                           { "replacement_growth_directions", m_replacement_growth_bonuses.size() },
-                                           { "registered_range_scoring", registered_range_scoring },
-                                           { "ranged_approach_scoring", ranged_approach_scoring },
-                                           { "registered_member_count", grid_members.size() },
-                                           { "legal_candidates", legal.size() },
-                                           { "on_ground_route", board.verified && frontline },
-                                           { "route_coverage_verified", false },
-                                           { "map_registration_verified", board.verified } };
+                        planned["details"] = json::object {
+                            { "name", m_name },
+                            { "role", static_cast<int>(placement_role) },
+                            { "x", chosen->first },
+                            { "y", chosen->second },
+                            { "direction", std::string(1, facing) },
+                            { "boss_attack_facing_applied",
+                              use_attack_facing && !m_replacement_air_facing && !m_replacement_lineup_facing },
+                            { "air_attack_facing_applied", use_attack_facing && m_replacement_air_facing },
+                            { "lineup_facing_applied", use_attack_facing && m_replacement_lineup_facing },
+                            { "range_cells", range.size() },
+                            { "spatial_growth_preferences", growth_preference_count },
+                            { "frontline_support_preferences", frontline_support_count },
+                            { "engagement_preferences", engagement_preferences },
+                            { "replacement_growth_directions", m_replacement_growth_bonuses.size() },
+                            { "registered_range_scoring", registered_range_scoring },
+                            { "ranged_approach_scoring", ranged_approach_scoring },
+                            { "registered_member_count", grid_members.size() },
+                            { "legal_candidates", legal.size() },
+                            { "on_ground_route", board.verified && frontline },
+                            { "route_coverage_verified", false },
+                            { "map_registration_verified", board.verified }
+                        };
                         planned["details"]["grid_registration_verified"] = board.grid_verified;
                         if (placement_role == PlacementRole::Healer && registered_range_scoring) {
                             planned["details"]["healing_coverage_score"] = std::accumulate(
@@ -2908,6 +3484,15 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                                std::abs(b.x - preference.x) + std::abs(b.y - preference.y);
                     });
                     m_drag_target = candidates.front();
+                    if (use_attack_facing) {
+                        chosen_facing = m_replacement_attack_facing;
+                    }
+                }
+                if (chosen_facing) {
+                    m_direction = chosen_facing == 'E'   ? Point(120, 0)
+                                  : chosen_facing == 'W' ? Point(-120, 0)
+                                  : chosen_facing == 'S' ? Point(0, 120)
+                                                         : Point(0, -120);
                 }
                 auto annotated = map_image.clone();
                 if (board.verified) {
@@ -3207,13 +3792,8 @@ bool asst::spa::SwapTaskPlugin::drag_direction_only(const Point& center)
         return false;
     }
 
-    // On some B-server maps the drag opens the direction diamond but does not
-    // commit the facing.  Leaving that diamond open makes the caller probe
-    // operator identities against a modal overlay and can loop for minutes.
-    // If the diamond is still visible, click the corresponding arrow using
-    // the same geometry as the verified select_direction path, then allow the
-    // placement animation to settle.  When no diamond remains, the original
-    // drag was already accepted and no extra map click is issued.
+    // An open direction diamond still needs a facing input. Keep it out of
+    // the subsequent prepare-page identity checks.
     const auto after_drag = ctrler()->get_image();
     const bool modal_after_drag = direction_modal_visible(after_drag);
     if (modal_after_drag) {
@@ -3224,7 +3804,7 @@ bool asst::spa::SwapTaskPlugin::drag_direction_only(const Point& center)
         // preparation HUD while the translucent diamond detector still sees
         // a stale contour.  The HUD is authoritative for phase one: when the
         // round, ready button and remaining-deployment counter are all back,
-        // accept the direct held swipe and skip the unreliable arrow fallback.
+        // accept the direct held swipe without another input.
         // Read only the three HUD labels on this same post-drag frame. The
         // former broad ROI ended at y430 and excluded the population label.
         // Do not compare population with m_remaining: deploying consumes it.
@@ -3243,8 +3823,8 @@ bool asst::spa::SwapTaskPlugin::drag_direction_only(const Point& center)
             return m_direction_committed;
         }
     }
-    // A selected operator's white attack-range outline is not a direction
-    // modal. Never issue arrow clicks without the cancel-control evidence.
+    // A selected operator's white attack-range outline can appear once the
+    // facing modal has closed. Continue with the ordinary preparation checks.
     if (!modal_after_drag) {
         if (direction_selection_center(after_drag)) {
             save_evidence(after_drag, utils::path("debug/SPA/nonmodal_direction_outline"), false);
@@ -3267,56 +3847,51 @@ bool asst::spa::SwapTaskPlugin::drag_direction_only(const Point& center)
         m_direction_committed = sleep(m_fast_mode ? 300 : 800);
         return m_direction_committed;
     }
-    auto diamond = direction_selection_center(after_drag);
-    // OCR catches the modal when the white diamond is washed out by a map
-    // effect or animation.  Use the intended target as the arrow base in
-    // that case; the follow-up modal check still decides whether it worked.
-    if (!diamond) {
-        diamond = cv::Point(center.x, center.y);
+    if (need_exit()) {
+        return false;
     }
-    if (diamond) {
-        const bool horizontal = std::abs(m_direction.x) > std::abs(m_direction.y);
-        const Point primary_arrow(
-            diamond->x + (m_direction.x > 0   ? 85
-                          : m_direction.x < 0 ? -85
-                                              : -12),
-            horizontal ? diamond->y - 24 : diamond->y + (m_direction.y > 0 ? 122 : -122));
-        // The arrow is rendered on the geometric side on some maps and
-        // slightly above/left on others.  Try the calibrated point first,
-        // then the side-centre point while the diamond is still modal.  Each
-        // attempt is verified by requiring the diamond to disappear.
-        std::vector<Point> arrows { primary_arrow };
-        if (horizontal) {
-            arrows.emplace_back(diamond->x + (m_direction.x > 0 ? 85 : -85), diamond->y);
-            arrows.emplace_back(diamond->x + (m_direction.x > 0 ? 105 : -105), diamond->y);
-        }
-        else {
-            arrows.emplace_back(diamond->x, diamond->y + (m_direction.y > 0 ? 105 : -105));
-        }
-        bool direction_committed = false;
-        for (const auto& arrow : arrows) {
-            if (!ctrler()->click(arrow) || !sleep(m_fast_mode ? 400 : 650)) {
-                continue;
-            }
-            const auto settled = ctrler()->get_image();
-            if (!direction_modal_visible(settled)) {
-                direction_committed = true;
-                break;
-            }
-        }
-        if (!direction_committed) {
-            LogError << "SPA direction arrow fallback failed" << primary_arrow.x << primary_arrow.y;
-            const auto unsettled = ctrler()->get_image();
-            save_evidence(unsettled, utils::path("debug/SPA/direction_after_failed_arrows"), false);
-            cancel_direction_modal(unsettled);
-            return false;
-        }
+    // Each caller checked the original receiver before starting the short
+    // drag. A nearby diamond with its cancel control proves it is still open.
+    // Replacements also check the original held board before retrying.
+    const auto receiver =
+        m_replace_only
+            ? replacement_direction_center(after_drag, m_held_board, cv::Point(m_drag_target.x, m_drag_target.y))
+            : direction_selection_center(after_drag);
+    const auto swipe = Task.get("BattleSwipeOper");
+    if (!receiver || cv::norm(*receiver - cv::Point(center.x, center.y)) > 12 ||
+        !direction_cancel_target(after_drag, *receiver) || !swipe || swipe->special_params.empty() ||
+        swipe->special_params.front() <= 0 || swipe->post_delay <= 0) {
+        cancel_direction_modal(after_drag);
+        return false;
     }
-    // Give the placement animation/camera one settled frame before identity
-    // reconciliation.  Without this guard the next OCR could see the old
-    // direction overlay and spend the bounded identity probes on stale tiles.
-    m_direction_committed = sleep(m_fast_mode ? 300 : 800);
-    return m_direction_committed;
+    const Point retry_start(receiver->x, receiver->y);
+    const int distance = swipe->special_params.front();
+    const Point retry_end(
+        std::clamp(retry_start.x + std::clamp(m_direction.x, -1, 1) * distance, 0, 1279),
+        std::clamp(retry_start.y + std::clamp(m_direction.y, -1, 1) * distance, 0, 719));
+    const bool issued = retry_end != retry_start && ctrler()->swipe(retry_start, retry_end, swipe->post_delay);
+    const auto settled = sleep(m_fast_mode ? 500 : 900) ? ctrler()->get_image() : cv::Mat();
+    const bool cleared = !settled.empty() && !direction_modal_visible(settled);
+    auto evidence = basic_info_with_what("SPADirectionSwipeRetried");
+    evidence["details"] = json::object { { "round", m_round },
+                                         { "name", m_name },
+                                         { "replacement", m_replace_only },
+                                         { "spatial", m_face_only || m_relocate_field },
+                                         { "receiver_x", retry_start.x },
+                                         { "receiver_y", retry_start.y },
+                                         { "end_x", retry_end.x },
+                                         { "end_y", retry_end.y },
+                                         { "swipe_issued", issued },
+                                         { "modal_cleared", cleared },
+                                         { "field_outcome_verified", false } };
+    callback(AsstMsg::SubTaskExtraInfo, evidence);
+    if (!cleared) {
+        cancel_direction_modal(settled);
+        return false;
+    }
+    m_direction_committed = issued;
+    // Verify actual placement, orientation and population in the caller.
+    return sleep(m_fast_mode ? 300 : 800);
 }
 
 bool asst::spa::SwapTaskPlugin::reorient_in_place()
@@ -3501,6 +4076,9 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
                 // This clean frame already verified the relocated identities
                 // and grid. Reuse it before asking for a separate scan.
                 observe_clean_field_facings(field, m_reoriented_field_members, *grid, "reconciled_clean_chevron");
+                if (m_registered_grid_boss_phase && m_relocation_applied && m_observed_boss_attackable_cells.empty()) {
+                    observe_boss_attackable_region(field, *projection);
+                }
                 m_observed_grid_projection = projection->clone();
                 m_observed_grid_reference = field.clone();
                 m_observed_grid_members = std::move(*grid);
@@ -3599,7 +4177,7 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
         }
         // The translucent held title can settle after the registered field
         // card was picked up. Recheck one frame while keeping the same hold.
-        if (frame != 0 || !bench_replacement_title_needs_settle(titles, m_name) || !sleep(120)) {
+        if (frame != 0 || !bench_title_needs_settle(titles, m_name) || !sleep(120)) {
             return cancel_held();
         }
         auto retry = basic_info_with_what("SPASpatialHeldTitleResampled");
@@ -3632,7 +4210,7 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
                                                    { "name", m_name },
                                                    { "source_identity_verified_before_hold", !reused_source_pose },
                                                    { "held_title_verified", true },
-                                                   { "other_members_feature_registered", clean_points->size() - 1 },
+                                                   { "other_members_registered", clean_points->size() - 1 },
                                                    { "col", source_cell.first },
                                                    { "row", source_cell.second } };
                 callback(AsstMsg::SubTaskExtraInfo, source);
@@ -3674,12 +4252,34 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
     auto board = register_preparation_board(
         map,
         BattleData.get_location_type(role, m_name) == battle::LocationType::Melee,
-        *held_points);
+        *held_points,
+        m_registered_grid_boss_phase,
+        m_registered_grid_map_id);
     board = preserve_registered_board(
         map,
         std::move(board),
         BattleData.get_location_type(role, m_name) == battle::LocationType::Melee,
         held_members);
+    auto grid = board.grid_verified ? registered_grid_members(board.grid_to_screen, held_members, FieldView::Held)
+                                    : std::nullopt;
+    // An in-place turn needs the existing occupant, not a green
+    // placement preview. The held title and peer positions are already
+    // proved, and the direction modal will independently check the cell.
+    bool registered_existing_cell = false;
+    if (!grid && !m_relocate_field && !m_grid_probe_only && !m_registered_grid_reference.empty() &&
+        m_registered_grid_map_id == m_expected_map_id && (!board.verified || board.map_id == m_expected_map_id)) {
+        const auto projected =
+            registered_grid_projection(m_registered_grid_reference, map, m_registered_grid_projection);
+        if (projected) {
+            auto cells = registered_grid_members(*projected, held_members, FieldView::Held);
+            if (cells && cells->at(source_index).col == m_origin_col && cells->at(source_index).row == m_origin_row) {
+                board.grid_to_screen = *projected;
+                board.grid_verified = true;
+                grid = std::move(cells);
+                registered_existing_cell = true;
+            }
+        }
+    }
     auto member_projection = json::array();
     if (!board.grid_to_screen.empty()) {
         for (const auto& member : held_members) {
@@ -3696,8 +4296,6 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
                                { "row", cell.front().y } });
         }
     }
-    const auto grid = board.grid_verified ? registered_grid_members(board.grid_to_screen, held_members, FieldView::Held)
-                                          : std::nullopt;
     auto receipt = basic_info_with_what("SPASpatialHeldFrameObserved");
     receipt["details"] = json::object { { "round", m_round },
                                         { "grid_probe_only", m_grid_probe_only },
@@ -3707,9 +4305,11 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
                                         { "map_verified", board.verified },
                                         { "map_identity_from_registered_reference", board.identity_from_reference },
                                         { "map_score", board.score },
+                                        { "boss_terrain_used", board.boss_phase_visible },
                                         { "grid_verified", board.grid_verified },
                                         { "members_mapped", grid.has_value() } };
     receipt["details"]["member_projection"] = std::move(member_projection);
+    receipt["details"]["existing_cell_from_registered_reference"] = registered_existing_cell;
     callback(AsstMsg::SubTaskExtraInfo, receipt);
     if (grid) {
         // Retain the certified grid even when a later target gate cancels
@@ -3751,8 +4351,15 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
         }
         return cancel_held();
     }
-    if (!grid || grid->at(source_index).col != m_origin_col || grid->at(source_index).row != m_origin_row ||
-        (m_relocate_field && (!board.verified || board.map_id != m_expected_map_id))) {
+    if (!grid || (m_relocate_field && !board.verified)) {
+        // Matching the actors is insufficient when the held map cannot
+        // register their logical cells. The restored source can be fixed for
+        // a solo Boss replan, just as when the actor points cannot register.
+        m_spatial_held_registration_failed = true;
+        return cancel_held();
+    }
+    if (grid->at(source_index).col != m_origin_col || grid->at(source_index).row != m_origin_row ||
+        (m_relocate_field && board.map_id != m_expected_map_id)) {
         return cancel_held();
     }
     const auto occupant = std::find_if(grid->begin(), grid->end(), [&](const auto& member) {
@@ -3920,39 +4527,19 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
         modal_visible = direction_modal_visible(placement);
     }
     save_evidence(placement, utils::path("debug/SPA/spatial_direction_preview"), false);
-    std::optional<cv::Mat> placement_grid;
-    bool placement_registration_attempted = false;
-    const auto project_placement_grid = [&]() -> const std::optional<cv::Mat>& {
-        if (!placement_registration_attempted) {
-            placement_registration_attempted = true;
-            placement_grid = registered_grid_projection(map, placement, board.grid_to_screen);
-        }
-        return placement_grid;
-    };
     const auto center = modal_visible ? direction_selection_center(placement) : std::nullopt;
     auto foot =
         center ? registered_deployment_pose(placement, map, cv::Point(center->x, center->y + 20)) : std::nullopt;
     bool green_grid_receiver = false;
     bool occupied_grid_receiver = false;
-    if (!foot && center && m_relocate_field && occupant == grid->end()) {
-        // The UI diamond's center is an approximate hint, not a floor feature.
-        // Snap only after the complete camera fit maps that hint back to the
-        // exact legal, vacant, actually-green destination already checked above.
-        if (const auto& grid_to_placement = project_placement_grid()) {
-            std::vector<cv::Point2f> cell;
-            cv::perspectiveTransform(
-                std::vector<cv::Point2f> { { static_cast<float>(center->x), static_cast<float>(center->y + 20) } },
-                cell,
-                grid_to_placement->inv());
-            if (cell.size() == 1 && std::isfinite(cell.front().x) && std::isfinite(cell.front().y) &&
-                std::abs(cell.front().x - m_reorient_col) <= .35 && std::abs(cell.front().y - m_reorient_row) <= .35) {
-                foot =
-                    registered_green_grid_cell_pose(map, map, board.grid_to_screen, { m_reorient_col, m_reorient_row });
-                green_grid_receiver = foot.has_value();
-            }
-        }
+    if (!foot && center && m_relocate_field && occupant == grid->end() && green_deployment_hint(map, target_cell)) {
+        // The held drop can use a verified green interior point when a fence
+        // obscures the logical center. Match the modal to that same cell; the
+        // receiver identity below still has to agree before direction input.
+        foot = registered_grid_receiver_pose(placement, map, board.grid_to_screen, { m_reorient_col, m_reorient_row });
+        green_grid_receiver = foot.has_value();
     }
-    if (!foot && center && board.verified && grid && occupant != grid->end()) {
+    if (!foot && center && (board.verified || registered_existing_cell) && occupant != grid->end()) {
         // All held field members were registered, including this exact
         // occupied target. Its full identity is checked again below. An
         // offset diamond UI point need not itself carry a floor ORB feature.
@@ -4174,6 +4761,74 @@ bool asst::spa::SwapTaskPlugin::_run()
                                            { "funds_after", m_funds },   { "target_identity_verified", true },
                                            { "effect_verified", false }, { "trigger", "next_battle_start" },
                                            { "expires", "battle_end" } };
+        callback(AsstMsg::SubTaskExtraInfo, queued);
+        return true;
+    }
+    if (m_strategy_only && m_replaced == "意志鼓舞") {
+        cv::Mat reference, selected, field;
+        if (!capture_collapsed_preparation(reference) || !active_strategy_ready(reference)) {
+            return false;
+        }
+        const bool target_verified = selected_field_identity(m_target, m_name, selected);
+        if (!capture_collapsed_preparation(field, selected) || !target_verified || !active_strategy_ready(field)) {
+            return false;
+        }
+        const bool reused_description = m_revival_description_verified;
+        if (!reused_description) {
+            const Point view(1155, 235);
+            if (!ctrler()->click(view) || !sleep(450)) {
+                return false;
+            }
+            std::string description;
+            OCRer panel(ctrler()->get_image(), Rect(750, 145, 390, 170));
+            if (const auto texts = panel.analyze()) {
+                for (const auto& text : *texts) {
+                    if (text.score >= .85) {
+                        description += text.text;
+                    }
+                }
+            }
+            if (!ctrler()->click(view) || !sleep(350) || !capture_collapsed_preparation(field) ||
+                description.find("意志鼓舞") == std::string::npos || description.find("复活") == std::string::npos) {
+                return false;
+            }
+            m_revival_description_verified = true;
+        }
+        const cv::Point original(m_target.x, m_target.y);
+        const auto target = registered_field_points(reference, field, { original });
+        if (!target || cv::norm(target->front() - original) > 12 || !active_strategy_ready(field)) {
+            return false;
+        }
+        m_drag_target = Point(target->front().x, target->front().y);
+        if (!held_drag()) {
+            return false;
+        }
+        auto issued = basic_info_with_what("SPAActiveStrategyInputIssued");
+        issued["details"] = json::object { { "strategy", m_replaced },
+                                           { "target", m_name },
+                                           { "round", m_round },
+                                           { "target_identity_verified", true },
+                                           { "strategy_description_reused", reused_description },
+                                           { "effect_verified", false },
+                                           { "trigger", "next_battle_start" } };
+        callback(AsstMsg::SubTaskExtraInfo, issued);
+        // The charged glow can linger after the drag has consumed the instruction.
+        int consumed_frames = 0;
+        for (int sample = 0; sample < 4 && consumed_frames < 2; ++sample) {
+            if (!sleep(sample == 0 ? 750 : 300)) {
+                return false;
+            }
+            const auto after = ctrler()->get_image();
+            save_evidence(after, utils::path("debug/SPA/revival_instruction_after"), false);
+            consumed_frames = !active_strategy_ready(after) && preparation_matches(after) ? consumed_frames + 1 : 0;
+        }
+        if (consumed_frames < 2) {
+            return false;
+        }
+        auto queued = basic_info_with_what("SPARevivalInstructionAccepted");
+        queued["details"] = json::object { { "strategy", m_replaced },   { "target", m_name },
+                                           { "round", m_round },         { "ready_indicator_consumed", true },
+                                           { "effect_verified", false }, { "trigger", "next_battle_start" } };
         callback(AsstMsg::SubTaskExtraInfo, queued);
         return true;
     }
@@ -4469,7 +5124,8 @@ bool asst::spa::SwapTaskPlugin::_run()
                 m_registered_grid_projection);
             const auto cell = grid ? registered_replacement_cell(*grid, { m_target.x, m_target.y }) : std::nullopt;
             if (cell) {
-                const bool boss_phase = preparation_boss_health_bar(m_equipment_reference).has_value();
+                const bool boss_phase =
+                    m_registered_grid_boss_phase || preparation_boss_health_bar(m_equipment_reference).has_value();
                 m_replacement_above_blocking_device =
                     terrain_has_blocking_device_below(m_registered_grid_map_id, { cell->x, cell->y }, boss_phase);
                 const auto role = BattleData.get_first_role(m_name);
@@ -4479,15 +5135,16 @@ bool asst::spa::SwapTaskPlugin::_run()
                         { cell->x, cell->y },
                         location == battle::LocationType::Melee,
                         boss_phase)) {
-                    m_registered_replacement_receiver = RegisteredReplacementReceiver { *cell, *grid };
+                    m_registered_replacement_receiver = RegisteredReplacementReceiver { *cell, *grid, true };
                 }
             }
         }
     }
     cv::Mat verified_equipment_source_panel;
     if (m_find_equipment_source) {
-        const bool persistent_equipment = m_fast_mode && !is_immediate_cash_equipment(m_name) &&
-                                          !is_deferred_cash_equipment(m_name) && !m_promotion_consumable &&
+        const bool immediate_cash = is_immediate_cash_equipment(m_name);
+        const bool delayed_cash = is_deferred_cash_equipment(m_name);
+        const bool persistent_equipment = m_fast_mode && !immediate_cash && !delayed_cash && !m_promotion_consumable &&
                                           m_pact_recruitment_pact.empty() &&
                                           std::ranges::any_of(equipment_profiles(), [&](const auto& profile) {
                                               return profile.name == m_name && !profile.consumable;
@@ -4532,24 +5189,17 @@ bool asst::spa::SwapTaskPlugin::_run()
                        !inventory_operator_visual_hint(*m_bench_identity_hints, inventory_image, source);
             });
         }
+        cv::Mat inventory_layout = inventory_image;
         for (size_t probe = 0; probe < order.size() && probe < 10; ++probe) {
             const auto index = order[probe];
-            if (need_exit() || !ensure_expanded_shop()) {
+            if (need_exit() || !ensure_shop_visibility(true, nullptr, inventory_layout)) {
                 return false;
             }
             const Point candidate(candidates[index].x, candidates[index].y);
             cv::Mat source_panel;
             const auto identity = bench_identity(candidate, false, {}, nullptr, &source_panel);
             if (identity && equipment_title_matches(m_name, *identity)) {
-                if (persistent_equipment && !source_panel.empty()) {
-                    // Keep the verified source selected until recipient inspection.
-                    // Rebind the original source anchor after returning to the shop.
-                    m_source = candidate;
-                    m_equipment_source_index = index;
-                    verified_equipment_source_panel = std::move(source_panel);
-                    break;
-                }
-                if (is_immediate_cash_equipment(m_name)) {
+                if (immediate_cash) {
                     const auto credit = read_selected_cash_equipment_credit(ctrler()->get_image());
                     if (!credit || *credit < m_minimum_cash_credit || m_funds > 999 - *credit) {
                         m_equipment_stage = "cash_quote_unusable";
@@ -4558,7 +5208,18 @@ bool asst::spa::SwapTaskPlugin::_run()
                     }
                     m_equipment_cash_credit = *credit;
                 }
-                else if (is_deferred_cash_equipment(m_name)) {
+                const bool cash_for_verified_recipient =
+                    m_equip_only && (immediate_cash || (m_fast_mode && delayed_cash));
+                if ((persistent_equipment || cash_for_verified_recipient) && !source_panel.empty()) {
+                    // Close the verified panel once to inspect the recipient.
+                    // For delayed cash, the post-recipient source check reads
+                    // the live title and quote before any contact is issued.
+                    m_source = candidate;
+                    m_equipment_source_index = index;
+                    verified_equipment_source_panel = std::move(source_panel);
+                    break;
+                }
+                if (delayed_cash) {
                     OCRer effect(ctrler()->get_image(), Rect(0, 350, 450, 350));
                     std::string description;
                     if (const auto texts = effect.analyze()) {
@@ -4579,8 +5240,8 @@ bool asst::spa::SwapTaskPlugin::_run()
                 if (!close_selection() || !ensure_expanded_shop()) {
                     return false;
                 }
-                if (is_immediate_cash_equipment(m_name)) {
-                    if (!reacquire_cash_equipment_source(Point(candidates[index].x, candidates[index].y))) {
+                if (immediate_cash) {
+                    if (!reacquire_cash_equipment_source(candidate)) {
                         return false;
                     }
                 }
@@ -4598,7 +5259,7 @@ bool asst::spa::SwapTaskPlugin::_run()
                 }
                 break;
             }
-            if (!close_selection()) {
+            if (!close_selection(&inventory_layout, source_panel)) {
                 return false;
             }
         }
@@ -4662,8 +5323,13 @@ bool asst::spa::SwapTaskPlugin::_run()
         // The verified B-server two-card acquisition placed the newer card
         // to the left of the existing right-aligned card. This is a probe
         // preference only; the selected catalogue identity is still required.
-        auto probe_order =
-            bench_source_probe_order(candidate_x, m_recent_acquisition_source ? std::optional(0) : std::nullopt);
+        const bool observed_contact_nearby = m_observed_bench_contact_x && std::ranges::any_of(candidate_x, [&](int x) {
+                                                 return std::abs(x - *m_observed_bench_contact_x) <= 24;
+                                             });
+        const auto preferred_x = observed_contact_nearby       ? m_observed_bench_contact_x
+                                 : m_recent_acquisition_source ? std::optional(0)
+                                                               : std::nullopt;
+        auto probe_order = bench_source_probe_order(candidate_x, preferred_x);
         int matching_bench_hints = 0;
         if (m_bench_identity_hints && m_name != "*") {
             std::vector<int> candidate_priorities(bench_candidates.size(), 1);
@@ -4686,9 +5352,9 @@ bool asst::spa::SwapTaskPlugin::_run()
         json::array observed_sources;
         std::optional<size_t> named_source_index;
         Point verified_bench_contact;
-        // Reuse the verified panel and its first clean frame without input between the reads.
+        // The first probe already has a clean frame. Later probes get one from closing the previous panel.
         cv::Mat selected_bench_frame;
-        cv::Mat closed_bench_frame;
+        cv::Mat closed_bench_frame = bench_image;
         for (const auto index : probe_order) {
             const auto& candidate = bench_candidates[index];
             if (++source_probes > 12) {
@@ -4779,6 +5445,7 @@ bool asst::spa::SwapTaskPlugin::_run()
             timing["details"] = json::object { { "name", m_name },
                                                { "round", m_round },
                                                { "candidate_probes", source_probes },
+                                               { "inventory_contact_preferred", observed_contact_nearby },
                                                { "matching_visual_hints", matching_bench_hints },
                                                { "source_found", found } };
             callback(AsstMsg::SubTaskExtraInfo, timing);
@@ -4870,8 +5537,11 @@ bool asst::spa::SwapTaskPlugin::_run()
     const auto preparation_image = m_inspect_only ? ctrler()->get_image() : cv::Mat();
     // A bench slot rotates as the hand is consumed, so the hand is identified by the placement card
     // rather than by a side panel that only shop cards open.
+    cv::Mat verified_sale_panel;
+    auto* sale_receipt = m_sell_only ? &verified_sale_panel : nullptr;
     if (!m_deploy_only && verified_equipment_source_panel.empty() &&
-        !(sale_source_panel_open ? current_identity(m_name) : selected_identity(m_source, m_name))) {
+        !(sale_source_panel_open ? current_identity(m_name, sale_receipt)
+                                 : selected_identity(m_source, m_name, sale_receipt))) {
         return false;
     }
     if (m_terrain_probe_only) {
@@ -4917,7 +5587,12 @@ bool asst::spa::SwapTaskPlugin::_run()
         return true;
     }
     if (m_sell_only) {
-        const auto sale_image = ctrler()->get_image();
+        // The name/form and the executable sale quote must describe the same
+        // selection. No intervening input can change this verified panel.
+        if (verified_sale_panel.empty()) {
+            return false;
+        }
+        const auto& sale_image = verified_sale_panel;
         OCRer ocr(sale_image);
         const auto recognized = ocr.analyze();
         std::optional<Rect> sell;
@@ -4958,7 +5633,7 @@ bool asst::spa::SwapTaskPlugin::_run()
                 callback(AsstMsg::SubTaskExtraInfo, quoted);
             }
         }
-        if (quote && m_funds <= 999 - *quote && current_identity(m_name) && selected_form_matches(sale_image, m_name)) {
+        if (quote && m_funds <= 999 - *quote) {
             m_observed_sale_credit = quote;
         }
         if (!m_observed_sale_credit || *m_observed_sale_credit < m_minimum_sale_credit ||
@@ -5229,7 +5904,16 @@ bool asst::spa::SwapTaskPlugin::_run()
             callback(AsstMsg::SubTaskExtraInfo, info);
             return true;
         }
-        if (settled.page != Page::Placement || !current_identity(m_name)) {
+        // The title read also provides the frame for checking the direction diamond.
+        cv::Mat placement_image;
+        if (settled.page != Page::Placement || !current_identity(m_name, &placement_image)) {
+            if (!m_replace_only && !m_preserve_population && m_displaced_name.empty() &&
+                m_deployment_hint_verified && !m_held_board.empty() && !visual_placement &&
+                settled.page == Page::Preparation && !settled.contradictory && m_drag_target.x >= 180 &&
+                m_drag_target.x < 1000 && m_drag_target.y >= 140 && m_drag_target.y < 620 &&
+                preparation_matches(settled_image)) {
+                m_unchanged_preparation_drop_target = m_drag_target;
+            }
             save_evidence(ctrler()->get_image(), utils::path("debug/SPA/uncertain_deployment"), false);
             LogError << "SPA deploy did not consume population and did not reach a placement state";
             return false;
@@ -5246,11 +5930,12 @@ bool asst::spa::SwapTaskPlugin::_run()
         // The B-server confirms the facing with a short drag from the
         // diamond centre toward the requested direction; a tap on the
         // visible arrow is only a visual cue and does not commit placement.
-        auto placement_image = ctrler()->get_image();
         std::optional<cv::Point> center;
+        bool reused_direction_frame = false;
         if (has_replacement_preview) {
             const cv::Point receiver(m_drag_target.x, m_drag_target.y);
             center = replacement_direction_center(placement_image, m_held_board, receiver);
+            reused_direction_frame = center.has_value();
             // Let a newly opened diamond finish drawing before classifying
             // its receiver. This captures evidence without replaying the drag.
             if (!center && !placement_image.empty() && sleep(180)) {
@@ -5261,6 +5946,11 @@ bool asst::spa::SwapTaskPlugin::_run()
         }
         else if (!m_replace_only) {
             center = direction_selection_center(placement_image);
+            reused_direction_frame = center.has_value();
+            if (!center) {
+                placement_image = ctrler()->get_image();
+                center = direction_selection_center(placement_image);
+            }
         }
         if (!center) {
             save_evidence(placement_image, utils::path("debug/SPA/deploy_direction_diamond_missing"), false);
@@ -5314,6 +6004,7 @@ bool asst::spa::SwapTaskPlugin::_run()
                                                    { "round", m_round },
                                                    { "center_x", center->x },
                                                    { "center_y", center->y },
+                                                   { "reused_verified_identity_frame", reused_direction_frame },
                                                    { "drag_target_x", std::clamp(center->x + m_direction.x, 0, 1279) },
                                                    { "drag_target_y", std::clamp(center->y + m_direction.y, 0, 719) },
                                                    { "direction",
@@ -5530,6 +6221,7 @@ bool asst::spa::SwapTaskPlugin::_run()
             return false;
         }
     }
+    cv::Mat recipient_panel;
     if (m_find_equipment_source) {
         m_equipment_stage = "existing_equipment";
         // More than the base capacity requires live form evidence. A stale
@@ -5544,14 +6236,28 @@ bool asst::spa::SwapTaskPlugin::_run()
         auto expected = m_expected_equipment;
         std::sort(expected.begin(), expected.end());
         const auto observed = selected_equipment_names(expected.size());
-        save_evidence(ctrler()->get_image(), utils::path("debug/SPA/equipment_before"), false);
+        recipient_panel = ctrler()->get_image();
+        save_evidence(recipient_panel, utils::path("debug/SPA/equipment_before"), false);
         if (!observed || *observed != expected) {
             m_equipment_slots_mismatch = true;
-            close_selection();
+            close_selection(nullptr, recipient_panel);
             return false;
         }
+        if (m_equip_only && !m_registered_grid_reference.empty()) {
+            const auto grid = registered_grid_projection(
+                m_registered_grid_reference,
+                m_equipment_reference,
+                m_registered_grid_projection);
+            if (grid) {
+                const auto cell = registered_replacement_cell(*grid, { m_target.x, m_target.y });
+                if (cell) {
+                    m_registered_replacement_receiver = RegisteredReplacementReceiver { *cell, *grid };
+                }
+            }
+        }
     }
-    if (!close_selection()) {
+    cv::Mat closed_recipient_frame;
+    if (!close_selection(&closed_recipient_frame, recipient_panel)) {
         return false;
     }
     if (m_equip_only) {
@@ -5559,7 +6265,9 @@ bool asst::spa::SwapTaskPlugin::_run()
             m_equipment_stage = "source_reacquisition";
             // Target inspection pans the board. Restore the inventory camera
             // and find the same item slot again before beginning the contact.
-            if (!ensure_expanded_shop() || !m_equipment_source_index) {
+            cv::Mat expanded_inventory;
+            if (!ensure_shop_visibility(true, &expanded_inventory, closed_recipient_frame) ||
+                !m_equipment_source_index) {
                 return false;
             }
             if (is_immediate_cash_equipment(m_name)) {
@@ -5568,7 +6276,8 @@ bool asst::spa::SwapTaskPlugin::_run()
                 }
             }
             else {
-                const auto sources = equipment_inventory_candidates(ctrler()->get_image());
+                const auto sources = equipment_inventory_candidates(
+                    expanded_inventory.empty() ? ctrler()->get_image() : expanded_inventory);
                 const auto source = stable_equipment_source({ m_source.x, m_source.y }, sources);
                 if (!source) {
                     return false;
@@ -5812,17 +6521,19 @@ bool asst::spa::SwapTaskPlugin::_run()
             m_equipment_stage =
                 m_equipment_consumption_verified ? "next_round_credit_pending" : "consumption_unverified";
             auto receipt = basic_info_with_what("SPADelayedCashConsumableObserved");
-            receipt["details"] = json::object { { "equipment", m_name },
-                                                { "operator", m_replaced },
-                                                { "round", m_round },
-                                                { "funds", m_funds },
-                                                { "funds_unchanged", true },
-                                                { "remaining_deployment", m_remaining },
-                                                { "input_committed", true },
-                                                { "consumption_verified", m_equipment_consumption_verified },
-                                                { "next_round_credit_quote", m_equipment_next_round_credit_quote },
-                                                { "next_round_credit_verified", false },
-                                                { "equipment_replay_allowed", false } };
+            receipt["details"] =
+                json::object { { "equipment", m_name },
+                               { "operator", m_replaced },
+                               { "round", m_round },
+                               { "funds", m_funds },
+                               { "funds_unchanged", true },
+                               { "remaining_deployment", m_remaining },
+                               { "input_committed", true },
+                               { "consumption_verified", m_equipment_consumption_verified },
+                               { "next_round_credit_quote", m_equipment_next_round_credit_quote },
+                               { "next_round_credit_verified", false },
+                               { "equipment_replay_allowed", false },
+                               { "source_panel_reused_before_recipient", !verified_equipment_source_panel.empty() } };
             callback(AsstMsg::SubTaskExtraInfo, receipt);
             save_evidence(after, utils::path("debug/SPA/delayed_cash_consumption"), false);
             return m_equipment_consumption_verified;
@@ -5833,7 +6544,7 @@ bool asst::spa::SwapTaskPlugin::_run()
             // animation. The parent selects and reconciles the actual card.
             for (int attempt = 0; attempt < 4; ++attempt) {
                 const auto offered = ctrler()->get_image();
-                OCRer offer_ocr(offered, Rect(680, 625, 440, 75));
+                OCRer offer_ocr(offered, Rect(610, 625, 510, 75));
                 std::set<std::string> names;
                 if (const auto texts = offer_ocr.analyze()) {
                     for (const auto& text : *texts) {
@@ -5844,8 +6555,8 @@ bool asst::spa::SwapTaskPlugin::_run()
                                 m_pact_recruitment_shop_level)) {
                             continue;
                         }
-                        const int slot = text.rect.x >= 1000 ? 0 : text.rect.x >= 840 ? 1 : 2;
-                        if (shop_number(offered, Rect(1038 - slot * 162, 510, 24, 30)) == 0) {
+                        const auto slot = shop_column_from_right(text.rect.x);
+                        if (slot && *slot < 3 && shop_card_price(offered, *slot, true) == 0) {
                             names.insert(text.text);
                         }
                     }
@@ -6002,7 +6713,8 @@ bool asst::spa::SwapTaskPlugin::_run()
                 return false;
             }
         }
-        save_evidence(ctrler()->get_image(), utils::path("debug/SPA/equipment_after"), false);
+        const auto verified_gear_frame = ctrler()->get_image();
+        save_evidence(verified_gear_frame, utils::path("debug/SPA/equipment_after"), false);
         m_equipment_stage = "verified";
         auto info = basic_info_with_what("SPAGearEquippedVerified");
         info["details"] =
@@ -6012,7 +6724,7 @@ bool asst::spa::SwapTaskPlugin::_run()
                            { "equipped_verified", true },
                            { "source_panel_reused_before_recipient", !verified_equipment_source_panel.empty() } };
         callback(AsstMsg::SubTaskExtraInfo, info);
-        return close_selection();
+        return close_selection(nullptr, verified_gear_frame);
     }
     save_evidence(ctrler()->get_image(), utils::path("debug/SPA/before_swap"), true);
     if (!held_drag() || !sleep(1200)) {

@@ -24,6 +24,20 @@ struct ObservedOperatorInventory
     std::map<std::string, OperatorFormCounts> members;
 };
 
+struct BeaconRosterDelta
+{
+    std::string consumed;
+    std::string recovered_initial;
+};
+
+// The confirmed reward is already in the provisional roster. A fully read
+// inventory may also reveal one missing initial copy of an already owned unit.
+std::optional<BeaconRosterDelta> verify_beacon_roster_delta(
+    const std::map<std::string, OperatorFormCounts>& provisional,
+    const std::map<std::string, OperatorFormCounts>& observed,
+    const std::string& recipient,
+    bool expect_missing_initial);
+
 struct PactRecruitmentDelta
 {
     bool verified = false;
@@ -40,6 +54,11 @@ PactRecruitmentDelta verify_pact_recruitment_delta(
     const ObservedOperatorInventory& after,
     const std::string& pact,
     int expected_grants);
+
+// A confirmed single initial tactical grant can only place a base form
+// for a name that was absent from the verified pre-grant roster.
+std::map<std::string, bool>
+    new_tactical_recruitment_forms(const ObservedOperatorInventory& before, const std::string& pact, int shop_level);
 
 bool verify_strategy_copy_delta(
     const ObservedOperatorInventory& before,

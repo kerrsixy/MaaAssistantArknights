@@ -6,6 +6,7 @@
 #include "SPAPlacementPolicy.h"
 #include <cstddef>
 #include <set>
+#include <span>
 
 namespace asst::spa
 {
@@ -50,7 +51,11 @@ inline int growth_recipient_offset(const std::string& source)
     return 0;
 }
 
-inline bool spatial_growth_target(const std::string& source, const std::string& target, const std::string& pact)
+inline bool spatial_growth_target(
+    const std::string& source,
+    const std::string& target,
+    const std::string& pact,
+    std::span<const std::string> target_added_pacts = {})
 {
     if (source == "Mon3tr") {
         const auto profile = growth_profiles().find(target);
@@ -62,8 +67,13 @@ inline bool spatial_growth_target(const std::string& source, const std::string& 
     if (growth_recipient_offset(source) == -1) {
         static const auto pacts = operator_pacts();
         const auto member = pacts.find(target);
-        return member != pacts.end() &&
-               std::find(member->second.begin(), member->second.end(), pact) != member->second.end();
+        return std::ranges::find(target_added_pacts, pact) != target_added_pacts.end() ||
+               (member != pacts.end() && std::ranges::find(member->second, pact) != member->second.end());
+    }
+    // These four traits add layers to any active pact on the adjacent recipient.
+    if ((source == "空弦" || source == "渡桥" || source == "帕拉斯" || source == "旅骨") &&
+        std::ranges::find(target_added_pacts, pact) != target_added_pacts.end()) {
+        return true;
     }
     if (source == "凛御银灰") {
         const auto profile = growth_profiles().find(target);
@@ -87,9 +97,10 @@ inline int spatial_growth_pair_value(
     const std::string& source,
     const std::string& target,
     const std::string& pact,
-    const std::string& primary)
+    const std::string& primary,
+    std::span<const std::string> target_added_pacts = {})
 {
-    if (!spatial_growth_target(source, target, pact)) {
+    if (!spatial_growth_target(source, target, pact, target_added_pacts)) {
         return 0;
     }
     const bool improved_sale_quote = source == "旅骨" && pact == "伊比利亚" && has_iberia_sale_price_trait(target);
@@ -127,7 +138,7 @@ inline int
             return member.col == source.col + offset * dx && member.row == source.row + offset * dy;
         });
         if (target != members.end()) {
-            result += spatial_growth_pair_value(source.name, target->name, primary, primary);
+            result += spatial_growth_pair_value(source.name, target->name, primary, primary, target->added_pacts);
         }
     }
     return result;
@@ -184,13 +195,14 @@ inline FreezeGrowthCoverage freeze_growth_coverage(
                     return true;
                 }
                 const auto skill = conditional_sources.find(source.id);
-                return skill != conditional_sources.end() && grid_range_covers(
-                                                                 source.cell.first,
-                                                                 source.cell.second,
-                                                                 source.facing,
-                                                                 cell.first,
-                                                                 cell.second,
-                                                                 skill->second);
+                return source.facing_known && skill != conditional_sources.end() &&
+                       grid_range_covers(
+                           source.cell.first,
+                           source.cell.second,
+                           source.facing,
+                           cell.first,
+                           cell.second,
+                           skill->second);
             };
             const auto first = std::find_if(units.begin(), units.end(), covers);
             if (first != units.end()) {
@@ -200,6 +212,56 @@ inline FreezeGrowthCoverage freeze_growth_coverage(
         }
     }
     return coverage;
+}
+
+// A registered stacker can have exact form/range data while its current
+// facing is unknown. Compare the all-facings coverage floor to an explicit
+// turn at that same tile, leaving every live pose untouched.
+inline std::optional<DeploymentStep> freeze_stacker_facing_repair(
+    const std::vector<DeploymentUnit>& units,
+    const std::vector<DeploymentLane>& lanes,
+    const std::set<std::string>& cold_sources,
+    const std::set<std::string>& stackers,
+    const std::map<std::string, std::vector<BoardCell>>& conditional_sources,
+    const std::set<std::string>& eligible)
+{
+    if (eligible.empty() || (cold_sources.empty() && conditional_sources.empty())) {
+        return std::nullopt;
+    }
+    auto candidate = units;
+    const auto can_turn = [&](const auto& unit) {
+        return !unit.facing_known && !unit.local_range.empty() && eligible.contains(unit.id) &&
+               stackers.contains(unit.id);
+    };
+    for (auto& unit : candidate) {
+        if (can_turn(unit)) {
+            unit.range_known = true;
+        }
+    }
+    const auto score = [&] {
+        const auto coverage = freeze_growth_coverage(candidate, lanes, cold_sources, stackers, conditional_sources);
+        return std::pair { coverage.covered_stacker_cells, coverage.cells_with_multiple_sources };
+    };
+    auto best_score = score();
+    std::optional<DeploymentStep> best;
+    for (auto& unit : candidate) {
+        if (!can_turn(unit)) {
+            continue;
+        }
+        const char previous_facing = unit.facing;
+        unit.facing_known = true;
+        for (const char direction : { 'E', 'S', 'W', 'N' }) {
+            unit.facing = direction;
+            const auto projected = score();
+            if (projected > best_score) {
+                best_score = projected;
+                best = DeploymentStep { DeploymentStepKind::Face, unit.id, {}, unit.cell, unit.cell, direction };
+            }
+        }
+        unit.facing_known = false;
+        unit.facing = previous_facing;
+    }
+    return best;
 }
 
 // Directed giver/recipient relationships are counted once, including
@@ -239,7 +301,7 @@ inline int spatial_formation_value(
                 continue;
             }
             for (const auto& pact : active) {
-                value += spatial_growth_pair_value(source.name, target.name, pact, primary);
+                value += spatial_growth_pair_value(source.name, target.name, pact, primary, target.added_pacts);
             }
         }
     }
@@ -251,20 +313,22 @@ inline std::vector<PlacementPreference> spatial_growth_preferences(
     const std::vector<GridPlacementCell>& legal,
     const std::vector<GridPlacementMember>& placed,
     const std::vector<std::string>& active_pacts,
-    const std::string& primary)
+    const std::string& primary,
+    std::span<const std::string> incoming_added_pacts = {})
 {
-    const auto recipient_value = [&](const std::string& source, const std::string& target) {
-        int value = 0;
-        // An active pact is counted once even if a caller repeats its label.
-        std::vector<std::string> counted;
-        for (const auto& pact : active_pacts) {
-            if (std::find(counted.begin(), counted.end(), pact) == counted.end()) {
-                counted.push_back(pact);
-                value += spatial_growth_pair_value(source, target, pact, primary);
+    const auto recipient_value =
+        [&](const std::string& source, const std::string& target, std::span<const std::string> target_added_pacts) {
+            int value = 0;
+            // An active pact is counted once even if a caller repeats its label.
+            std::vector<std::string> counted;
+            for (const auto& pact : active_pacts) {
+                if (std::find(counted.begin(), counted.end(), pact) == counted.end()) {
+                    counted.push_back(pact);
+                    value += spatial_growth_pair_value(source, target, pact, primary, target_added_pacts);
+                }
             }
-        }
-        return value;
-    };
+            return value;
+        };
     const bool row_layers_active = std::find(active_pacts.begin(), active_pacts.end(), "坚守") != active_pacts.end() ||
                                    std::find(active_pacts.begin(), active_pacts.end(), "助力") != active_pacts.end();
     std::vector<PlacementPreference> result;
@@ -293,20 +357,20 @@ inline std::vector<PlacementPreference> spatial_growth_preferences(
                 // the aura has no facing, and uncapped/rest-only sources do
                 // not gain an artificial per-battle stacking opportunity.
                 if (neighboring && incoming == "Mon3tr") {
-                    bonus += recipient_value(incoming, member.name);
+                    bonus += recipient_value(incoming, member.name, member.added_pacts);
                 }
                 if (neighboring && member.name == "Mon3tr") {
-                    bonus += recipient_value(member.name, incoming);
+                    bonus += recipient_value(member.name, incoming, incoming_added_pacts);
                 }
                 if (relative != 0 && member.col == cell.col + relative * dx && member.row == cell.row + relative * dy) {
-                    bonus += recipient_value(incoming, member.name);
+                    bonus += recipient_value(incoming, member.name, member.added_pacts);
                 }
                 const auto [sx, sy] = growth_facing_step(member.facing);
                 const int source_relative = growth_recipient_offset(member.name);
                 // Unknown facing must not invent an existing helper's target.
                 if ((sx != 0 || sy != 0) && source_relative != 0 && cell.col == member.col + source_relative * sx &&
                     cell.row == member.row + source_relative * sy) {
-                    bonus += recipient_value(member.name, incoming);
+                    bonus += recipient_value(member.name, incoming, incoming_added_pacts);
                 }
                 if (row_layers_active && member.name == "罗比菈塔" && member.row == cell.row) {
                     bonus += 600;
@@ -388,7 +452,8 @@ inline std::optional<SpatialReorientation> choose_spatial_reorientation(
             }
         }
         const GridPlacementCell cell { source.col, source.row, 0, 0 };
-        const auto growth = spatial_growth_preferences(source.name, { cell }, others, active_pacts, primary);
+        const auto growth =
+            spatial_growth_preferences(source.name, { cell }, others, active_pacts, primary, source.added_pacts);
         const auto coverage = range_placement_preferences(
             source.role == PlacementRole::Healer ? PlacementRole::Healer : PlacementRole::Ranged,
             { cell },

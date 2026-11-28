@@ -17,6 +17,7 @@ public:
     bool configure_upgrade(int price, int funds, int round);
     bool configure_supply(std::string name, int slot = -1);
     bool configure_bounty(std::string name, bool confirm = false, int slot = -1);
+    bool configure_joint_bounty(std::string name, int slot);
     bool configure_tactical(std::string name, bool confirm, int slot);
 
     // Phase-one and dynamic automation can use shorter, bounded settle

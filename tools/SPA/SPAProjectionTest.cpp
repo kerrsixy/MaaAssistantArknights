@@ -1,12 +1,20 @@
 #include "Task/MiniGame/SPA/SPAProjection.h"
+#include "Task/MiniGame/SPA/SPABenchHitbox.h"
 #include "Task/MiniGame/SPA/SPABoardGeometry.h"
+#include "Task/MiniGame/SPA/SPACashEquipmentEvidence.h"
+#include "Task/MiniGame/SPA/SPAGreenCellTarget.h"
+#include "Task/MiniGame/SPA/SPAJointEmote.h"
 #include "Task/MiniGame/SPA/SPAPlacementPolicy.h"
 #include "Task/MiniGame/SPA/SPAPreparationEvidence.h"
 #include "Task/MiniGame/SPA/SPAStrategyEligibility.h"
 #include "Task/MiniGame/SPA/SPAStrategyReportScroll.h"
+#include "Task/MiniGame/SPA/SPATerrainModel.h"
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <fstream>
 #include <iostream>
+#include <opencv2/calib3d.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
 #ifdef _WIN32
@@ -14,7 +22,56 @@
 #include <cstdlib>
 #endif
 
-int main()
+static void verify_terrain_border_facing()
+{
+    using asst::spa::deployed_facing;
+    // m05 round 5: Kada's east chevron touches the orange terrain border.
+    cv::Mat terrain_edge_frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+    const auto kada = cv::imread("spa-deployed-kada-edge-east.png");
+    const auto empty_ground = cv::imread("spa-deployed-kada-adjacent-empty.png");
+    assert(!kada.empty() && !empty_ground.empty());
+    kada.copyTo(terrain_edge_frame(cv::Rect(700, 300, 101, 101)));
+    assert(deployed_facing(terrain_edge_frame, { 750, 350 }) == 'E');
+    empty_ground.copyTo(terrain_edge_frame(cv::Rect(700, 300, 101, 101)));
+    assert(!deployed_facing(terrain_edge_frame, { 750, 350 }));
+}
+
+static void verify_compact_shop_prices()
+{
+    using asst::spa::compact_shop_price_badges;
+    using asst::spa::compact_shop_price_is_zero;
+    const auto load_price_strip = [](const char* name) {
+        const auto strip = cv::imread(name);
+        assert(!strip.empty());
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        strip.copyTo(frame(cv::Rect(0, 515, strip.cols, strip.rows)));
+        return frame;
+    };
+
+    const auto paid_frame = load_price_strip("spa-shop-compact-prices.png");
+    const auto full = compact_shop_price_badges(paid_frame);
+    assert(full[0] && full[1] && full[2] && full[3] && !full[4] && !full[5]);
+    assert(full[1] == cv::Rect(843, 523, 19, 17));
+
+    // The frame immediately after purchasing Bison. The sold card takes its price with it.
+    const auto sold = compact_shop_price_badges(load_price_strip("spa-shop-compact-sold-slot.png"));
+    assert(sold[0] && !sold[1] && sold[2] && sold[3] && !sold[4] && !sold[5]);
+
+    auto reward_frame = load_price_strip("spa-shop-compact-free-rewards.png");
+    const auto reward = compact_shop_price_badges(reward_frame);
+    assert(reward[0] && reward[1] && reward[2] && !reward[3] && !reward[4] && !reward[5]);
+    for (int slot = 0; slot < 3; ++slot) {
+        assert(compact_shop_price_is_zero(reward_frame, *reward[slot]));
+        assert(!compact_shop_price_is_zero(paid_frame, *full[slot]));
+    }
+    reward_frame(cv::Rect(849, 529, 6, 6)).setTo(cv::Scalar(255, 255, 0));
+    assert(!compact_shop_price_is_zero(reward_frame, *reward[1]));
+
+    const auto standard = compact_shop_price_badges(load_price_strip("spa-shop-standard-prices.png"));
+    assert(std::none_of(standard.begin(), standard.end(), [](const auto& badge) { return badge.has_value(); }));
+}
+
+int main(int argc, char** argv)
 {
 #ifdef _WIN32
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
@@ -22,6 +79,257 @@ int main()
     _CrtSetReportFile(_CRT_ASSERT, _CRTDBG_FILE_STDERR);
 #endif
     using namespace asst::spa;
+    if (argc == 2 && std::string_view(argv[1]) == "--compact-shop-prices") {
+        verify_compact_shop_prices();
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--compact-boss-health") {
+        const auto hud = cv::imread("spa-boss-battle-hud-compact.png");
+        const cv::Rect bar(573, 30, 177, 6);
+        assert(hud.size() == cv::Size(bar.width, 3 * bar.height));
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        const auto load_bar = [&](int index) {
+            hud(cv::Rect(0, index * bar.height, bar.width, bar.height)).copyTo(frame(bar));
+        };
+        load_bar(0);
+        assert(battle_boss_hp_bar_fill_percent(frame) == 100);
+        load_bar(1);
+        assert(battle_boss_hp_bar_fill_percent(frame) == 36);
+        frame(cv::Rect(593, 30, 15, 6)).setTo(cv::Scalar());
+        assert(!battle_boss_hp_bar_fill_percent(frame));
+        load_bar(2);
+        assert(!battle_boss_hp_bar_fill_percent(frame));
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--joint-result-own-column") {
+        const auto pointers = cv::imread("spa-joint-own-result-pointer.png");
+        assert(pointers.size() == cv::Size(14, 88));
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        for (int i = 0; i < 4; ++i) {
+            pointers(cv::Rect(0, 22 * i, 14, 22)).copyTo(frame(cv::Rect(40 + 295 * i, 494, 14, 22)));
+        }
+        assert(joint_settlement_own_column(frame) == 1);
+        pointers(cv::Rect(0, 22, 14, 22)).copyTo(frame(cv::Rect(630, 494, 14, 22)));
+        assert(!joint_settlement_own_column(frame));
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--joint-result-like-controls") {
+        const auto controls = cv::imread("spa-joint-settlement-like-controls.png");
+        assert(controls.size() == cv::Size(272, 64));
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        for (int column = 0; column < 4; ++column) {
+            const cv::Point button(244 + 295 * column, 561);
+            const cv::Rect roi(button.x - 34, button.y - 16, 68, 32);
+            controls(cv::Rect(68 * column, 0, 68, 32)).copyTo(frame(roi));
+            assert(!joint_settlement_like_button(frame, column, -1));
+            assert(!joint_settlement_like_confirmed(frame, column));
+            if (column == 2) {
+                assert(!joint_settlement_like_button(frame, column, 2));
+                continue;
+            }
+            assert(joint_settlement_like_button(frame, column, 2) == button);
+            assert(!joint_settlement_like_button(frame, column, column));
+            controls(cv::Rect(68 * column, 32, 68, 32)).copyTo(frame(roi));
+            assert(joint_settlement_like_confirmed(frame, column));
+            assert(!joint_settlement_like_button(frame, column, 2));
+        }
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--official-joint-countdown") {
+        const auto clocks = cv::imread("spa-official-joint-preparation-clock.png");
+        const cv::Rect display(1116, 23, 79, 52);
+        assert(clocks.size() == cv::Size(display.width, 5 * display.height));
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        const auto load_clock = [&](int row) {
+            clocks(cv::Rect(0, row * display.height, display.width, display.height)).copyTo(frame(display));
+        };
+        load_clock(0);
+        assert(compact_joint_preparation_countdown(frame) == 25);
+        load_clock(1);
+        assert(compact_joint_preparation_countdown(frame) == 102);
+        frame(cv::Rect(1122, 34, 4, 4)).setTo(cv::Scalar());
+        assert(!compact_joint_preparation_countdown(frame));
+        load_clock(2);
+        assert(compact_joint_preparation_countdown(frame) == 103);
+        load_clock(3);
+        assert(compact_joint_preparation_countdown(frame) == 106);
+        load_clock(4);
+        assert(!compact_joint_preparation_countdown(frame));
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--official-joint-orange-clock") {
+        const auto frames = cv::imread("spa-joint-orange-clock-frames.png");
+        const auto atlas = cv::imread("spa-joint-orange-clock-digits.png");
+        const cv::Rect display(1127, 28, 123, 64);
+        const std::array expected { 43, 33, 23, 12, 2, 81, 77, 64, 60, 56 };
+        assert(frames.size() == cv::Size(123, 64 * (expected.size() + 2)));
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        for (int index = 0; index < static_cast<int>(expected.size()) + 2; ++index) {
+            frames(cv::Rect(0, index * 64, 123, 64)).copyTo(frame(display));
+            const auto countdown = orange_joint_preparation_countdown(frame, atlas);
+            if (index < static_cast<int>(expected.size())) {
+                assert(countdown == expected[index]);
+            }
+            else {
+                assert(!countdown);
+            }
+        }
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--compact-leak-badge") {
+        const auto read_badge = [](const char* filename) {
+            const auto hud = cv::imread(filename);
+            assert(hud.size() == cv::Size(78, 20));
+            cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+            hud.copyTo(frame(cv::Rect(618, 38, hud.cols, hud.rows)));
+            return compact_battle_leak_number_roi(frame);
+        };
+        assert(read_badge("spa-compact-leak-badge.png") == cv::Rect(664, 42, 26, 13));
+        assert(read_badge("spa-compact-joint-leak-badge.png") == cv::Rect(664, 42, 26, 13));
+        assert(read_badge("spa-compact-joint-local-leak-badge.png") == cv::Rect(664, 42, 26, 13));
+        assert(!read_badge("spa-compact-leak-absent.png"));
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--official-compact-life") {
+        const auto hud = cv::imread("spa-official-compact-life-hud.png");
+        assert(!hud.empty());
+        cv::Mat frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+        hud.copyTo(frame(cv::Rect(730, 18, hud.cols, hud.rows)));
+        const auto life = defence_life_number_roi(frame);
+        assert(life && life->contains(cv::Point(793, 28)) && life->contains(cv::Point(817, 39)));
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "--deployed-facing-terrain-edge") {
+        verify_terrain_border_facing();
+        return 0;
+    }
+    if (argc == 3 &&
+        (std::string_view(argv[1]) == "--m06-ordinary-resume" || std::string_view(argv[1]) == "--m06-boss-resume")) {
+        const auto held = cv::imread(argv[2]);
+        const bool boss = std::string_view(argv[1]) == "--m06-boss-resume";
+        assert(!held.empty() && (boss || !preparation_boss_health_bar(held)));
+        auto feet = std::vector<cv::Point> {
+            { 881, 300 }, { 722, 438 }, { 807, 438 }, { 638, 368 },
+            { 892, 438 }, { 718, 301 }, { 720, 368 }, { 886, 368 },
+        };
+        const auto original = register_preparation_board(held, false, feet, boss);
+        const auto resumed = register_preparation_board(held, false, feet, boss, "m06");
+        std::cerr << "Same-run map: " << original.score << ' ' << original.alternative_score << ' ' << resumed.verified
+                  << ' ' << resumed.grid_verified << '\n';
+        assert(original.map_id == "m06" && !original.verified && !original.grid_verified);
+        assert(resumed.map_id == "m06" && resumed.verified && resumed.grid_verified);
+        assert(!register_preparation_board(held, false, feet, boss, "m10").verified);
+        feet.front().y += 26;
+        assert(!register_preparation_board(held, false, feet, boss, "m06").verified);
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--m10-scheduled-boss") {
+        const auto held = cv::imread(argv[2]);
+        assert(!held.empty() && !preparation_boss_health_bar(held));
+        const std::vector<cv::Point> feet {
+            { 638, 368 }, { 476, 301 }, { 807, 438 }, { 804, 368 },
+            { 471, 370 }, { 638, 301 }, { 553, 439 }, { 469, 439 },
+        };
+        const auto original = register_preparation_board(held, false, feet);
+        const auto scheduled = register_preparation_board(held, false, feet, true);
+        std::cerr << "Without schedule: " << original.map_id << ' ' << original.score << ' '
+                  << original.alternative_score << ' ' << original.verified << '\n'
+                  << "With schedule: " << scheduled.map_id << ' ' << scheduled.score << ' '
+                  << scheduled.alternative_score << ' ' << scheduled.verified << '\n';
+        assert(!original.boss_phase_visible && !original.verified);
+        assert(scheduled.boss_phase_visible && !scheduled.verified && scheduled.grid_verified);
+        const auto same_map = register_preparation_board(held, false, feet, true, "m10");
+        assert(same_map.verified && same_map.grid_verified && same_map.map_id == "m10");
+        assert(!register_preparation_board(held, false, feet, true, "m09").verified);
+        return 0;
+    }
+    if (argc == 9 && std::string_view(argv[1]) == "--direction-receiver") {
+        const auto held = cv::imread(argv[2]);
+        const auto placement = cv::imread(argv[3]);
+        std::ifstream coefficients(argv[4]);
+        cv::Mat grid(3, 3, CV_64F);
+        for (int row = 0; row < grid.rows; ++row) {
+            for (int col = 0; col < grid.cols; ++col) {
+                if (!(coefficients >> grid.at<double>(row, col))) {
+                    return 2;
+                }
+            }
+        }
+        const std::pair cell(std::atoi(argv[5]), std::atoi(argv[6]));
+        const cv::Point touch(std::atoi(argv[7]), std::atoi(argv[8]));
+        const auto receiver = green_deployment_hint(held, touch)
+                                  ? registered_grid_receiver_pose(placement, held, grid, cell)
+                                  : std::nullopt;
+        std::cout << "logical_center_green " << registered_green_grid_cell_pose(held, held, grid, cell).has_value();
+        if (receiver) {
+            std::cout << " receiver " << receiver->x << " " << receiver->y;
+        }
+        std::cout << "\n";
+        return receiver ? 0 : 1;
+    }
+    if (argc == 5 && std::string_view(argv[1]) == "--beacon-held") {
+        const auto before = cv::imread(argv[2]);
+        const auto held = cv::imread(argv[3]);
+        const cv::Point anchor(std::atoi(argv[4]), 450);
+        if (const auto contact = held_beacon_recipient_contact(before, held, anchor)) {
+            std::cout << contact->x << " " << contact->y << "\n";
+            return 0;
+        }
+        return 1;
+    }
+    if (argc == 5 && std::string_view(argv[1]) == "--beacon-bench") {
+        const auto verified = cv::imread(argv[2]);
+        const auto current = cv::imread(argv[3]);
+        const cv::Point anchor(std::atoi(argv[4]), 450);
+        return recheck_bench_item_recipient(verified, current, anchor) ? 0 : 1;
+    }
+    if (argc == 5 && std::string_view(argv[1]) == "--equipment-anchor") {
+        const auto frame = cv::imread(argv[2]);
+        const auto candidates = equipment_inventory_candidates(frame);
+        for (const auto& point : candidates) {
+            std::cout << "Candidate " << point.x << ' ' << point.y << '\n';
+        }
+        const cv::Point hint(std::atoi(argv[3]), std::atoi(argv[4]));
+        if (const auto source = stable_equipment_source(hint, candidates)) {
+            const auto& point = candidates[*source];
+            std::cout << "Registered " << point.x << ' ' << point.y << '\n';
+            return 0;
+        }
+        return 1;
+    }
+    if (argc == 4 && std::string_view(argv[1]) == "--beacon-left-upgrade") {
+        const auto reward = cv::imread(argv[2]);
+        const auto ordinary_shop = cv::imread(argv[3]);
+        return reward.empty() || ordinary_shop.empty() || beacon_reward_hand_visible(reward) ||
+               !beacon_reward_hand_visible(reward, true) || beacon_reward_hand_visible(ordinary_shop, true);
+    }
+    if (argc == 3) {
+        const auto reward = cv::imread(argv[1]);
+        const auto shop = cv::imread(argv[2]);
+        return reward.empty() || shop.empty() || !beacon_reward_hand_visible(reward) ||
+               beacon_reward_hand_visible(shop);
+    }
+    cv::Mat beacon_hand(720, 1280, CV_8UC3, cv::Scalar(28, 24, 21));
+    const auto free_slot = [&](int slot) {
+        const int price_x = 1050 - slot * 162;
+        beacon_hand(cv::Rect(price_x - 85, 575, 50, 75)).setTo(cv::Scalar(160, 160, 160));
+        beacon_hand(cv::Rect(price_x - 6, 520, 12, 16)).setTo(cv::Scalar(230, 180, 20));
+    };
+    assert(!beacon_reward_hand_visible(beacon_hand));
+    free_slot(0);
+    assert(!beacon_reward_hand_visible(beacon_hand));
+    free_slot(1);
+    assert(beacon_reward_hand_visible(beacon_hand));
+    const cv::Rect left_card(155, 575, 50, 75);
+    beacon_hand(left_card).setTo(cv::Scalar(170, 160, 160));
+    assert(!beacon_reward_hand_visible(beacon_hand));
+    assert(beacon_reward_hand_visible(beacon_hand, true));
+    free_slot(5);
+    assert(!beacon_reward_hand_visible(beacon_hand, true));
+    beacon_hand(cv::Rect(234, 520, 12, 16)).setTo(cv::Scalar(28, 24, 21));
+    free_slot(2);
+    assert(!beacon_reward_hand_visible(beacon_hand));
+    assert(!beacon_reward_hand_visible(beacon_hand, true));
     const auto report_with_thumb = [](int y) {
         cv::Mat report(720, 1280, CV_8UC3, cv::Scalar(205, 207, 187));
         report(cv::Rect(1258, 109, 7, 580)).setTo(cv::Scalar(157, 158, 144));
@@ -133,6 +441,19 @@ int main()
     auto extra_stroke = layers_frame.clone();
     extra_stroke(cv::Rect(549, 102, 1, 10)).setTo(cv::Scalar(220, 220, 220));
     assert(!pact_hud_single_one_visible(extra_stroke, 539));
+    const auto ursus_crop = cv::imread("spa-pact-hud-ursus-seven-live.png");
+    assert(ursus_crop.size() == cv::Size(210, 24));
+    cv::Mat ursus_frame = cv::Mat::zeros(720, 1280, CV_8UC3);
+    ursus_crop.copyTo(ursus_frame(cv::Rect(353, 96, 210, 24)));
+    // N12 R10: the center digit is 7, with 40 and 16 in adjacent cells.
+    assert(pact_hud_single_digit_visible(ursus_frame, 459));
+    assert(!pact_hud_single_one_visible(ursus_frame, 459));
+    assert(!pact_hud_single_digit_visible(ursus_frame, 378));
+    assert(!pact_hud_single_digit_visible(ursus_frame, 539));
+    assert(!pact_hud_single_digit_visible(ursus_frame, 467));
+    auto no_ursus_digit = ursus_frame.clone();
+    no_ursus_digit(cv::Rect(451, 101, 20, 13)).setTo(cv::Scalar());
+    assert(!pact_hud_single_digit_visible(no_ursus_digit, 459));
     const auto battle_boss_hud = cv::imread("spa-boss-battle-hud-live.png");
     assert(battle_boss_hud.size() == cv::Size(332, 240));
     const auto boss_hud_frame = [&](int row) {
@@ -144,6 +465,17 @@ int main()
     assert(battle_boss_hp_bar_fill_percent(boss_hud_frame(1)) == 67);
     assert(battle_boss_hp_bar_fill_percent(boss_hud_frame(2)) == 9);
     assert(!battle_boss_hp_bar_fill_percent(boss_hud_frame(3)));
+    // N12 R12, the ordinary counter says 14/14 and the HUD still displays -10.
+    const auto durability_loss_crop = cv::imread("spa-solo-pending-durability-loss-crop.png");
+    assert(durability_loss_crop.size() == cv::Size(86, 33));
+    const cv::Rect durability_loss_roi(822, 18, 86, 33);
+    cv::Mat durability_hud = cv::Mat::zeros(720, 1280, CV_8UC3);
+    durability_loss_crop.copyTo(durability_hud(durability_loss_roi));
+    const auto loss_digits = pending_defence_loss_digits(durability_hud);
+    assert(loss_digits && loss_digits->contains(cv::Point(838, 27)) && loss_digits->contains(cv::Point(855, 38)));
+    assert(!loss_digits->contains(cv::Point(828, 33)));
+    durability_hud(cv::Rect(825, 31, 12, 5)).setTo(cv::Scalar());
+    assert(!pending_defence_loss_digits(durability_hud));
     auto obscured_boss_hud = boss_hud_frame(1);
     obscured_boss_hud(cv::Rect(597, 30, 170, 4)).setTo(cv::Scalar());
     assert(!battle_boss_hp_bar_fill_percent(obscured_boss_hud));
@@ -204,6 +536,23 @@ int main()
     invalid_peer[1] = { 0, 0 };
     assert(
         !registered_held_field_points(urbi_source_clean, urbi_source_held, invalid_peer, blue_gate_grid, 0, { 3, 4 }));
+    const auto boundary_clean = cv::imread("spa-boss-held-boundary-peer-clean.png");
+    const auto boundary_held = cv::imread("spa-boss-held-boundary-peer-held.png");
+    assert(!boundary_clean.empty() && !boundary_held.empty());
+    // Live R14 Viviana drag. Ebenholz's grid center (470,368) lies just
+    // beyond the feature hull after the detail panel opens.
+    const std::vector<cv::Point> boundary_points { { 555, 368 }, { 881, 299 }, { 803, 367 }, { 558, 235 },
+                                                   { 719, 300 }, { 637, 300 }, { 552, 438 }, { 470, 368 } };
+    assert(!registered_field_points(boundary_clean, boundary_held, boundary_points, FieldView::Held));
+    const auto recovered_peer =
+        registered_held_field_points(boundary_clean, boundary_held, boundary_points, blue_gate_grid, 5, { 5, 2 });
+    assert(recovered_peer && recovered_peer->size() == boundary_points.size());
+    assert(recovered_peer->back() == boundary_points.back());
+    assert(cv::norm(recovered_peer->at(5) - boundary_points[5]) < 3);
+    assert(!registered_held_field_points(boundary_clean, boundary_held, boundary_points, blue_gate_grid, 5, { 4, 2 }));
+    auto off_board_peer = boundary_points;
+    off_board_peer.back().x -= 16;
+    assert(!registered_held_field_points(boundary_clean, boundary_held, off_board_peer, blue_gate_grid, 5, { 5, 2 }));
     const auto mire_clean = cv::imread("spa-boss-mire-target-clean.png");
     const auto mire_held = cv::imread("spa-boss-mire-target-held.png");
     assert(!green_deployment_hint(mire_held, { 803, 367 }));
@@ -367,6 +716,15 @@ int main()
     auto ambiguous_inventory_hints = inventory_hints;
     ambiguous_inventory_hints.push_back({ "野鬃", inventory_hints.front().sprite.clone() });
     assert(!inventory_operator_visual_hint(ambiguous_inventory_hints, inventory_r13, { 277, 465 }));
+    const auto beacon_clean = cv::imread("spa-beacon-right-edge-clean-live.png");
+    const auto beacon_held = cv::imread("spa-beacon-right-edge-held-live.png");
+    assert(!beacon_clean.empty() && !beacon_held.empty());
+    const cv::Point beacon_anchor(923, 450);
+    const auto beacon_target = held_beacon_recipient_contact(beacon_clean, beacon_held, beacon_anchor);
+    assert(beacon_target && cv::norm(*beacon_target - cv::Point(1036, 603)) < 8);
+    auto ineligible_beacon_target = beacon_held.clone();
+    cv::rectangle(ineligible_beacon_target, cv::Rect(995, 620, 85, 27), cv::Scalar(40, 40, 40), cv::FILLED);
+    assert(!held_beacon_recipient_contact(beacon_clean, ineligible_beacon_target, beacon_anchor));
     const auto skadi_elite_live = cv::imread("spa-skadi-elite-unknown-facing-live.png");
     assert(!skadi_elite_live.empty());
     // R10 retried E/S/N because promotion cleared the facing ledger. The
@@ -381,6 +739,17 @@ int main()
         assert(std::abs(bench_centers[index].x - expected_bench_x[index]) <= 4);
         assert(bench_centers[index].y == 450);
     }
+    const auto recipient = bench_centers.front();
+    assert(recheck_bench_item_recipient(elite_bench, elite_bench, recipient) == recipient + cv::Point(0, 30));
+    const auto next_recipient = bench_centers[1];
+    const cv::Rect recipient_body(recipient.x - 23, 412, 46, 54);
+    const cv::Rect neighbour_body(next_recipient.x - 23, 412, 46, 54);
+    auto shifted_recipient = elite_bench.clone();
+    elite_bench(neighbour_body).copyTo(shifted_recipient(recipient_body));
+    assert(!recheck_bench_item_recipient(elite_bench, shifted_recipient, recipient));
+    auto ambiguous_recipient = elite_bench.clone();
+    elite_bench(recipient_body).copyTo(ambiguous_recipient(neighbour_body));
+    assert(!recheck_bench_item_recipient(elite_bench, ambiguous_recipient, recipient));
     // A gap between real cards is not itself evidence of another occupant.
     // Reject an empty panel and a textured body whose badge is absent.
     auto empty_bench_gap = elite_bench.clone();
@@ -422,6 +791,20 @@ int main()
     }
     assert(bench_source_centres(cv::Mat()).empty());
     assert(bench_source_centres(cv::Mat::zeros(720, 1280, CV_8UC3)).empty());
+    // N12 m11 R3 had only Chestnut left on the bench. The ice edge widens
+    // the tier I component from 24 px to 42 px at the ordinary cutoff.
+    const auto merged_tier_badge = cv::imread("spa-bench-single-merged-tier-badge-live.png");
+    assert(merged_tier_badge.size() == cv::Size(160, 140));
+    cv::Mat isolated_bench(720, 1280, CV_8UC3, cv::Scalar(180, 180, 180));
+    merged_tier_badge.copyTo(isolated_bench(cv::Rect(520, 370, 160, 140)));
+    const auto isolated_centre = bench_source_centres(isolated_bench);
+    assert(isolated_centre == std::vector<cv::Point>({ { 600, 450 } }));
+    auto obscured_tier_glyph = isolated_bench.clone();
+    cv::rectangle(obscured_tier_glyph, cv::Rect(566, 389, 8, 16), cv::Scalar(40, 40, 40), cv::FILLED);
+    assert(bench_source_centres(obscured_tier_glyph).empty());
+    auto missing_bench_sprite = isolated_bench.clone();
+    cv::rectangle(missing_bench_sprite, cv::Rect(566, 412, 68, 54), cv::Scalar(180, 180, 180), cv::FILLED);
+    assert(bench_source_centres(missing_bench_sprite).empty());
     const auto lappland_before = cv::imread("spa-replacement-lappland-occluded-before.png");
     const auto lappland_held = cv::imread("spa-replacement-lappland-occluded-initial.png");
     const auto lappland_recheck = cv::imread("spa-replacement-lappland-occluded-held.png");
@@ -452,6 +835,10 @@ int main()
     const auto one_side =
         equipment_target_preview(neutral_board, narrow_receiver_overlay, lappland_target, {}, false, registered);
     assert(!one_side.verified && !one_side.registered_cell_assisted);
+    assert(one_side.has_stable_target_comparison() && one_side.added_green >= 80);
+    const auto missing_comparison = equipment_target_preview(
+        CameraProjection {}, neutral_board, narrow_receiver_overlay, lappland_target, {}, false, registered);
+    assert(!missing_comparison.has_stable_target_comparison());
     auto neighbouring_overlay = narrow_receiver_overlay.clone();
     cv::rectangle(neighbouring_overlay, cv::Rect(521, 219, 7, 14), preview_green, cv::FILLED);
     assert(!equipment_target_preview(neutral_board, neighbouring_overlay, lappland_target, {}, false, registered)
@@ -473,6 +860,105 @@ int main()
     const RegisteredReplacementReceiver wrong_cell { { 7, 1 }, registered.grid_to_before };
     assert(!equipment_target_preview(neutral_board, narrow_receiver_overlay, lappland_target, {}, false, wrong_cell)
                 .verified);
+    // N12 m11 Boss preparation, where the screen patch rejected the
+    // intended Black Key recipient while the exact tile lit on both sides.
+    const auto black_key_before = cv::imread("spa-boss-black-key-equipment-before.jpg");
+    const auto black_key_held = cv::imread("spa-boss-black-key-equipment-held.jpg");
+    const std::vector<cv::Point2f> m11_cells { { 3, 3 }, { 4, 3 }, { 4, 1 }, { 3, 4 },
+                                               { 5, 1 }, { 3, 1 }, { 4, 4 }, { 7, 4 } };
+    const std::vector<cv::Point2f> m11_centers { { 472, 368 }, { 555, 368 }, { 558, 235 }, { 468, 438 },
+                                                 { 637, 235 }, { 478, 236 }, { 553, 438 }, { 807, 437 } };
+    const auto black_key_grid = cv::findHomography(m11_cells, m11_centers);
+    const cv::Point black_key_target(807, 437);
+    const auto black_key_camera = estimate_camera_projection(black_key_before, black_key_held, true);
+    const auto unregistered_black_key =
+        equipment_target_preview(black_key_camera, black_key_before, black_key_held, black_key_target);
+    assert(!unregistered_black_key.verified);
+    const auto black_key_cell = registered_replacement_cell(black_key_grid, black_key_target);
+    assert(black_key_cell == cv::Point(7, 4));
+    const RegisteredReplacementReceiver black_key_receiver { *black_key_cell, black_key_grid };
+    const auto registered_black_key = equipment_target_preview(
+        black_key_camera,
+        black_key_before,
+        black_key_held,
+        black_key_target,
+        {},
+        false,
+        black_key_receiver);
+    assert(registered_black_key.verified && registered_black_key.registered_cell_assisted);
+    assert(cv::norm(registered_black_key.target - black_key_target) < 3);
+    const RegisteredReplacementReceiver neighbour { { 6, 4 }, black_key_grid };
+    assert(!equipment_target_preview(
+                black_key_camera, black_key_before, black_key_held, { 723, 437 }, {}, false, neighbour)
+                .verified);
+    // In the same m12 round both verified sources exposed only the front
+    // edge of the occupied Podenco tile. Replay the two archived previews.
+    const std::vector<cv::Point2f> podenco_cells { { 4, 3 }, { 4, 2 }, { 5, 2 }, { 5, 3 },
+                                                   { 5, 4 }, { 7, 1 }, { 7, 2 }, { 7, 3 } };
+    const std::vector<cv::Point2f> podenco_centres { { 555, 371 }, { 557, 303 }, { 638, 304 }, { 638, 371 },
+                                                     { 638, 441 }, { 796, 239 }, { 800, 304 }, { 803, 371 } };
+    const auto podenco_grid = cv::findHomography(podenco_cells, podenco_centres);
+    const cv::Point podenco_target(796, 239);
+    assert(registered_replacement_cell(podenco_grid, podenco_target) == cv::Point(7, 1));
+    const RegisteredReplacementReceiver podenco_operator { { 7, 1 }, podenco_grid, true };
+    const RegisteredReplacementReceiver podenco_equipment { { 7, 1 }, podenco_grid };
+    const RegisteredReplacementReceiver podenco_wrong_cell { { 8, 1 }, podenco_grid, true };
+    for (const std::string_view source : { "quercus", "astgenne" }) {
+        const std::string filename = "spa-m12-podenco-" + std::string(source);
+        const auto clean = cv::imread(filename + "-before.jpg");
+        const auto held = cv::imread(filename + "-held.jpg");
+        assert(!clean.empty() && !held.empty());
+        const auto fit = estimate_camera_projection(clean, held, true);
+        const auto matched = equipment_target_preview(fit, clean, held, podenco_target, {}, false, podenco_operator);
+        assert(matched.has_stable_target_comparison() && matched.verified && matched.registered_cell_assisted);
+        assert(cv::norm(matched.target - podenco_target) < 3);
+        assert(!equipment_target_preview(fit, clean, held, podenco_target, {}, false, podenco_equipment).verified);
+        assert(!equipment_target_preview(fit, clean, held, podenco_target, {}, false, podenco_wrong_cell).verified);
+        assert(!equipment_target_preview(fit, clean, held, { 878, 240 }, {}, false, podenco_wrong_cell).verified);
+        assert(!equipment_target_preview(clean, clean, podenco_target, {}, false, podenco_operator).verified);
+    }
+    const RegisteredReplacementReceiver lappland_swap { registered.cell, registered.grid_to_before, true };
+    assert(!equipment_target_preview(neutral_board, neighbouring_overlay, lappland_target, {}, false, lappland_swap)
+                .verified);
+    // N12 m12 R11: the lower tile visibly lit under Archetto but the green
+    // pixels on its darker right side did not cross the saturation threshold.
+    const auto archetto_before = cv::imread("spa-m12-archetto-before.jpg");
+    const auto archetto_held = cv::imread("spa-m12-archetto-held.jpg");
+    assert(!archetto_before.empty() && !archetto_held.empty());
+    const std::vector<cv::Point2f> bottom_cells { { 3, 2 }, { 4, 2 }, { 5, 2 }, { 3, 3 }, { 4, 3 },
+                                                  { 7, 3 }, { 3, 4 }, { 4, 4 }, { 5, 4 }, { 7, 4 } };
+    const std::vector<cv::Point2f> bottom_centers { { 475, 304 }, { 556, 304 }, { 637, 304 }, { 472, 371 },
+                                                    { 555, 371 }, { 803, 371 }, { 468, 441 }, { 553, 441 },
+                                                    { 638, 441 }, { 807, 441 } };
+    const auto bottom_grid = cv::findHomography(bottom_cells, bottom_centers);
+    const auto archetto_camera = estimate_camera_projection(archetto_before, archetto_held, true);
+    const RegisteredReplacementReceiver dark_tile { { 4, 4 }, bottom_grid, true };
+    const auto dark_tile_preview =
+        equipment_target_preview(archetto_camera, archetto_before, archetto_held, { 553, 441 }, {}, false, dark_tile);
+    assert(dark_tile_preview.has_stable_target_comparison() && dark_tile_preview.registered_cell_assisted);
+    assert(cv::norm(dark_tile_preview.target - cv::Point(553, 441)) < 3);
+    const RegisteredReplacementReceiver dark_tile_equipment { { 4, 4 }, bottom_grid };
+    assert(!equipment_target_preview(
+                archetto_camera,
+                archetto_before,
+                archetto_held,
+                { 553, 441 },
+                {},
+                false,
+                dark_tile_equipment)
+                .verified);
+    const RegisteredReplacementReceiver unlit_neighbor { { 5, 4 }, bottom_grid, true };
+    assert(!equipment_target_preview(
+                archetto_camera,
+                archetto_before,
+                archetto_held,
+                { 638, 441 },
+                {},
+                false,
+                unlit_neighbor)
+                .verified);
+    assert(!equipment_target_preview(archetto_before, archetto_before, { 553, 441 }, {}, false, dark_tile).verified);
+
     const auto shop_one_reference = cv::imread("spa-shop-book-one-reference.png");
     const auto shop_one_live = cv::imread("spa-shop-book-one-live.png");
     assert(shop_book_one_glyph_matches(shop_one_live, shop_one_reference));
@@ -826,6 +1312,78 @@ int main()
     cv::perspectiveTransform(std::vector<cv::Point2f> { { 6, 2 } }, carried_cell, carried_board.grid_to_screen);
     assert(cv::norm(original_cell.front() - carried_cell.front()) < 4);
     assert(registered_grid_members(carried_board.grid_to_screen, { medic_held_members[4] }, FieldView::Held));
+    // N12 R4, m05. The bench badge covers the center of (8,4), while
+    // the adjacent green interior at (7,4) belongs to occupied Bison.
+    const auto greythroat_crop = cv::imread("spa-m05-greythroat-held-tile-crop.png");
+    assert(greythroat_crop.size() == cv::Size(255, 78));
+    cv::Mat greythroat_held = cv::Mat::zeros(720, 1280, CV_8UC3);
+    greythroat_crop.copyTo(greythroat_held(cv::Rect(766, 400, 255, 78)));
+    BoardRegistration greythroat_board;
+    greythroat_board.verified = greythroat_board.grid_verified = greythroat_board.identity_from_reference = true;
+    greythroat_board.map_id = "m05";
+    greythroat_board.grid_to_screen =
+        (cv::Mat_<double>(3, 3) << 78.4118843,
+         -11.5690246,
+         248.968110,
+         -.229024750,
+         58.5614179,
+         173.010842,
+         -.000285708136,
+         -.0176164161,
+         1);
+    greythroat_board.legal_cells.push_back({ 4, 9, { 980, 437 }, true, true });
+    const std::vector<PlacementMember> greythroat_field {
+        { 804, 300, PlacementRole::Ranged, "卡达" },    { 641, 438, PlacementRole::Ranged, "卡达" },
+        { 641, 368, PlacementRole::Healer, "哈洛德" },  { 807, 367, PlacementRole::Frontline, "慕斯" },
+        { 811, 438, PlacementRole::Frontline, "拜松" }, { 801, 235, PlacementRole::Frontline, "角峰" },
+    };
+    const auto registered_greythroat_field =
+        registered_grid_members(greythroat_board.grid_to_screen, greythroat_field, FieldView::Held);
+    assert(registered_greythroat_field && registered_greythroat_field->size() == 6);
+    assert(!green_deployment_hint(greythroat_held, { 895, 437 }));
+    assert(registered_green_cell_target(greythroat_held, greythroat_board.grid_to_screen, { 7, 4 }, true, true, true));
+    recover_registered_deployment_interiors(greythroat_board, greythroat_held, false, *registered_greythroat_field, 7);
+    assert(greythroat_board.legal_cells.size() == 1);
+    greythroat_board.identity_from_reference = false;
+    recover_registered_deployment_interiors(greythroat_board, greythroat_held, false, *registered_greythroat_field, 6);
+    assert(greythroat_board.legal_cells.size() == 1);
+    greythroat_board.identity_from_reference = true;
+    recover_registered_deployment_interiors(greythroat_board, greythroat_held, false, *registered_greythroat_field, 6);
+    assert(greythroat_board.legal_cells.front().center == cv::Point(980, 437));
+    const auto recovered = std::ranges::find_if(greythroat_board.legal_cells, [](const auto& cell) {
+        return cell.col == 8 && cell.row == 4;
+    });
+    assert(recovered != greythroat_board.legal_cells.end());
+    assert(cv::norm(recovered->center - cv::Point(900, 437)) <= 2);
+    assert(recovered->on_ground_route && recovered->ground_passable);
+    assert(std::ranges::none_of(greythroat_board.legal_cells, [](const auto& cell) {
+        return (cell.col == 7 && cell.row == 4) || (cell.col == 8 && cell.row == 3);
+    }));
+    // N12 R14, the held operator preview has no Boss bar, but the
+    // same registered m05 grid has a green Boss-only tile at (8,3).
+    const auto boss_terrain_crop = cv::imread("spa-m05-boss-held-terrain-crop.png");
+    assert(boss_terrain_crop.size() == cv::Size(830, 338));
+    cv::Mat m05_boss_held = cv::Mat::zeros(720, 1280, CV_8UC3);
+    boss_terrain_crop.copyTo(m05_boss_held(cv::Rect(430, 150, 830, 338)));
+    assert(!preparation_boss_health_bar(m05_boss_held));
+    const auto normal_terrain =
+        reproject_preparation_board(m05_boss_held, m05_boss_held, greythroat_board.grid_to_screen, "m05", false);
+    const auto boss_terrain =
+        reproject_preparation_board(m05_boss_held, m05_boss_held, greythroat_board.grid_to_screen, "m05", false, true);
+    const auto boss_only_target = [&](const auto& board) {
+        return registered_green_cell_target(
+            m05_boss_held,
+            board.grid_to_screen,
+            { 8, 3 },
+            board.verified && board.grid_verified,
+            terrain_allows_deployment(board.map_id, { 8, 3 }, false, board.boss_phase_visible),
+            true);
+    };
+    assert(normal_terrain.verified && !normal_terrain.boss_phase_visible && !boss_only_target(normal_terrain));
+    const auto interior = boss_only_target(boss_terrain);
+    assert(
+        boss_terrain.verified && boss_terrain.identity_from_reference && boss_terrain.boss_phase_visible && interior &&
+        cv::norm(*interior - cv::Point(881, 380)) <= 3);
     assert(!reproject_preparation_board(medic_normal, medic_held, *medic_reference_grid, "unknown", false).verified);
     assert(!reproject_preparation_board(medic_normal, medic_held, cv::Mat::zeros(3, 3, CV_64F), "m05", false).verified);
     assert(!reproject_preparation_board(
@@ -1277,6 +1835,20 @@ int main()
     cv::warpAffine(lower_left_diamond, displaced_lower_left_diamond, slight_shift, lower_left_diamond.size());
     assert(direction_selection_center(displaced_lower_left_diamond));
     assert(!replacement_direction_center(displaced_lower_left_diamond, lower_left_held, lower_left_target));
+
+    const auto replacement_blue_gate_held = cv::imread("spa-replacement-blue-gate-held-live.png");
+    const auto replacement_blue_gate_direction = cv::imread("spa-replacement-blue-gate-direction-live.png");
+    assert(!replacement_blue_gate_held.empty() && !replacement_blue_gate_direction.empty());
+    const auto replacement_blue_gate_center = direction_selection_center(replacement_blue_gate_direction);
+    assert(replacement_blue_gate_center && cv::norm(*replacement_blue_gate_center - cv::Point(457, 429)) < 5);
+    assert(direction_cancel_target(replacement_blue_gate_direction, *replacement_blue_gate_center));
+    assert(
+        replacement_direction_center(replacement_blue_gate_direction, replacement_blue_gate_held, { 468, 438 }) ==
+        replacement_blue_gate_center);
+    assert(!replacement_direction_center(replacement_blue_gate_direction, replacement_blue_gate_held, { 553, 438 }));
+    assert(!replacement_direction_center(replacement_blue_gate_direction, replacement_blue_gate_held, { 472, 368 }));
+    assert(!replacement_direction_center(replacement_blue_gate_held, replacement_blue_gate_held, { 468, 438 }));
+
     auto hint_image = blank.clone();
     cv::rectangle(hint_image, cv::Rect(700, 200, 80, 60), cv::Scalar(30, 210, 50), -1);
     assert(green_deployment_hint(hint_image, cv::Point(740, 230)));
@@ -1358,12 +1930,26 @@ int main()
     auto broad_stripe = blank.clone();
     cv::rectangle(broad_stripe, cv::Rect(650, 366, 600, 6), cv::Scalar(38, 31, 213), cv::FILLED);
     assert(!preparation_boss_health_bar(broad_stripe));
+    const auto quintus_held = cv::imread("spa-quintus-full-field-held.png");
+    const auto quintus_bar = preparation_boss_health_bar(quintus_held);
+    assert(quintus_bar && quintus_bar->width > 400);
+    const std::vector<cv::Point> quintus_feet {
+        { 717, 437 }, { 798, 368 }, { 806, 438 }, { 716, 368 }, { 632, 368 }, { 550, 437 }, { 633, 437 }, { 878, 301 },
+    };
+    const auto quintus_board = register_preparation_board(quintus_held, true, quintus_feet);
+    std::cerr << "Quintus registration score " << quintus_board.score << ", runner-up "
+              << quintus_board.alternative_score << '\n';
+    assert(quintus_board.verified && quintus_board.grid_verified && quintus_board.map_id == "m06");
+    auto shifted_feet = quintus_feet;
+    shifted_feet.back().x += 25;
+    assert(!register_preparation_board(quintus_held, true, shifted_feet).verified);
 
     const auto east_patch = cv::imread("spa-deployed-east.png");
     assert(!east_patch.empty());
     auto deployed = blank.clone();
     east_patch.copyTo(deployed(cv::Rect(700, 300, 101, 101)));
     assert(deployed_facing(deployed, cv::Point(750, 350)) == 'E');
+    verify_terrain_border_facing();
     const auto astesi_patch = cv::imread("spa-deployed-astesi-east.png");
     auto astesi_frame = blank.clone();
     assert(!astesi_patch.empty());
@@ -1416,6 +2002,10 @@ int main()
     assert(active_strategy_ready(strategy_frame));
     used_strategy_patch.copyTo(strategy_frame(cv::Rect(1190, 175, 90, 115)));
     assert(!active_strategy_ready(strategy_frame));
+    const auto revival_ready = cv::imread("spa-revival-strategy-ready-live.png");
+    assert(revival_ready.size() == cv::Size(90, 115));
+    revival_ready.copyTo(strategy_frame(cv::Rect(1190, 175, 90, 115)));
+    assert(active_strategy_ready(strategy_frame));
     assert(!active_strategy_ready(blank));
     assert(!active_strategy_ready(cv::Mat()));
     assert(!estimate_camera_projection(blank, blank).estimated);

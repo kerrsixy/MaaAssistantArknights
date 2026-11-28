@@ -43,6 +43,10 @@ struct EgirEntity
 // is unknown rather than several protected output heads.
 int egir_output_priority(const std::string& name);
 std::optional<std::string> designate_egir_output(std::vector<EgirEntity>& entities);
+std::optional<std::string> egir_output_on_reached_target(
+    std::vector<EgirEntity>& entities,
+    const std::vector<DeploymentUnit>& target,
+    std::string_view core);
 
 struct EgirConsumptionSource
 {
@@ -84,6 +88,11 @@ EgirConsumptionProjection project_egir_mark_closure(
     const std::vector<EgirEntity>& entities,
     bool pact_active,
     EgirSixMemberRule six_member_rule = EgirSixMemberRule::Revive);
+bool egir_marked_for_consumption(const EgirConsumptionProjection& projection, std::string_view physical_id);
+AirRouteCoverage review_egir_air_routes(
+    const std::vector<DeploymentUnit>& units,
+    const EgirConsumptionProjection& consumption,
+    const AirRoutes& paths);
 
 struct EgirPlacementUnit
 {
@@ -100,6 +109,8 @@ struct EgirPlacementUnit
     bool preferred_boss_output = false;
 };
 
+std::optional<DeploymentStep> egir_field_step(const DeploymentStep& step, const std::vector<EgirPlacementUnit>& units);
+
 struct EgirFormationContext
 {
     bool pact_active = false;
@@ -108,6 +119,7 @@ struct EgirFormationContext
     bool stationary_boss = false;
     // Client-route predictions anchored by the recognized boss phase and map.
     std::vector<BoardCell> boss_cells;
+    std::optional<BoardCell> estimated_stationary_boss_spawn;
     bool boss_cells_are_alternatives = false;
     // Logical board direction. Normal defense uses its registered gate side;
     // boss attacks evaluate each cardinal direction that can both hit and feed.
@@ -126,6 +138,8 @@ struct EgirFormationContext
     std::function<bool(const std::vector<DeploymentUnit>&)> target_admissible;
     bool boss_opening_only = false;
     std::vector<BoardCell> boss_movement_waypoints;
+    AirRoutes air_routes;
+    int remaining_layout_inputs = 0;
 };
 
 // Append a preferred physical member only when it can occupy the next
@@ -152,8 +166,10 @@ struct EgirFormationPlan
     int changed_units = 0;
     std::string core;
     bool attacking_core_separate_from_chain = false;
+    bool boss_core_early_basic_attack = false;
     int boss_priority_attackers = 0;
     int boss_opening_surviving_attackers = 0;
+    double stationary_boss_basic_attack_weight = 0.0;
     int boss_chain_attack_priority = 0;
     int boss_core_movement_waypoints = 0;
     int boss_surviving_attackers_movement_waypoints = 0;

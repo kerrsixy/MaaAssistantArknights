@@ -1,5 +1,6 @@
 #include "SPAGrowth.h"
 #include "SPAFormation.h"
+#include "SPAOperatorCatalogue.h"
 #include <algorithm>
 #include <set>
 
@@ -71,6 +72,52 @@ bool asst::spa::is_front_growth_target(const std::string& source, const std::str
            (profile.kind == GrowthKind::FixedPhase || profile.kind == GrowthKind::PopulationPhase);
 }
 
+std::optional<int> asst::spa::victoria_tier_population(
+    const std::vector<RosterUnit>& roster,
+    const std::map<std::string, std::vector<std::string>>& catalogue)
+{
+    std::set<int> tiers;
+    for (const auto& unit : roster) {
+        if (!unit.deployed) {
+            continue;
+        }
+        const auto native = catalogue.find(unit.name);
+        if (native == catalogue.end()) {
+            return std::nullopt;
+        }
+        if (std::ranges::find(native->second, "维多利亚") == native->second.end() &&
+            std::ranges::find(unit.added_pacts, "维多利亚") == unit.added_pacts.end()) {
+            continue;
+        }
+        const auto card = std::ranges::find(OperatorCatalogue, unit.name, &OperatorCatalogueEntry::name);
+        if (card == OperatorCatalogue.end()) {
+            return std::nullopt;
+        }
+        tiers.insert(card->tier);
+    }
+    return static_cast<int>(tiers.size());
+}
+
+int asst::spa::fielded_preparation_end_growth(const std::string& name, const std::string& pact, bool elite)
+{
+    const auto& profiles = growth_profiles();
+    const auto found = profiles.find(name);
+    if (found == profiles.end()) {
+        return 0;
+    }
+    const auto& profile = found->second;
+    if (profile.kind != GrowthKind::FixedPhase || profile.phase != GrowthPhase::PreparationEnd ||
+        profile.dynamic_recipients || profile.works_on_bench ||
+        std::ranges::find(profile.pacts, pact) == profile.pacts.end()) {
+        return 0;
+    }
+    const auto formula = profile.pact_formulas.find(pact);
+    if (formula != profile.pact_formulas.end()) {
+        return elite ? formula->second.elite_gain : formula->second.normal_gain;
+    }
+    return elite ? profile.elite_gain : profile.normal_gain;
+}
+
 bool asst::spa::is_primary_growth_engine(const std::string& name, const std::string& pact)
 {
     const auto& profiles = growth_profiles();
@@ -138,6 +185,29 @@ asst::spa::UrsusLayerCycle asst::spa::assess_ursus_layer_cycle(
     return cycle;
 }
 
+int asst::spa::observed_ursus_expiring_layers(int previous_preparation, int battle_sample, int next_preparation)
+{
+    // Compare anchored observations across one battle. Any retained gains
+    // can only raise the next preparation total and reduce this difference.
+    if (previous_preparation < 0 || next_preparation < previous_preparation || battle_sample > 999 ||
+        battle_sample <= next_preparation) {
+        return 0;
+    }
+    return battle_sample - next_preparation;
+}
+
+int asst::spa::ursus_conversion_scenario(
+    const UrsusLayerCycle& cycle,
+    int recently_expired,
+    bool use_one_defeat_scenario)
+{
+    const int existing =
+        use_one_defeat_scenario ? cycle.converted_with_one_qualifying_defeat : cycle.converted_from_opening;
+    // The previous wave's unused supply may already include opening layers.
+    // Never add it to the new opening guarantee or count it as future income.
+    return std::max(existing, std::min(recently_expired, cycle.conversion_capacity));
+}
+
 asst::spa::GrowthProjection asst::spa::project_primary_growth(
     const std::string& pact,
     int round,
@@ -152,7 +222,8 @@ asst::spa::GrowthProjection asst::spa::project_primary_growth(
     }
     std::set<std::string> identities;
     for (const auto& unit : deployed) {
-        if (unit.name.empty() || !identities.insert(unit.name).second ||
+        if (unit.name.empty() || !identities.insert(unit.name).second || unit.fixed_preparation_end_copies < 1 ||
+            unit.fixed_preparation_end_copies > 8 ||
             (unit.eligible_population && (*unit.eligible_population < 0 || *unit.eligible_population > 64))) {
             return result;
         }
@@ -237,7 +308,11 @@ asst::spa::GrowthProjection asst::spa::project_primary_growth(
                 phases.insert(profile.phase);
                 for (const auto phase : phases) {
                     if (phase != GrowthPhase::ShopRefresh) {
-                        result.fixed_phase_additions += gain * remaining_phase_triggers(phase);
+                        const int copies = phase == GrowthPhase::PreparationEnd && unit.deployed &&
+                                                   fielded_preparation_end_growth(unit.name, pact, unit.elite) > 0
+                                               ? unit.fixed_preparation_end_copies
+                                               : 1;
+                        result.fixed_phase_additions += gain * copies * remaining_phase_triggers(phase);
                     }
                 }
             }

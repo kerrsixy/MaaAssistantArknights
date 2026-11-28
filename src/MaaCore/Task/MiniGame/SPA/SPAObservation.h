@@ -24,6 +24,9 @@ struct TextObservation
 // The local field's completion banner appears before the view can switch
 // to a teammate. A spectator banner or a disabled-stacking wave is not ours.
 bool joint_local_wave_finished(const std::vector<TextObservation>& texts);
+bool joint_pact_setup_committed(const std::vector<TextObservation>& texts);
+bool joint_teammate_return_control(const TextObservation& text);
+bool joint_teammate_has_return(const std::vector<TextObservation>& texts);
 bool joint_strategy_own_turn(const std::vector<TextObservation>& texts);
 std::optional<std::string> joint_teammate_view(const std::vector<TextObservation>& texts);
 bool joint_auxiliary_battle(const std::vector<TextObservation>& texts);
@@ -36,12 +39,14 @@ enum class HiddenRoundMode
 };
 
 bool is_round_badge_position(int x, int y);
+std::optional<int> shifted_numeric_round_badge(const std::vector<TextObservation>& texts);
 bool is_battle_round_label(const TextObservation& text);
 bool is_hidden_round_badge(const TextObservation& text);
 std::optional<HiddenRoundMode> observe_hidden_round(const std::vector<TextObservation>& texts);
 
 // Read only the CRT countdown digits; callers must verify the preparation
 // page. Missing/ambiguous digits are unknown, never zero remaining seconds.
+std::optional<int> joint_settlement_card_rounds(const std::vector<TextObservation>& texts, int column);
 std::optional<int> preparation_countdown(const std::vector<TextObservation>& texts, bool require_two_digits = false);
 bool verified_loading_page(const std::vector<TextObservation>& texts);
 // The scrollable pact list may hide its heading. Require fixed stage/ready
@@ -56,6 +61,9 @@ std::optional<std::string>
 bool operator_title_contains_rank_artifact(const std::vector<TextObservation>& texts, const std::string& expected);
 std::optional<double>
     single_operator_title_confidence(const std::vector<TextObservation>& texts, const std::string& expected);
+std::optional<std::string> single_operator_title_candidate(
+    const std::vector<TextObservation>& texts,
+    const std::vector<std::string>& known_names);
 bool repeated_single_operator_title(std::optional<double> first, std::optional<double> second);
 
 struct OperatorCardObservation
@@ -71,6 +79,7 @@ std::optional<OperatorCardObservation> observe_operator_card(
     const std::vector<TextObservation>& texts,
     const std::vector<std::string>& known_names,
     std::string_view verified_panel_name = {});
+bool initial_operator_level_word(const TextObservation& word);
 std::optional<OperatorCardObservation> corroborate_initial_operator_card(
     const std::vector<TextObservation>& words,
     const TextObservation& numeral,
@@ -83,9 +92,13 @@ std::optional<TextObservation> shop_expansion_control(const std::vector<TextObse
 // A unique, readable confirmation in the selected card column is required.
 std::optional<TextObservation> purchase_confirmation_control(const std::vector<TextObservation>& texts, int slot);
 bool bench_capacity_warning(const TextObservation& text);
+bool bench_overflow_warning(const TextObservation& text);
 bool equipment_capacity_warning(const TextObservation& text);
 bool selected_purchase_capacity_warning(const TextObservation& text, bool equipment);
-bool bench_replacement_title_needs_settle(const std::vector<TextObservation>& texts, const std::string& expected_name);
+bool bench_title_needs_settle(
+    const std::vector<TextObservation>& texts,
+    const std::string& expected_name,
+    const std::vector<std::string>& known_names = {});
 bool selected_purchase_unavailable(const std::vector<TextObservation>& texts, int slot);
 // A reward-card selection opens its operator panel; it is not a purchase.
 // Confirm only the expected panel identity and the matching card column.
@@ -178,6 +191,7 @@ enum class Page
     AuthenticationExpired,
     BountySelection,
     TacticalDecision,
+    InstructionReplacement,
     DataUpdated,
     ReadyConfirmation,
     EquipmentReplacement,
@@ -187,6 +201,13 @@ enum class Page
     JointIdleRemoval,
     JointTeamWaiting,
     Reconnecting
+};
+
+struct ReconnectingSoloSummary
+{
+    int difficulty;
+    int passed_rounds;
+    bool completed;
 };
 
 struct PageObservation
@@ -227,6 +248,7 @@ struct PageObservation
     bool result_completed = false;
     bool result_interrupted = false;
     bool contradictory = false;
+    std::optional<ReconnectingSoloSummary> reconnecting_solo_summary;
 };
 
 // Coordinates refer to the controller's normalized 1280x720 game image.
@@ -235,6 +257,17 @@ bool settlement_text_verified(const PageObservation& observed);
 PageObservation
     observe_page(const std::vector<TextObservation>& texts, const std::vector<StrategyIdentity>& strategies);
 std::vector<StrategyIdentity> strategy_identities();
+bool instruction_replacement_page(const std::vector<TextObservation>& texts);
+std::vector<TextObservation> instruction_replacement_titles(
+    const std::vector<TextObservation>& texts,
+    const std::vector<StrategyIdentity>& strategies);
+std::optional<TextObservation>
+    instruction_replacement_confirmation(const std::vector<TextObservation>& texts, const TextObservation& title);
+constexpr std::string_view canonical_shop_card_name(std::string_view label)
+{
+    // Consecutive live shop frames read the same card with both spellings.
+    return label == "Miss.Christinę" ? "Miss.Christine" : label;
+}
 std::optional<int> shop_column_from_right(int name_x);
 std::optional<int> equipment_supply_slot(int title_x);
 bool deployment_source_is_bench(int x, int y);

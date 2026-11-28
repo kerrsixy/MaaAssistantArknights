@@ -223,6 +223,7 @@ def audit_joint_run(events, policy, *, scope=None):
     difficulty_indices = []
     start_indices = []
     recovery_requests = []
+    idle_removal_indices = []
     exit_inputs = []
     for index, event in enumerate(events):
         envelope = event.get("details", {})
@@ -243,6 +244,12 @@ def audit_joint_run(events, policy, *, scope=None):
             start_indices.append(index)
         if what == "SPALifecycleRecoveryRequired":
             recovery_requests.append(details)
+        if (
+            what in ("SPAObservation", "SPALifecycleRecoveryRequired")
+            and details.get("page") == "joint_idle_removal"
+            and not details.get("contradictory", False)
+        ):
+            idle_removal_indices.append(index)
         task = str(details.get("task", "")).split("@")[-1]
         if task.startswith("ForceExit") or task.startswith("Abandon"):
             if details.get("action") not in (None, "DoNothing"):
@@ -344,6 +351,7 @@ def audit_joint_run(events, policy, *, scope=None):
         and receipt.get("return_home_verified") is True,
         "no_manual_recovery_request": not recovery_requests,
         "no_abandon_input": not exit_inputs,
+        "no_idle_removal_observed": not idle_removal_indices,
     }
     flow = (
         bool(personal and final_result)
@@ -386,6 +394,7 @@ def audit_joint_run(events, policy, *, scope=None):
         "observed_teammate_pact_layers": teammate_pact_evidence(events, scope),
         "recovery_requests": recovery_requests,
         "abandon_inputs": exit_inputs,
+        "idle_removal_event_indices": idle_removal_indices,
     }
 
 

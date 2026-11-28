@@ -2332,6 +2332,10 @@ MAA は非インストール型のアプリケーションであり、レジス�
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Specific">戦略を指定</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Title">戦略の選択</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Unclaimed">未取得の戦略章を優先</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval">送信間隔（試合）</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval.Tip">このタスクの第1試合から、N試合ごとにスタンプを送信できます。</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesPerMatch">1試合の送信上限</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesReset">既定値に戻す</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Add">テーマ追加</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.AlreadySet">テーマ {0} は既に適用中のため、切り替え不要です。</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Locked">テーマが未解放のため切り替えできません：{0}</system:String>
@@ -2569,6 +2573,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settin
     <system:String x:Key="Toolbox.MiniGame.SPA.Difficulty">規程レベル</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.PlanningTip">動的計画は常に有効です。禁止情報、実際の商品と編成に基づき購入、商店の昇格、更新、配置を計画します。検証中です。</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RecoveryLog">堅守協定：ログインを復旧して現在の演算に再接続</system:String>
+    <system:String x:Key="Toolbox.MiniGame.SPA.JointTakeoverLog">堅守協定のマルチプレイ自動操作が停止しました。放置による退出を防ぐため、すぐにゲームに戻って現在の演算を引き継いでください。</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.ResultLog">堅守協定：{0}、クリアラウンド数 {1}、メイン画面に復帰</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RoundLog">堅守協定：ラウンド {0}、配置オペレーター：{1}</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.StrategyLog">堅守協定：戦略 {0}</system:String>

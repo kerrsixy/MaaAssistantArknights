@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <vector>
 
@@ -120,7 +121,7 @@ inline std::optional<bool> supply_own_turn(const std::vector<TextObservation>& t
     return own == other ? std::nullopt : std::optional(own);
 }
 
-inline std::vector<TacticalOffer> observe_supply_offers(const std::vector<TextObservation>& texts)
+inline std::vector<TacticalOffer> observe_reward_card_offers(const std::vector<TextObservation>& texts)
 {
     if (!supply_own_turn(texts).has_value()) {
         return observe_tactical_offers(texts);
@@ -162,7 +163,7 @@ inline int choose_tactical_adjustment(
     int best_score = -1;
     for (int i = 0; i < static_cast<int>(offers.size()); ++i) {
         const auto& offer = offers[i];
-        if (offer.slot < 0 || offer.slot > 2 || offer.title.empty()) {
+        if (offer.slot < 0 || offer.slot > 5 || offer.title.empty()) {
             continue;
         }
         const auto has = [&](const std::string& value) {
@@ -272,6 +273,29 @@ inline int bounty_difficulty_from_title(const std::string& title)
     const std::array<std::string, 6> numerals { "I", "II", "III", "IV", "V", "VI" };
     const auto found = std::find(numerals.begin(), numerals.end(), suffix);
     return found == numerals.end() ? 0 : static_cast<int>(found - numerals.begin()) + 1;
+}
+
+inline int bounty_difficulty_from_card(const std::string& title, const std::string& description)
+{
+    if (const int rank = bounty_difficulty_from_title(title); rank > 0) {
+        return rank;
+    }
+    // The season tables give these standard families the same rank and
+    // kill reward. Named bosses and other effects use different pricing.
+    constexpr std::array<std::string_view, 7> families { "悬赏·飞行", "悬赏·频次", "悬赏·损伤", "悬赏·持续",
+                                                         "悬赏·隐匿", "悬赏·折射", "悬赏·特异" };
+    if (std::ranges::find(families, normalize_bounty_title(title)) == families.end()) {
+        return 0;
+    }
+    const bool single_enemy = description.starts_with("为自身接下来两场作战添加1只") ||
+                              description.starts_with("为自身下场作战添加1只") ||
+                              description.starts_with("为自身下场战斗添加1只");
+    const int reward = bounty_reward(description).value_or(0);
+    if (!single_enemy || reward < 1 || reward > 3 ||
+        !description.ends_with("，将其击倒者获得" + std::to_string(reward) + "资金")) {
+        return 0;
+    }
+    return reward;
 }
 
 inline bool bounty_requires_anti_air(const std::string& title, const std::string& description)

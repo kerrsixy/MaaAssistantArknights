@@ -12,6 +12,7 @@
 // </copyright>
 #nullable enable
 using System;
+using MaaWpfGui.Configuration.Single.MaaTask;
 using MaaWpfGui.Services;
 using Newtonsoft.Json.Linq;
 
@@ -37,6 +38,10 @@ public class AsstStrongholdProtocolTask : AsstBaseTask
 
     public bool SendJointEmotes { get; set; } = true;
 
+    public int JointEmoteMatchInterval { get; set; } = StrongholdProtocolTask.DefaultJointEmoteMatchInterval;
+
+    public int JointEmotesPerMatch { get; set; } = StrongholdProtocolTask.DefaultJointEmotesPerMatch;
+
     public bool CommendJointTeammates { get; set; } = true;
 
     public override (AsstTaskType TaskType, JObject Params) Serialize() => (TaskType, JObject.FromObject(new {
@@ -50,6 +55,8 @@ public class AsstStrongholdProtocolTask : AsstBaseTask
         manage_lifecycle = true,
         prefer_unclaimed_strategy = StrategyPolicy == "unclaimed",
         joint_emote_probe = SimulationMode == "joint" && SendJointEmotes,
+        joint_emote_match_interval = Math.Clamp(JointEmoteMatchInterval, 1, 99_999),
+        joint_emotes_per_match = Math.Clamp(JointEmotesPerMatch, 1, StrongholdProtocolTask.MaximumJointEmotesPerMatch),
         joint_commend_teammates = SimulationMode == "joint" && CommendJointTeammates,
         strategy_id = StrategyPolicy == "specific" ? SpecifiedStrategy : string.Empty,
         expected_boss_round = SimulationMode == "quick" ? 9 : 14,

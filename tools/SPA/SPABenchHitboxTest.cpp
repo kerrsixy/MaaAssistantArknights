@@ -128,6 +128,16 @@ int main()
     absent_sprite(cv::Rect(647, 412, 68, 54)).setTo(cv::Scalar(105, 141, 173));
     assert(bench_source_centres(absent_sprite) == other_slots);
 
+    // N12 round 6: Meteor's badge is joined to the returned operator's sprite.
+    // Only one intact badge remains, so there is no spacing measurement.
+    const auto exchanged = cv::imread("bench_displaced_tier_badge_merged_live.png");
+    assert(exchanged.size() == failed.size());
+    const std::vector<cv::Point> exchanged_slots { { 761, 450 }, { 923, 450 } };
+    assert(bench_source_centres(exchanged) == exchanged_slots);
+    auto without_displaced_numeral = exchanged.clone();
+    without_displaced_numeral(cv::Rect(728, 390, 8, 16)).setTo(cv::Scalar(58, 58, 58));
+    assert((bench_source_centres(without_displaced_numeral) == std::vector<cv::Point> { { 923, 450 } }));
+
     // D7 round 7: the leftmost tier I badge merges with the adjacent ice
     // and sprite silhouette. The other three badges still establish the row.
     const auto bench_strip = cv::imread("bench_leading_badge_merged_live.png");
@@ -154,6 +164,57 @@ int main()
     assert(bench_source_centres(two_leftmost) == expected_leading_slots);
     two_leftmost(cv::Rect(645, 389, 7, 17)).setTo(cv::Scalar::all(55));
     assert(bench_source_centres(two_leftmost) == other_slots);
+
+    // N12 R14, before the failed sale attempt. Both rightmost tier I badges
+    // are joined to the map shadow, and the other eight anchor their row.
+    const auto full_strip = cv::imread("bench_two_trailing_badges_merged_live.png");
+    assert(full_strip.size() == cv::Size(900, 140));
+    cv::Mat full_bench(failed.size(), CV_8UC3, cv::Scalar::all(0));
+    full_strip.copyTo(full_bench(cv::Rect(140, 360, full_strip.cols, full_strip.rows)));
+    const std::vector<cv::Point> full_slots { { 236, 450 }, { 317, 450 }, { 398, 450 }, { 478, 450 }, { 559, 450 },
+                                              { 640, 450 }, { 721, 450 }, { 802, 450 }, { 883, 450 }, { 964, 450 } };
+    assert(bench_source_centres(full_bench) == full_slots);
+    assert(!exposed_bench_head(full_bench, source));
+    assert(exposed_bench_source_side(full_bench, source) == inventory_contact);
+    assert(!exposed_bench_source_side(full_bench, full_slots[8]));
+    auto hidden_trailing_sprite = full_bench.clone();
+    hidden_trailing_sprite(cv::Rect(934, 436, 16, 50)).setTo(cv::Scalar::all(100));
+    assert(!exposed_bench_source_side(hidden_trailing_sprite, source));
+    auto blank_trailing_badge = full_bench.clone();
+    blank_trailing_badge(cv::Rect(847, 388, 15, 21)).setTo(cv::Scalar::all(55));
+    const std::vector<cv::Point> eight_slots(full_slots.begin(), full_slots.begin() + 8);
+    assert(bench_source_centres(blank_trailing_badge) == eight_slots);
+
+    // N12 R14 after a beacon reward. Plants and the bench trim occupy the
+    // recovered badge/body regions of the empty slot between Meteor and Pallas.
+    const auto reward_strip = cv::imread("bench_gap_after_beacon_live.png");
+    assert(reward_strip.size() == cv::Size(900, 140));
+    cv::Mat reward_bench(failed.size(), CV_8UC3, cv::Scalar::all(0));
+    reward_strip.copyTo(reward_bench(cv::Rect(140, 360, reward_strip.cols, reward_strip.rows)));
+    const auto reward_slots = bench_source_centres(reward_bench, true);
+    const std::vector<cv::Point> occupied_after_reward {
+        { 317, 450 }, { 479, 450 }, { 559, 450 }, { 640, 450 }, { 721, 450 }, { 802, 450 }, { 882, 450 }, { 963, 450 },
+    };
+    assert(reward_slots == occupied_after_reward);
+
+    const auto right_edge_strip = cv::imread("bench_beacon_right_edge_live.png");
+    assert(right_edge_strip.size() == cv::Size(290, 143));
+    cv::Mat right_edge = cv::Mat::zeros(failed.size(), CV_8UC3);
+    right_edge_strip.copyTo(right_edge(cv::Rect(720, 360, right_edge_strip.cols, right_edge_strip.rows)));
+    const auto ordinary_slots = bench_source_centres(right_edge, true);
+    assert(std::ranges::find(ordinary_slots, source) == ordinary_slots.end());
+    auto with_edge = ordinary_slots;
+    with_edge.push_back(source);
+    assert(bench_source_centres(right_edge, true, true) == with_edge);
+    assert(bench_inventory_inspection_point(right_edge, source, true) == inventory_contact);
+    assert(!bench_inventory_inspection_point(right_edge, source));
+    auto hidden_body = right_edge.clone();
+    hidden_body(cv::Rect(934, 436, 16, 50)).setTo(cv::Scalar::all(100));
+    const auto slots_with_hidden_body = bench_source_centres(hidden_body, true, true);
+    assert(std::ranges::find(slots_with_hidden_body, source) == slots_with_hidden_body.end());
+    right_edge(cv::Rect(920, 384, 28, 28)).setTo(cv::Scalar::all(100));
+    const auto slots_without_badge = bench_source_centres(right_edge, true, true);
+    assert(std::ranges::find(slots_without_badge, source) == slots_without_badge.end());
 
     std::cout << "bench sale hitbox and compact operator source frames passed; no live input\n";
 }

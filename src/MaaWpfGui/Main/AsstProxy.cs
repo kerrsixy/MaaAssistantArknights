@@ -2386,6 +2386,14 @@ public class AsstProxy
                 Instances.TaskQueueViewModel.AddLog(LocalizationHelper.GetString("Toolbox.MiniGame.SPA.RecoveryLog"), UiLogColor.Info);
                 break;
 
+            case "SPALifecycleRecoveryRequired" when taskChain == "StrongholdProtocol" && subTaskDetails?.Value<bool>("joint_match_needs_manual_takeover") == true:
+                {
+                    var message = LocalizationHelper.GetString("Toolbox.MiniGame.SPA.JointTakeoverLog");
+                    Instances.TaskQueueViewModel.AddLog(message, UiLogColor.Error);
+                    ToastNotification.ShowDirect(message);
+                    break;
+                }
+
             case "SPALifecycleCompleted":
                 Instances.TaskQueueViewModel.AddLog(
                     LocalizationHelper.GetStringFormat(

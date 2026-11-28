@@ -8,6 +8,7 @@
 #include "SPALifecycleFrame.h"
 #include "SPAObservation.h"
 #include "SPAObserverTaskPlugin.h"
+#include "SPAProjection.h"
 #include "SPARunBatch.h"
 #include "Task/Interface/StartUpTask.h"
 #include "Vision/Matcher.h"
@@ -55,6 +56,7 @@ bool asst::spa::LifecycleTaskPlugin::_run()
         auto receipt = basic_info_with_what("SPALifecycleRecoveryRequired");
         receipt["details"] = json::object { { "reason", "An issued input requires reconciliation before resuming" },
                                             { "event", m_reconciliation_event },
+                                            { "joint_match_needs_manual_takeover", m_mode == "joint" },
                                             { "resumable", true },
                                             { "run_abandoned", false } };
         callback(AsstMsg::SubTaskExtraInfo, receipt);
@@ -209,9 +211,11 @@ bool asst::spa::LifecycleTaskPlugin::_run()
         page.joint_strategy_own_turn_verified = m_mode == "joint" && joint_strategy_own_turn(loading_texts);
         // Solo setup can also retain its 3/3 header after ready. Never replay
         // formation selection while its cancel-ready control is visible.
-        page.joint_setup_committed = m_mode == "joint" ? joint_setup_wait : formation_ready;
+        page.joint_setup_committed =
+            m_mode == "joint" ? joint_setup_wait || joint_pact_setup_committed(loading_texts) : formation_ready;
         if (page.joint_setup_committed &&
-            (page.setup_stage == "3/3" || (m_mode == "joint" && page.setup_stage == "2/3"))) {
+            (page.setup_stage == "3/3" ||
+             (m_mode == "joint" && (page.setup_stage == "1/3" || page.setup_stage == "2/3")))) {
             if (m_mode != "joint") {
                 m_loading_grace.note_formation_ready();
             }
@@ -256,6 +260,9 @@ bool asst::spa::LifecycleTaskPlugin::_run()
     }
     const bool observed_loading = page.loading_verified;
     const auto observed_at = LifecycleLoadingGrace::Clock::now();
+    const bool joint_difficulty_timeout = m_loading_grace.joint_difficulty_wait_expired(page, observed_at);
+    const bool formation_instruction = page.page == "instruction_replacement" && m_fresh_independent_start_issued &&
+                                       m_loading_grace.formation_pending();
     const bool loading_wait = m_loading_grace.should_wait(page, observed_at);
     const bool formation_transition_unverified = blank_formation_frame ||
                                                  (m_mode == "joint" && page.page == "unknown" && page.setup_stage.empty());
@@ -266,15 +273,31 @@ bool asst::spa::LifecycleTaskPlugin::_run()
     if (page.result_recorded && !m_result_return_started) {
         m_result_return_started = observed_at;
     }
+    if (page.page != "reconnecting") {
+        m_reconnecting_result_since.reset();
+    }
+    else if (m_mode == "independent" && m_battle_seen && !page.issued_start_required && !m_reconnecting_result_since) {
+        const auto summary = state.find<json::object>("reconnecting_solo_summary");
+        if (summary && (!m_fresh_independent_difficulty ||
+                        state.get("reconnecting_solo_summary", "difficulty", -1) == *m_fresh_independent_difficulty)) {
+            m_reconnecting_result_since = observed_at;
+            auto receipt = basic_info_with_what("SPAReconnectingSoloSummaryObserved");
+            receipt["details"] =
+                json::object { { "summary", *summary }, { "return_home_verified", false }, { "input_issued", false } };
+            callback(AsstMsg::SubTaskExtraInfo, receipt);
+        }
+    }
+    const bool reconnecting_result_timeout =
+        m_reconnecting_result_since && observed_at - *m_reconnecting_result_since >= std::chrono::seconds(45);
     const bool result_return_timeout = m_result_return_started && next != "MiniGame@SPA@LifecycleComplete" &&
                                        observed_at - *m_result_return_started >= std::chrono::seconds(45);
-    if (result_return_timeout || formation_transition_timeout ||
-        (m_fresh_independent_difficulty && different_independent_difficulty)) {
+    if (reconnecting_result_timeout || result_return_timeout || formation_transition_timeout ||
+        joint_difficulty_timeout || (m_fresh_independent_difficulty && different_independent_difficulty)) {
         next.clear();
     }
     else if (
         m_fresh_independent_difficulty && next == "MiniGame@SPA@LifecycleExecute" &&
-        !m_fresh_independent_hud_verified) {
+        !m_fresh_independent_hud_verified && !formation_instruction) {
         next = "MiniGame@SPA@LifecycleWait";
     }
     if (next.empty()) {
@@ -284,8 +307,10 @@ bool asst::spa::LifecycleTaskPlugin::_run()
             { "page", page.page },
             { "reason",
               page.page == "joint_idle_removal" ? "Game displayed the idle removal prompt. No confirmation was issued."
+              : reconnecting_result_timeout     ? "Solo result is visible but the reconnect overlay still blocks it"
               : result_return_timeout           ? "Verified settlement was not followed by the protocol lobby"
               : formation_transition_timeout    ? "Formation was committed without a verified destination after loading"
+              : joint_difficulty_timeout        ? "Joint difficulty screen did not appear after opening the search menu"
               : different_independent_difficulty
                   ? "Observed a different independent difficulty than the verified requested start"
               : page.issued_start_required ? "An existing game appeared before this execution verified a fresh start"
@@ -337,41 +362,36 @@ bool asst::spa::LifecycleTaskPlugin::_run()
 
 void asst::spa::LifecycleTaskPlugin::commend_joint_teammates(const json::value& state)
 {
-    const auto texts = state.find<json::array>("texts");
-    if (!texts) {
-        return;
-    }
+    const int own_column = state.get("joint_result_own_column", 0) - 1;
     auto frame = ctrler()->get_image();
     json::array attempts;
-    for (int column = 0; column < 4 && !need_exit(); ++column) {
-        const int left = 115 + column * 295;
-        const bool completed = std::ranges::any_of(*texts, [&](const auto& item) {
-            const int x = item.get("x", -1), y = item.get("y", -1);
-            return x >= left && x < left + 65 && y >= 395 && y < 433 && item.get("score", 0.) >= .90 &&
-                   item.get("text", std::string()).starts_with("閫氳繃鍥炲悎");
-        });
-        const auto button = completed ? joint_settlement_like_button(frame, column) : std::nullopt;
+    const bool own_column_verified = joint_settlement_own_column(frame) == own_column;
+    for (int column = 0; own_column_verified && column < 4 && !need_exit(); ++column) {
+        if (joint_settlement_own_column(frame) != own_column) {
+            break;
+        }
+        const auto button = joint_settlement_like_button(frame, column, own_column);
         if (!button) {
             continue;
         }
         const bool issued = ctrler()->click(Point(button->x, button->y));
-        bool control_changed = false;
-        if (issued && sleep(250)) {
-            const auto updated = ctrler()->get_image();
-            if (updated.size() == frame.size() && updated.type() == frame.type()) {
-                const cv::Rect control(button->x - 34, button->y - 16, 68, 32);
-                control_changed = cv::norm(updated(control), frame(control), cv::NORM_L1) >
-                                  static_cast<double>(control.area()) * 8;
+        bool confirmed = false;
+        for (int sample = 0; issued && sample < 3 && sleep(250); ++sample) {
+            frame = ctrler()->get_image();
+            if (joint_settlement_own_column(frame) == own_column && joint_settlement_like_confirmed(frame, column)) {
+                confirmed = true;
+                break;
             }
-            frame = updated;
         }
-        attempts.emplace_back(json::object { { "player_column", column + 1 },
-                                              { "input_issued", issued },
-                                              { "control_visual_change", control_changed } });
+        attempts.emplace_back(
+            json::object { { "player_column", column + 1 },
+                           { "input_issued", issued },
+                           { "filled_thumb_verified", confirmed } });
     }
     auto info = basic_info_with_what("SPAJointSettlementCommendation");
-    info["details"] =
-        json::object { { "completed_team_result_verified", true }, { "attempts", std::move(attempts) } };
+    info["details"] = json::object { { "completed_team_result_verified", true },
+                                     { "own_column_verified", own_column_verified },
+                                     { "attempts", std::move(attempts) } };
     callback(AsstMsg::SubTaskExtraInfo, info);
 }
 
@@ -393,8 +413,12 @@ void asst::spa::LifecycleTaskPlugin::note_solo_result(const json::object& result
     m_result = result;
 }
 
-void asst::spa::LifecycleTaskPlugin::observe_event(const json::value& details)
+void asst::spa::LifecycleTaskPlugin::observe_event(AsstMsg msg, const json::value& details)
 {
+    if (m_mode == "joint" && msg == AsstMsg::SubTaskCompleted &&
+        details.get("details", "page_id", std::string()).starts_with("MiniGame@SPA@LifecycleOpenJoint#")) {
+        m_loading_grace.note_joint_difficulty_opened();
+    }
     const auto what = details.get("what", std::string());
     if (what == "SPAFormationSelected" && m_mode != "joint" &&
         details.get("details", "formation_page_verified", false) &&

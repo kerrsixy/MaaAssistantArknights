@@ -5,6 +5,7 @@
     xmlns:c="clr-namespace:CalcBinding;assembly=CalcBinding"
     xmlns:controls="clr-namespace:MaaWpfGui.Styles.Controls"
     xmlns:hc="https://handyorg.github.io/handycontrol"
+    xmlns:s="https://github.com/canton7/Stylet"
     xmlns:ui_vms="clr-namespace:MaaWpfGui.ViewModels.UI"
     MaxWidth="220">
     <StackPanel>
@@ -69,6 +70,29 @@
                     Margin="0,0,0,8"
                     Content="{DynamicResource TaskQueue.StrongholdProtocol.JointEmotes}"
                     IsChecked="{Binding SendJointEmotes, UpdateSourceTrigger=PropertyChanged}" />
+                <StackPanel Margin="0,0,0,10" Visibility="{c:Binding SendJointEmotes}">
+                    <hc:NumericUpDown
+                        Margin="0,0,0,5"
+                        hc:InfoElement.Title="{DynamicResource TaskQueue.StrongholdProtocol.JointEmoteMatchInterval}"
+                        DecimalPlaces="0"
+                        Increment="1"
+                        Maximum="99999"
+                        Minimum="1"
+                        ToolTip="{DynamicResource TaskQueue.StrongholdProtocol.JointEmoteMatchInterval.Tip}"
+                        Value="{Binding JointEmoteMatchInterval, UpdateSourceTrigger=PropertyChanged}" />
+                    <hc:NumericUpDown
+                        Margin="0,0,0,5"
+                        hc:InfoElement.Title="{DynamicResource TaskQueue.StrongholdProtocol.JointEmotesPerMatch}"
+                        DecimalPlaces="0"
+                        Increment="1"
+                        Maximum="20"
+                        Minimum="1"
+                        Value="{Binding JointEmotesPerMatch, UpdateSourceTrigger=PropertyChanged}" />
+                    <Button
+                        HorizontalAlignment="Left"
+                        Command="{s:Action ResetJointEmoteSettings}"
+                        Content="{DynamicResource TaskQueue.StrongholdProtocol.JointEmotesReset}" />
+                </StackPanel>
                 <CheckBox
                     Content="{DynamicResource TaskQueue.StrongholdProtocol.JointCommendation}"
                     IsChecked="{Binding CommendJointTeammates, UpdateSourceTrigger=PropertyChanged}" />

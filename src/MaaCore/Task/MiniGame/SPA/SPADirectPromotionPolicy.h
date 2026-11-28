@@ -2,7 +2,10 @@
 
 #include "SPACombatStats.h"
 #include "SPAConsumablePolicy.h"
+#include <algorithm>
+#include <optional>
 #include <string>
+#include <vector>
 
 namespace asst::spa
 {
@@ -46,5 +49,18 @@ inline bool direct_promotion_form_transition(
     return quote.effect == PromotionConsumableEffect::DirectPromotion &&
            promotion_consumable_due(quote, contact_round, observed_round) && initial_form_observed &&
            current_field_identity_verified && current_elite_form_verified && initial_copies == 1 && elite_copies == 0;
+}
+
+// Retain equipment only when the observed panel agrees with the old slot
+// ledger after removing the promotion item. An immediate item may never
+// have appeared in the attached list.
+inline bool direct_promotion_equipment_matches(
+    std::vector<std::string> before,
+    const std::optional<std::vector<std::string>>& observed,
+    const std::string& consumed)
+{
+    std::erase(before, consumed);
+    std::ranges::sort(before);
+    return observed == before;
 }
 }

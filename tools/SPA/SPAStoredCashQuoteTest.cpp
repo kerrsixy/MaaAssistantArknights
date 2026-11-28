@@ -9,6 +9,23 @@ int main()
     static_assert(!profitable_passbook_purchase(12, 14, 2));
     static_assert(!profitable_passbook_purchase(14, 14, 1));
     static_assert(!profitable_passbook_purchase(0, 14, 2));
+    // Live N12 round 8. An 11-fund upgrade would displace the 2-fund passbook.
+    static_assert(reserve_passbook_before_upgrade(8, 14, 11, 11, 2));
+    static_assert(!reserve_passbook_before_upgrade(8, 14, 13, 11, 2));
+    static_assert(!reserve_passbook_before_upgrade(12, 14, 11, 11, 2));
+    static_assert(!reserve_passbook_before_upgrade(14, 14, 11, 11, 2));
+    static_assert(!reserve_passbook_before_upgrade(8, 14, 1, 1, 2));
+    static_assert(!reserve_passbook_before_upgrade(8, 14, 2, 0, 2));
+    static_assert(private_fund_panel_matches("小贾斯汀【私募基金】随机获得1-6资金，冷却回合等同获得资金"));
+    static_assert(!private_fund_panel_matches("小贾斯汀【私募基金】"));
+    static_assert(!private_fund_panel_matches("小贾斯汀【盟约奖励】随机获得资金，冷却3回合"));
+    static_assert(private_fund_gain_verified(4, 5, false));
+    static_assert(private_fund_gain_verified(4, 10, false));
+    static_assert(!private_fund_gain_verified(4, 10, true));
+    static_assert(!private_fund_gain_verified(4, 11, false));
+    static_assert(!private_fund_gain_verified(4, 4, false));
+
+
     // These are synthetic panel transcriptions. No archived selected-book
     // screenshot was found, so this test does not establish live OCR/use.
     CashEquipmentPanelEvidence panel { "定期存折", "定期存折", "装备时销毁，获得5资金（持有时每回合+1）", 8, 42,

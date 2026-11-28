@@ -11,6 +11,230 @@
 
 namespace asst::spa
 {
+std::optional<int> asst::spa::joint_settlement_own_column(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    std::optional<int> own;
+    for (int column = 0; column < 4; ++column) {
+        cv::Mat teal;
+        const cv::Rect strip(40 + 295 * column, 494, 14, 22);
+        cv::inRange(image(strip), cv::Scalar(65, 119, 0), cv::Scalar(255, 255, 78), teal);
+        const auto pointer = cv::boundingRect(teal);
+        if (pointer.width < 6 || pointer.width > 10 || pointer.height < 12 || pointer.height > 18 || pointer.x < 1 ||
+            pointer.br().x >= strip.width || pointer.y < 1 || pointer.br().y >= strip.height) {
+            continue;
+        }
+        const int center = pointer.y + pointer.height / 2;
+        const int wide = cv::countNonZero(teal.row(center));
+        const int tip = cv::countNonZero(teal.row(pointer.y)) + cv::countNonZero(teal.row(pointer.br().y - 1));
+        if (wide < 6 || tip > 6 || cv::countNonZero(teal.col(pointer.x)) < pointer.height - 2) {
+            continue;
+        }
+        if (own) {
+            return std::nullopt;
+        }
+        own = column;
+    }
+    return own;
+}
+
+std::optional<int> compact_joint_preparation_countdown(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    const auto segment_lit = [&](cv::Point point) -> std::optional<bool> {
+        int cyan = 0;
+        for (int y = point.y; y < point.y + 4; ++y) {
+            for (int x = point.x; x < point.x + 4; ++x) {
+                const auto& pixel = image.at<cv::Vec3b>(y, x);
+                cyan += pixel[2] < 95 && pixel[1] >= 170 && pixel[0] >= 125 && pixel[1] > pixel[0] + 15;
+            }
+        }
+        if (cyan > 4 && cyan < 8) {
+            return std::nullopt;
+        }
+        return cyan >= 8;
+    };
+    // The timer reserves a narrow space to the left of the two full digits
+    // for the leading 1. Word OCR can confidently report only the suffix.
+    const auto leading_top = segment_lit({ 1122, 34 });
+    const auto leading_bottom = segment_lit({ 1122, 57 });
+    if (!leading_top || leading_top != leading_bottom) {
+        return std::nullopt;
+    }
+    const auto digit = [&](int origin) -> std::optional<int> {
+        const std::array<cv::Point, 7> segments { cv::Point(9, 26), { 22, 35 }, { 22, 56 }, { 9, 68 },
+                                                  { 1, 56 },        { 1, 35 },  { 9, 46 } };
+        unsigned pattern = 0;
+        for (unsigned i = 0; i < segments.size(); ++i) {
+            const auto lit = segment_lit(segments[i] + cv::Point(origin, 0));
+            if (!lit) {
+                return std::nullopt;
+            }
+            pattern |= static_cast<unsigned>(*lit) << i;
+        }
+        constexpr std::array<unsigned, 10> numbers { 0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F };
+        const auto found = std::ranges::find(numbers, pattern);
+        return found == numbers.end() ? std::nullopt : std::optional(static_cast<int>(found - numbers.begin()));
+    };
+    const auto tens = digit(1133), units = digit(1165);
+    if (!tens || !units) {
+        return std::nullopt;
+    }
+    const int value = (*leading_top ? 100 : 0) + 10 * *tens + *units;
+    return value <= 180 ? std::optional(value) : std::nullopt;
+}
+
+std::optional<int> orange_joint_preparation_countdown(const cv::Mat& image, const cv::Mat& digit_atlas)
+{
+    constexpr int digit_width = 26;
+    constexpr int digit_height = 34;
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3 ||
+        digit_atlas.size() != cv::Size(digit_width, 10 * digit_height) || digit_atlas.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    cv::Mat glyphs;
+    cv::extractChannel(digit_atlas, glyphs, 0);
+    const auto read_digit = [&](int x, bool blank_allowed) -> std::optional<int> {
+        cv::Mat signal(digit_height, digit_width, CV_8UC1, cv::Scalar(0));
+        for (int row = 0; row < digit_height; ++row) {
+            const auto* pixels = image.ptr<cv::Vec3b>(45 + row) + x;
+            auto* weights = signal.ptr<unsigned char>(row);
+            for (int col = 0; col < digit_width; ++col) {
+                const auto [blue, green, red] = std::array { pixels[col][0], pixels[col][1], pixels[col][2] };
+                if (red >= 160 && green >= 73 && red - green >= 12) {
+                    weights[col] = static_cast<unsigned char>(std::max(0, red - blue - 85));
+                }
+            }
+        }
+        if (cv::norm(signal, cv::NORM_L2) < 85) {
+            return blank_allowed ? std::optional(0) : std::nullopt;
+        }
+        cv::Mat padded;
+        cv::copyMakeBorder(signal, padded, 2, 2, 2, 2, cv::BORDER_CONSTANT);
+        int best_value = -1;
+        double best = 0.0, runner_up = 0.0;
+        for (int value = 0; value < 10; ++value) {
+            cv::Mat matches;
+            cv::matchTemplate(
+                padded,
+                glyphs(cv::Rect(0, value * digit_height, digit_width, digit_height)),
+                matches,
+                cv::TM_CCORR_NORMED);
+            double score;
+            cv::minMaxLoc(matches, nullptr, &score);
+            if (score > best) {
+                runner_up = best;
+                best = score;
+                best_value = value;
+            }
+            else if (score > runner_up) {
+                runner_up = score;
+            }
+        }
+        return best >= .74 && best - runner_up >= .16 ? std::optional(best_value) : std::nullopt;
+    };
+    const auto tens = read_digit(1178, false), units = read_digit(1210, false);
+    if (!tens || !units) {
+        return std::nullopt;
+    }
+    const auto hundreds = read_digit(1146, true);
+    if (!hundreds || *hundreds > 1) {
+        return std::nullopt;
+    }
+    const int remaining = *hundreds * 100 + *tens * 10 + *units;
+    return remaining <= 180 ? std::optional(remaining) : std::nullopt;
+}
+
+std::optional<cv::Rect> compact_battle_leak_number_roi(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+
+    const cv::Rect badge(620, 39, 73, 18);
+    cv::Mat hsv, orange;
+    cv::cvtColor(image(badge), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(3, 110, 130), cv::Scalar(22, 255, 255), orange);
+    // Check both rims, the runner and the multiplication sign before
+    // reading the digits. The ordinary HUD border runs through this strip too.
+    // Some joint frames render the lower rim at full brightness for only one pixel.
+    const int lower_rim = std::max(
+        { cv::countNonZero(orange.row(15)), cv::countNonZero(orange.row(16)), cv::countNonZero(orange.row(17)) });
+    if (cv::countNonZero(orange.rowRange(0, 3)) < 52 || lower_rim < 52 ||
+        cv::countNonZero(orange(cv::Rect(13, 4, 15, 11))) < 65 ||
+        cv::countNonZero(orange(cv::Rect(31, 5, 11, 10))) < 23) {
+        return std::nullopt;
+    }
+    return cv::Rect(664, 42, 26, 13);
+}
+
+std::array<std::optional<cv::Rect>, 6> compact_shop_price_badges(const cv::Mat& image)
+{
+    std::array<std::optional<cv::Rect>, 6> badges;
+    if (image.type() != CV_8UC3 || image.cols != 1280 || (image.rows != 720 && image.rows != 719)) {
+        return badges;
+    }
+
+    constexpr int strip_y = 516;
+    cv::Mat hsv, gold;
+    cv::cvtColor(image(cv::Rect(0, strip_y, 1094, 29)), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(13, 121, 110), cv::Scalar(42, 255, 255), gold);
+    for (int slot = 0; slot < std::ssize(badges); ++slot) {
+        const int center = 1014 - slot * 162;
+        const int top = cv::countNonZero(gold(cv::Rect(center - 8, 0, 17, 7)));
+        const int bottom = cv::countNonZero(gold(cv::Rect(center - 8, 24, 17, 5)));
+        const int left = cv::countNonZero(gold(cv::Rect(center - 15, 9, 6, 14)));
+        const int right = cv::countNonZero(gold(cv::Rect(center + 10, 9, 6, 14)));
+        if (top >= 45 && bottom >= 18 && left >= 12 && right >= 12) {
+            badges[slot] = cv::Rect(center - 9, 523, 19, 17);
+        }
+    }
+    return badges;
+}
+
+bool compact_shop_price_is_zero(const cv::Mat& image, const cv::Rect& digit_crop)
+{
+    if (image.type() != CV_8UC3 || digit_crop.size() != cv::Size(19, 17) ||
+        (digit_crop & cv::Rect(0, 0, image.cols, image.rows)) != digit_crop) {
+        return false;
+    }
+    // The compact free badge uses a cyan zero inside the gold price rim.
+    // The hole and both side strokes distinguish it from a cyan highlight.
+    cv::Mat hsv, cyan;
+    cv::cvtColor(image(digit_crop), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(76, 105, 100), cv::Scalar(105, 255, 255), cyan);
+    return cv::countNonZero(cyan(cv::Rect(5, 1, 8, 4))) >= 12 && cv::countNonZero(cyan(cv::Rect(5, 13, 8, 4))) >= 14 &&
+           cv::countNonZero(cyan(cv::Rect(1, 6, 5, 6))) >= 12 && cv::countNonZero(cyan(cv::Rect(11, 6, 5, 6))) >= 12 &&
+           cv::countNonZero(cyan(cv::Rect(6, 6, 6, 6))) <= 2;
+}
+
+bool beacon_reward_hand_visible(const cv::Mat& image, bool upgrade_panel_in_left_slot)
+{
+    if (image.type() != CV_8UC3 || image.cols != 1280 || (image.rows != 720 && image.rows != 719)) {
+        return false;
+    }
+    for (int slot = 0; slot < 6; ++slot) {
+        const int price_x = 1050 - slot * 162;
+        cv::Mat price_hsv, free_colour, bright_card;
+        cv::cvtColor(image(cv::Rect(price_x - 6, 520, 12, 16)), price_hsv, cv::COLOR_BGR2HSV);
+        cv::inRange(price_hsv, cv::Scalar(76, 120, 120), cv::Scalar(105, 255, 255), free_colour);
+        cv::Mat card_hsv;
+        cv::cvtColor(image(cv::Rect(price_x - 85, 575, 50, 75)), card_hsv, cv::COLOR_BGR2HSV);
+        cv::inRange(card_hsv, cv::Scalar(0, 0, 116), cv::Scalar(179, 255, 255), bright_card);
+        const int bright_pixels = cv::countNonZero(bright_card);
+        const bool left_upgrade = upgrade_panel_in_left_slot && slot == 5;
+        if (slot < 2 ? cv::countNonZero(free_colour) < 40 || bright_pixels < 1875
+                     : cv::countNonZero(free_colour) >= 40 || (!left_upgrade && bright_pixels > 938)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool inventory_slot_removal_observed(
     const std::vector<cv::Point>& before,
     const std::vector<cv::Point>& after,
@@ -48,10 +272,10 @@ bool inventory_slot_removal_observed(
     return sources == 1 && matched.size() == after.size();
 }
 
-bool pact_hud_single_one_visible(const cv::Mat& image, int center_x)
+static cv::Mat pact_hud_single_glyph(const cv::Mat& image, int center_x)
 {
     if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3 || center_x <= 300 || center_x >= 1050) {
-        return false;
+        return {};
     }
     constexpr int HalfWidth = 16;
     const cv::Rect counter(center_x - HalfWidth, 99, HalfWidth * 2 + 1, 17);
@@ -72,8 +296,8 @@ bool pact_hud_single_one_visible(const cv::Mat& image, int center_x)
         if (area < 3) {
             continue;
         }
-        if (!glyph.empty() || area < 14 || area > 30) {
-            return false;
+        if (!glyph.empty() || area < 14 || area > 55) {
+            return {};
         }
         glyph = cv::Rect(
             stats.at<int>(i, cv::CC_STAT_LEFT),
@@ -81,19 +305,32 @@ bool pact_hud_single_one_visible(const cv::Mat& image, int center_x)
             stats.at<int>(i, cv::CC_STAT_WIDTH),
             stats.at<int>(i, cv::CC_STAT_HEIGHT));
     }
-    if (glyph.width < 4 || glyph.width > 6 || glyph.height < 10 || glyph.height > 12 || glyph.y < 2 ||
+    if (glyph.width < 4 || glyph.width > 10 || glyph.height < 10 || glyph.height > 12 || glyph.y < 2 ||
         glyph.br().y >= counter.height || std::abs(glyph.x + (glyph.width - 1) / 2.0 - HalfWidth) > 2.5) {
+        return {};
+    }
+    return white(glyph);
+}
+
+bool pact_hud_single_digit_visible(const cv::Mat& image, int center_x)
+{
+    return !pact_hud_single_glyph(image, center_x).empty();
+}
+
+bool pact_hud_single_one_visible(const cv::Mat& image, int center_x)
+{
+    const auto numeral = pact_hud_single_glyph(image, center_x);
+    if (numeral.empty() || numeral.cols > 6 || cv::countNonZero(numeral) > 30) {
         return false;
     }
     // The HUD's '1' has a left flag and a straight stem, with no bottom bar.
-    const auto numeral = white(glyph);
-    const int stem_start = glyph.width - 2;
+    const int stem_start = numeral.cols - 2;
     if (cv::countNonZero(numeral.row(0).colRange(0, stem_start))) {
         return false;
     }
-    for (int y = glyph.height / 2; y < glyph.height; ++y) {
+    for (int y = numeral.rows / 2; y < numeral.rows; ++y) {
         if (cv::countNonZero(numeral.row(y).colRange(0, stem_start)) ||
-            !cv::countNonZero(numeral.row(y).colRange(stem_start, glyph.width))) {
+            !cv::countNonZero(numeral.row(y).colRange(stem_start, numeral.cols))) {
             return false;
         }
     }
@@ -106,29 +343,34 @@ std::optional<cv::Rect> defence_life_number_roi(const cv::Mat& image)
         return std::nullopt;
     }
     const cv::Rect header(730, 18, 170, 30);
-    cv::Mat cyan;
-    cv::inRange(image(header), cv::Scalar(155, 155, 0), cv::Scalar(255, 255, 114), cyan);
-    cv::Mat joined;
-    cv::morphologyEx(cyan, joined, cv::MORPH_CLOSE, cv::Mat::ones(5, 1, CV_8U));
     cv::Mat labels, stats, centers;
-    const int count = cv::connectedComponentsWithStats(joined, labels, stats, centers);
     std::optional<cv::Rect> tower;
-    for (int i = 1; i < count; ++i) {
-        const cv::Rect box(
-            stats.at<int>(i, cv::CC_STAT_LEFT),
-            stats.at<int>(i, cv::CC_STAT_TOP),
-            stats.at<int>(i, cv::CC_STAT_WIDTH),
-            stats.at<int>(i, cv::CC_STAT_HEIGHT));
-        if (box.width < 8 || box.width > 16 || box.height < 17 || box.height > 24 || box.y < 3 || box.y > 9 ||
-            stats.at<int>(i, cv::CC_STAT_AREA) < 110 ||
-            cv::countNonZero(cyan(cv::Rect(box.x, box.y, box.width, 5))) < 25 ||
-            cv::countNonZero(cyan(cv::Rect(box.x, box.y + box.height - 9, box.width, 9))) < 40) {
-            continue;
+    // The compact skin paints the same tower icon in a dimmer teal.
+    for (const int minimum_cyan : { 155, 125 }) {
+        cv::Mat cyan, joined;
+        cv::inRange(image(header), cv::Scalar(minimum_cyan, minimum_cyan, 0), cv::Scalar(255, 255, 114), cyan);
+        cv::morphologyEx(cyan, joined, cv::MORPH_CLOSE, cv::Mat::ones(5, 1, CV_8U));
+        const int count = cv::connectedComponentsWithStats(joined, labels, stats, centers);
+        for (int i = 1; i < count; ++i) {
+            const cv::Rect box(
+                stats.at<int>(i, cv::CC_STAT_LEFT),
+                stats.at<int>(i, cv::CC_STAT_TOP),
+                stats.at<int>(i, cv::CC_STAT_WIDTH),
+                stats.at<int>(i, cv::CC_STAT_HEIGHT));
+            if (box.width < 8 || box.width > 16 || box.height < 17 || box.height > 24 || box.y < 3 || box.y > 9 ||
+                stats.at<int>(i, cv::CC_STAT_AREA) < 110 ||
+                cv::countNonZero(cyan(cv::Rect(box.x, box.y, box.width, 5))) < 25 ||
+                cv::countNonZero(cyan(cv::Rect(box.x, box.y + box.height - 9, box.width, 9))) < 40) {
+                continue;
+            }
+            if (tower) {
+                return std::nullopt;
+            }
+            tower = box + header.tl();
         }
         if (tower) {
-            return std::nullopt;
+            break;
         }
-        tower = box + header.tl();
     }
     if (!tower) {
         return std::nullopt;
@@ -281,28 +523,10 @@ std::optional<std::pair<std::string, double>> inventory_operator_visual_hint(
     return best >= .97 && best - other >= .03 ? std::optional(std::pair { title, best }) : std::nullopt;
 }
 
-bool bench_operator_visible(const cv::Mat& image, cv::Point center)
+static bool bench_sprite_has_texture(const cv::Mat& body)
 {
-    if (image.empty() || image.type() != CV_8UC3 || center.x < 140 || center.x >= 1000 || center.y < 420 ||
-        center.y >= 510) {
-        return false;
-    }
-    const cv::Rect bounds(0, 0, image.cols, image.rows);
-    const cv::Rect roi(center.x - 38, center.y - 58, 76, 78);
-    if ((roi & bounds) != roi) {
-        return false;
-    }
-    // A broad saturation/value threshold is tempting here, but it also marks
-    // the coloured map floor and the blue empty-slot panels as occupied.  Use
-    // the sprite's texture instead: a real operator/equipment sprite has
-    // visible edges through at least two vertical bands, whereas a placeholder
-    // or terrain patch normally has one long horizontal edge only.
-    const cv::Rect body(center.x - 34, center.y - 44, 68, 60);
-    if ((body & bounds) != body) {
-        return false;
-    }
     cv::Mat body_gray;
-    cv::cvtColor(image(body), body_gray, cv::COLOR_BGR2GRAY);
+    cv::cvtColor(body, body_gray, cv::COLOR_BGR2GRAY);
     cv::Mat body_edges;
     cv::Canny(body_gray, body_edges, 60, 120);
     const double edge_density =
@@ -313,7 +537,7 @@ bool bench_operator_visible(const cv::Mat& image, cv::Point center)
         return stddev[0];
     }();
     int textured_bands = 0;
-    constexpr int band_height = 20;
+    const int band_height = body_edges.rows / 3;
     for (int band = 0; band < 3; ++band) {
         const cv::Rect band_rect(
             0,
@@ -326,68 +550,37 @@ bool bench_operator_visible(const cv::Mat& image, cv::Point center)
             ++textured_bands;
         }
     }
-    if (edge_density >= 0.16 && contrast >= 30.0 && textured_bands >= 2) {
-        return true;
-    }
+    return edge_density >= 0.16 && contrast >= 30.0 && textured_bands >= 2;
+}
 
-    // Operators/equipment carry a small dark tier badge at the upper-left of
-    // the bench sprite.  This is a much stronger occupancy signal than broad
-    // colour ratios because the terrain and empty slots are also colourful.
-    // The badge is roughly 35--45 px above and 35--55 px left of the sprite
-    // centre.  Keep the band tight so map props cannot create false slots.
-    const cv::Rect badge_band(center.x - 65, center.y - 82, 60, 58);
-    if ((badge_band & bounds) != badge_band) {
+bool bench_operator_visible(const cv::Mat& image, cv::Point center)
+{
+    if (image.empty() || image.type() != CV_8UC3 || center.x < 140 || center.x >= 1000 || center.y < 420 ||
+        center.y >= 510) {
         return false;
     }
-    cv::Mat gray, dark;
-    cv::cvtColor(image(badge_band), gray, cv::COLOR_BGR2GRAY);
-    cv::inRange(gray, cv::Scalar(15), cv::Scalar(105), dark);
-    cv::morphologyEx(dark, dark, cv::MORPH_OPEN, cv::Mat::ones(2, 2, CV_8UC1));
-    cv::Mat labels, stats, centroids;
-    cv::connectedComponentsWithStats(dark, labels, stats, centroids, 8, CV_32S);
-    for (int index = 1; index < stats.rows; ++index) {
-        const int width = stats.at<int>(index, cv::CC_STAT_WIDTH);
-        const int height = stats.at<int>(index, cv::CC_STAT_HEIGHT);
-        const int area = stats.at<int>(index, cv::CC_STAT_AREA);
-        const double aspect = static_cast<double>(width) / std::max(height, 1);
-        if (width >= 18 && width <= 38 && height >= 18 && height <= 42 && area >= 220 && aspect >= 0.65 &&
-            aspect <= 1.5) {
-            // The badge alone is still insufficient: map props can contain a
-            // similarly sized dark rectangle.  Require a textured sprite body
-            // below it as well, but do not recurse into this function (which
-            // would re-run badge detection).
-            const cv::Rect badge_body(center.x - 34, center.y - 44, 68, 60);
-            if ((badge_body & bounds) != badge_body) {
-                continue;
-            }
-            cv::Mat badge_body_gray;
-            cv::cvtColor(image(badge_body), badge_body_gray, cv::COLOR_BGR2GRAY);
-            cv::Mat badge_body_edges;
-            cv::Canny(badge_body_gray, badge_body_edges, 60, 120);
-            const double badge_edge_density =
-                static_cast<double>(cv::countNonZero(badge_body_edges)) / static_cast<double>(badge_body_edges.total());
-            cv::Scalar badge_mean, badge_stddev;
-            cv::meanStdDev(badge_body_gray, badge_mean, badge_stddev);
-            int badge_textured_bands = 0;
-            for (int band = 0; band < 3; ++band) {
-                const cv::Rect band_rect(
-                    0,
-                    band * 20,
-                    badge_body_edges.cols,
-                    band == 2 ? badge_body_edges.rows - band * 20 : 20);
-                if (static_cast<double>(cv::countNonZero(badge_body_edges(band_rect))) /
-                        static_cast<double>(band_rect.area()) >=
-                    0.11) {
-                    ++badge_textured_bands;
-                }
-            }
-            if (badge_edge_density < 0.16 || badge_stddev[0] < 30.0 || badge_textured_bands < 2) {
-                continue;
-            }
-            return true;
-        }
+    const cv::Rect bounds(0, 0, image.cols, image.rows);
+    const cv::Rect roi(center.x - 38, center.y - 58, 76, 78);
+    const cv::Rect body(center.x - 34, center.y - 44, 68, 60);
+    // Real sprites have edges in multiple vertical bands. Empty slots and
+    // terrain usually contribute only one horizontal edge.
+    return (roi & bounds) == roi && (body & bounds) == body && bench_sprite_has_texture(image(body));
+}
+
+std::optional<cv::Point> exposed_bench_inventory_contact(const cv::Mat& image, cv::Point centre)
+{
+    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720) || centre.y != 450 || centre.x < 950 ||
+        centre.x > 964) {
+        return std::nullopt;
     }
-    return false;
+    // The freeze button can hide the head and most of the body. Inspect only
+    // the textured strip that remains to its left, clear of the button.
+    const auto contact = centre + cv::Point(-17, 24);
+    const cv::Rect body(contact.x - 13, contact.y - 38, 16, 50);
+    if (overlaps_expanded_shop_controls(body.br() - cv::Point(1, 1)) || !bench_sprite_has_texture(image(body))) {
+        return std::nullopt;
+    }
+    return contact;
 }
 
 bool bench_christine_sprite_visible(const cv::Mat& image, cv::Point center)
@@ -454,11 +647,28 @@ static bool recovered_bench_badge_visible(const cv::Mat& image, const cv::Rect& 
     const double inner_dark = static_cast<double>(cv::countNonZero(inner < 110)) / inner.total();
     const double glyph_bright = static_cast<double>(cv::countNonZero(glyph)) / inner.total();
     const double outline_bright = static_cast<double>(cv::countNonZero(gray > 125)) / gray.total();
-    return inner_dark >= 0.60 && glyph_bright >= 0.015 && glyph_bright <= 0.35 && outline_bright >= 0.12 &&
-           (!require_stroke || bench_badge_stroke_count(glyph) > 0);
+    if (inner_dark < 0.60 || glyph_bright < 0.015 || glyph_bright > 0.35 || outline_bright < 0.12) {
+        return false;
+    }
+    if (require_stroke) {
+        return bench_badge_stroke_count(glyph) > 0;
+    }
+    // An anchored gap may contain a V with no vertical stroke. Check that
+    // the whole numeral is inside the badge. In the empty slot after a beacon
+    // exchange, bright foliage reaches across the edge of the candidate badge.
+    const auto numeral = cv::boundingRect(glyph);
+    return numeral.x > 0 && numeral.y > 0 && numeral.br().x < glyph.cols && numeral.br().y < glyph.rows &&
+           numeral.height * 5 >= glyph.rows * 3;
 }
 
-std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_christine)
+static bool compact_bench_badge(const cv::Rect& box, int area)
+{
+    const double aspect = static_cast<double>(box.width) / std::max(box.height, 1);
+    return box.y >= 12 && box.y < 40 && box.width >= 18 && box.width <= 38 && box.height >= 18 && box.height <= 42 &&
+           area >= 220 && aspect >= 0.65 && aspect <= 1.5;
+}
+
+std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_christine, bool inspect_occluded_edge)
 {
     std::vector<cv::Point> result;
     if (image.empty() || image.type() != CV_8UC3 || image.cols != 1280 || image.rows != 720) {
@@ -480,18 +690,31 @@ std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_c
     cv::Mat labels, stats, centroids;
     const int count = cv::connectedComponentsWithStats(dark, labels, stats, centroids, 8, CV_32S);
     std::vector<cv::Rect> candidates;
+    std::vector<cv::Rect> merged;
+    const auto sprite_visible = [&](const cv::Rect& badge) {
+        const cv::Point centre(badge.x + 42, 450);
+        return bench_operator_visible(image, centre) ||
+               (include_christine && bench_christine_sprite_visible(image, centre)) ||
+               (inspect_occluded_edge && recovered_bench_badge_visible(image, badge, true) &&
+                exposed_bench_inventory_contact(image, centre).has_value());
+    };
     for (int index = 1; index < count; ++index) {
         const int x = stats.at<int>(index, cv::CC_STAT_LEFT);
         const int y = stats.at<int>(index, cv::CC_STAT_TOP);
         const int width = stats.at<int>(index, cv::CC_STAT_WIDTH);
         const int height = stats.at<int>(index, cv::CC_STAT_HEIGHT);
         const int area = stats.at<int>(index, cv::CC_STAT_AREA);
-        const double aspect = static_cast<double>(width) / std::max(height, 1);
+        const cv::Rect component(x, y, width, height);
         // The actual tier badge sits in the upper half of the bench strip
         // (roughly y=384..410 on a 720p frame).  Components below it are
         // map props/feet and must not become fake bench slots.
-        if (x < 0 || y < 12 || y >= 40 || width < 18 || width > 38 || height < 18 || height > 42 || area < 220 ||
-            aspect < 0.65 || aspect > 1.5) {
+        // A tier badge can join the dark edge of a bulky sprite. Keep
+        // the region just short of the bench pitch, then require a compact
+        // badge core, numeral and sprite before returning a slot.
+        if (width > 38 && width <= 72 && height >= 18 && height <= 42 && y >= 12 && y < 40 && area >= 220) {
+            merged.push_back(component);
+        }
+        if (!compact_bench_badge(component, area)) {
             continue;
         }
         // A tier badge is a dark, compact tile with a brighter outline. The
@@ -526,12 +749,9 @@ std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_c
         }
         // The source click point is below/right of the badge.  Use a stable
         // y=450 centre and deduplicate adjacent components from the same card.
-        const cv::Point centre(search.x + x + 42, 450);
-        if (!bench_operator_visible(image, centre) &&
-            !(include_christine && bench_christine_sprite_visible(image, centre))) {
-            continue;
+        if (sprite_visible(badge_abs)) {
+            candidates.emplace_back(badge_abs);
         }
-        candidates.emplace_back(badge_abs);
     }
     // Sprite shadows can make a second dark component 27 pixels from the
     // actual badge. Prefer the compact badge shape before suppressing nearby
@@ -600,7 +820,6 @@ std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_c
         }
         // Three intact consecutive badges can also anchor the adjacent
         // slots to their left. Stop at the first missing badge or sprite.
-        // The rightmost slot still needs a directly detected badge.
         if (consistent && intervals.size() >= 2 && std::abs(badges[1].x - badges[0].x - pitch) <= 4 &&
             std::abs(badges[2].x - badges[1].x - pitch) <= 4 && std::abs(badges[0].y - badges[1].y) <= 4 &&
             std::abs(badges[1].y - badges[2].y) <= 4) {
@@ -611,6 +830,60 @@ std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_c
                     break;
                 }
                 result.emplace_back(center);
+            }
+        }
+        // On a nearly full bench, the last two badges can join the shadow
+        // above the row. Project from the last three intact consecutive
+        // badges, then require a numeral, outline and sprite in each slot.
+        if (consistent && result.size() >= 8 && badges.size() >= 3) {
+            const auto last = badges.size() - 1;
+            const auto adjacent = [&](const cv::Rect& left, const cv::Rect& right) {
+                return std::abs(right.x - left.x - pitch) <= 4 && std::abs(right.y - left.y) <= 4;
+            };
+            if (adjacent(badges[last - 2], badges[last - 1]) && adjacent(badges[last - 1], badges[last])) {
+                auto badge = badges.back();
+                for (badge.x += pitch; result.size() < 10 && badge.x + 42 <= 975; badge.x += pitch) {
+                    const cv::Point centre(badge.x + 42, 450);
+                    if ((!recovered_bench_badge_visible(image, badge, true) &&
+                         !recovered_bench_badge_visible(image, badge - cv::Point(1, 0), true)) ||
+                        !bench_operator_visible(image, centre)) {
+                        break;
+                    }
+                    result.emplace_back(centre);
+                }
+            }
+        }
+    }
+    // Ice and sprite shadows can merge with a badge. Use the
+    // darker core only when no neighbouring pair can establish the pitch.
+    if (intervals.empty()) {
+        for (const auto& component : merged) {
+            // Give the morphological opening its full neighbourhood. A
+            // tight crop can add a border pixel to a thin Roman numeral.
+            const auto region = cv::Rect(component.x - 2, component.y - 2, component.width + 4, component.height + 4) &
+                                cv::Rect(0, 0, hsv.cols, hsv.rows);
+            cv::Mat darker, local_labels, local_stats, local_centroids;
+            cv::inRange(hsv(region), cv::Scalar(0, 0, 0), cv::Scalar(180, 255, 90), darker);
+            cv::morphologyEx(darker, darker, cv::MORPH_OPEN, cv::Mat::ones(2, 2, CV_8UC1));
+            const int local_count =
+                cv::connectedComponentsWithStats(darker, local_labels, local_stats, local_centroids);
+            for (int index = 1; index < local_count; ++index) {
+                const cv::Rect badge(
+                    region.x + local_stats.at<int>(index, cv::CC_STAT_LEFT),
+                    region.y + local_stats.at<int>(index, cv::CC_STAT_TOP),
+                    local_stats.at<int>(index, cv::CC_STAT_WIDTH),
+                    local_stats.at<int>(index, cv::CC_STAT_HEIGHT));
+                if (!compact_bench_badge(badge, local_stats.at<int>(index, cv::CC_STAT_AREA))) {
+                    continue;
+                }
+                const auto absolute = badge + search.tl();
+                const cv::Point centre(absolute.x + 42, 450);
+                if (recovered_bench_badge_visible(image, absolute, true) && sprite_visible(absolute) &&
+                    std::ranges::none_of(result, [&](const auto& point) {
+                        return std::abs(point.x - centre.x) < 40;
+                    })) {
+                    result.push_back(centre);
+                }
             }
         }
     }
@@ -766,6 +1039,47 @@ static int occupied_preview_votes(const cv::Mat& integral, cv::Point center)
 }
 }
 
+static std::optional<int> compact_battle_boss_hp(const cv::Mat& image)
+{
+    // The compact theme draws a six-pixel orange fill over a recessed track
+    // with two lighter rails. Ordinary and preparation HUDs lack this track.
+    constexpr int left = 573, width = 177;
+    const auto filled_pixel = [](const cv::Vec3b& pixel) {
+        return pixel[2] >= 180 && pixel[2] - pixel[1] >= 115 && pixel[1] - pixel[0] >= 22;
+    };
+    const auto rail_pixel = [](const cv::Vec3b& pixel) {
+        return pixel[2] >= 70 && pixel[2] <= 105 && pixel[1] >= 24 && pixel[1] <= 43 && pixel[0] >= 10 &&
+               pixel[0] <= 27;
+    };
+    const auto track_pixel = [](const cv::Vec3b& pixel) {
+        return pixel[2] >= 40 && pixel[2] <= 60 && pixel[1] >= 14 && pixel[1] <= 30 && pixel[0] >= 8 && pixel[0] <= 25;
+    };
+    int filled = 0, track_start = width;
+    for (int i = 0; i < width; ++i) {
+        const int x = left + i;
+        const auto& top = image.at<cv::Vec3b>(30, x);
+        const auto& upper_middle = image.at<cv::Vec3b>(32, x);
+        const auto& lower_middle = image.at<cv::Vec3b>(34, x);
+        const auto& bottom = image.at<cv::Vec3b>(35, x);
+        if (filled_pixel(top) && filled_pixel(upper_middle) && filled_pixel(lower_middle) && filled_pixel(bottom)) {
+            if (i != filled) {
+                return std::nullopt;
+            }
+            ++filled;
+        }
+        else if (rail_pixel(top) && track_pixel(upper_middle) && track_pixel(lower_middle) && rail_pixel(bottom)) {
+            track_start = std::min(i, track_start);
+        }
+        else if (track_start != width) {
+            return std::nullopt;
+        }
+    }
+    if (filled < 8 || track_start - filled > 3) {
+        return std::nullopt;
+    }
+    return (filled * 100 + width / 2) / width;
+}
+
 std::optional<int> asst::spa::battle_boss_hp_bar_fill_percent(const cv::Mat& image)
 {
     if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720)) {
@@ -785,7 +1099,7 @@ std::optional<int> asst::spa::battle_boss_hp_bar_fill_percent(const cv::Mat& ima
         footer += pink(image.at<cv::Vec3b>(56, x), 105);
     }
     if (right_edge < 28 || footer < 135) {
-        return std::nullopt;
+        return compact_battle_boss_hp(image);
     }
     constexpr int left = 597, width = 170;
     std::array<bool, width> dark {};
@@ -815,6 +1129,39 @@ std::optional<int> asst::spa::battle_boss_hp_bar_fill_percent(const cv::Mat& ima
         return std::nullopt;
     }
     return (filled * 100 + width / 2) / width;
+}
+
+std::optional<cv::Rect> asst::spa::pending_defence_loss_digits(const cv::Mat& image)
+{
+    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720)) {
+        return std::nullopt;
+    }
+    // A white minus and digits sit on the red glow to the right of the
+    // blue defence-life counter. OCR only the digits, excluding that counter.
+    const cv::Rect roi(822, 18, 86, 33);
+    cv::Mat red, white, labels, stats, centers;
+    cv::inRange(image(roi), cv::Scalar(0, 0, 145), cv::Scalar(125, 125, 255), red);
+    if (cv::countNonZero(red) < 35) {
+        return std::nullopt;
+    }
+    cv::inRange(image(roi), cv::Scalar(160, 160, 185), cv::Scalar(255, 255, 255), white);
+    const int count = cv::connectedComponentsWithStats(white, labels, stats, centers, 8);
+    for (int index = 1; index < count; ++index) {
+        const auto* sign = stats.ptr<int>(index);
+        const int x = sign[cv::CC_STAT_LEFT], y = sign[cv::CC_STAT_TOP];
+        const int width = sign[cv::CC_STAT_WIDTH], height = sign[cv::CC_STAT_HEIGHT];
+        if (x > 45 || y < 11 || y > 18 || width < 5 || width > 12 || height > 4 || sign[cv::CC_STAT_AREA] < 8) {
+            continue;
+        }
+        const int start = x + width + 1;
+        const auto digits = cv::boundingRect(white(cv::Rect(start, 4, roi.width - start, 24)));
+        if (digits.width < 3 || digits.width > 39 || digits.height < 8 || digits.height > 19 || digits.x > 7 ||
+            std::abs(digits.y + 4 + digits.height / 2 - y) > 4) {
+            continue;
+        }
+        return cv::Rect(roi.x + start + digits.x - 2, roi.y + digits.y + 2, digits.width + 4, digits.height + 4);
+    }
+    return std::nullopt;
 }
 
 std::optional<cv::Rect> asst::spa::preparation_boss_health_bar(const cv::Mat& image)
@@ -1339,6 +1686,108 @@ std::optional<cv::Point2f> asst::spa::project_supported_point(const CameraProjec
 }
 
 std::optional<cv::Point>
+    asst::spa::held_beacon_recipient_contact(const cv::Mat& before, const cv::Mat& held, cv::Point anchor)
+{
+    if (before.size() != cv::Size(1280, 720) || before.type() != CV_8UC3 || held.size() != before.size() ||
+        held.type() != CV_8UC3 || anchor.x < 140 || anchor.x >= 1000 || anchor.y != 450) {
+        return std::nullopt;
+    }
+    const auto centres = bench_source_centres(before, true);
+    if (std::ranges::count_if(centres, [&](auto p) { return std::abs(p.x - anchor.x) <= 4; }) != 1) {
+        return std::nullopt;
+    }
+    const auto fit = estimate_camera_projection(before, held, true);
+    if (!fit.estimated) {
+        return std::nullopt;
+    }
+
+    // The bench is outside the map's support hull in the held view. Use the
+    // camera fit only to normalize the search. Resolve the actual sprite
+    // locally and compare the same template at the other occupied slots.
+    cv::Mat aligned;
+    cv::warpPerspective(held, aligned, fit.matrix, before.size(), cv::INTER_LINEAR | cv::WARP_INVERSE_MAP);
+    const auto match_body = [&](int top, int x_radius = 12, int y_radius = 15) -> std::optional<cv::Point> {
+        const cv::Rect body(anchor.x - 15, top, 30, 19);
+        cv::Mat reference;
+        cv::GaussianBlur(before(body), reference, cv::Size(3, 3), 0);
+        cv::Scalar mean, deviation;
+        cv::meanStdDev(reference, mean, deviation);
+        if (std::max({ deviation[0], deviation[1], deviation[2] }) < 15) {
+            return std::nullopt;
+        }
+        double target_score = -1, other_score = -1;
+        cv::Point correction;
+        for (const auto centre : centres) {
+            const bool target = std::abs(centre.x - anchor.x) <= 4;
+            const int search_x = target ? anchor.x : centre.x;
+            const cv::Rect search(
+                search_x - 15 - x_radius,
+                body.y - y_radius,
+                body.width + 2 * x_radius,
+                body.height + 2 * y_radius);
+            cv::Mat view, scores;
+            cv::GaussianBlur(aligned(search), view, cv::Size(3, 3), 0);
+            cv::matchTemplate(view, reference, scores, cv::TM_CCOEFF_NORMED);
+            double score = 0;
+            cv::Point match;
+            cv::minMaxLoc(scores, nullptr, &score, nullptr, &match);
+            if (target) {
+                target_score = score;
+                correction = match - cv::Point(x_radius, y_radius);
+            }
+            else {
+                other_score = std::max(other_score, score);
+            }
+        }
+        return target_score >= .75 && target_score - other_score >= .16 ? std::optional(correction) : std::nullopt;
+    };
+    auto correction = match_body(454);
+    if (!correction) {
+        // The held panel can partly obscure a lower-body pose. Require two
+        // non-overlapping sprite bands to agree on the same displacement.
+        const auto matching_bands = [&](int x_radius, int y_radius) -> std::optional<cv::Point> {
+            const auto upper = match_body(426, x_radius, y_radius);
+            const auto middle = match_body(446, x_radius, y_radius);
+            return upper && middle && cv::norm(*upper - *middle) <= 4 ? middle : std::nullopt;
+        };
+        correction = matching_bands(12, 15);
+        if (!correction && std::ranges::none_of(centres, [&](const auto& centre) {
+                const int distance = std::abs(centre.x - anchor.x);
+                return distance > 4 && distance <= 2 * 24 + 30;
+            })) {
+            // A map homography can miss the rightmost bench slot after zooming.
+            // Widen only when the sprite search windows stay clear of adjacent slots.
+            correction = matching_bands(24, 20);
+        }
+        if (!correction) {
+            return std::nullopt;
+        }
+    }
+    std::vector<cv::Point2f> projected;
+    cv::perspectiveTransform(
+        std::vector<cv::Point2f> { cv::Point2f(anchor + cv::Point(0, 30) + *correction) },
+        projected,
+        fit.matrix);
+    const auto point = projected.front();
+    if (!std::isfinite(point.x) || !std::isfinite(point.y) || point.x < 140 || point.x >= 1080 || point.y < 565 ||
+        point.y > 625) {
+        return std::nullopt;
+    }
+    const cv::Point target(cvRound(point.x), cvRound(point.y));
+    // Eligible bench slots gain a cyan floor below the actor. The equipment
+    // side panel dims this tint on the left, where brightness alone fails.
+    const cv::Rect floor(target.x - 22, target.y + 22, 44, 12);
+    int eligible_pixels = 0;
+    for (int row = floor.y; row < floor.br().y; ++row) {
+        for (int col = floor.x; col < floor.br().x; ++col) {
+            const auto pixel = held.at<cv::Vec3b>(row, col);
+            eligible_pixels += pixel[1] - pixel[2] >= 16 && pixel[0] - pixel[2] >= 12;
+        }
+    }
+    return eligible_pixels * 5 >= floor.area() * 3 ? std::optional(target) : std::nullopt;
+}
+
+std::optional<cv::Point>
     asst::spa::registered_deployment_pose(const cv::Mat& held, const cv::Mat& collapsed, cv::Point held_target)
 {
     return registered_deployment_pose(estimate_camera_projection(held, collapsed, true), held_target);
@@ -1523,6 +1972,57 @@ std::optional<cv::Mat>
     return registered_grid_projection(estimate_camera_projection(before, after, true), grid_to_before);
 }
 
+static std::optional<std::vector<cv::Point>> register_held_peers(
+    const asst::spa::CameraProjection& fit,
+    std::vector<cv::Point> peers,
+    const cv::Mat& grid_to_before)
+{
+    using namespace asst::spa;
+    if (auto projected = registered_field_points(fit, peers, FieldView::Held)) {
+        return projected;
+    }
+    if (peers.size() < 3 || fit.inliers < 100 || fit.inliers < .9 * fit.matches || fit.median_error > .75) {
+        return std::nullopt;
+    }
+    // The held detail panel can trim the feature hull by a few pixels at
+    // an occupied tile. Preserve one verified peer on a nearly fixed camera.
+    const auto boundary = std::find_if(peers.begin(), peers.end(), [&](const auto point) {
+        return cv::pointPolygonTest(fit.source_hull, point, false) < 0;
+    });
+    if (boundary == peers.end() || cv::pointPolygonTest(fit.source_hull, *boundary, true) < -4 ||
+        !cv::Rect(120, 100, 1060, 470).contains(*boundary)) {
+        return std::nullopt;
+    }
+    const cv::Point boundary_peer = *boundary;
+    const auto index = boundary - peers.begin();
+    std::vector<cv::Point2f> boundary_cell, camera_points;
+    cv::perspectiveTransform(
+        std::vector<cv::Point2f> { cv::Point2f(boundary_peer) },
+        boundary_cell,
+        grid_to_before.inv());
+    const auto cell = boundary_cell.front();
+    if (!std::isfinite(cell.x) || !std::isfinite(cell.y) || cell.x < -.18F || cell.x > 10.18F || cell.y < -.18F ||
+        cell.y > 4.18F || std::abs(cell.x - std::round(cell.x)) > .18F ||
+        std::abs(cell.y - std::round(cell.y)) > .18F) {
+        return std::nullopt;
+    }
+    const std::vector<cv::Point2f> original(peers.begin(), peers.end());
+    cv::perspectiveTransform(original, camera_points, fit.matrix);
+    if (!std::equal(original.begin(), original.end(), camera_points.begin(), [](auto before, auto after) {
+            return cv::norm(before - after) <= 2;
+        })) {
+        return std::nullopt;
+    }
+    peers.erase(boundary);
+    auto projected = registered_field_points(fit, peers, FieldView::Held);
+    if (!projected ||
+        std::ranges::any_of(*projected, [&](auto point) { return cv::norm(point - boundary_peer) < 20; })) {
+        return std::nullopt;
+    }
+    projected->insert(projected->begin() + index, boundary_peer);
+    return projected;
+}
+
 std::optional<std::vector<cv::Point>> asst::spa::registered_held_field_points(
     const cv::Mat& before,
     const cv::Mat& held,
@@ -1552,7 +2052,7 @@ std::optional<std::vector<cv::Point>> asst::spa::registered_held_field_points(
     }
     auto peers = points;
     peers.erase(peers.begin() + static_cast<std::ptrdiff_t>(held_source));
-    const auto projected = registered_field_points(fit, peers, FieldView::Held);
+    const auto projected = register_held_peers(fit, std::move(peers), grid_to_before);
     if (!projected) {
         return std::nullopt;
     }
@@ -1674,8 +2174,11 @@ std::optional<cv::Point>
             const auto camera_shift = cv::norm(projected.front() - receiver);
             const auto foot_error = cv::norm(projected.front() - cv::Point2f(placement_foot));
             const bool near_registered_terrain = hull_distance >= -24 && camera_shift <= 8 && foot_error <= 18;
-            // A tightly registered stationary scene can bridge roughly one tile of occlusion.
-            const bool stationary_camera = strong_fit && camera_shift <= 2 && foot_error <= 12;
+            // The blue-gate diamond foot was 14 px from its verified receiver, 53 px outside the feature hull.
+            // Keep a tighter tolerance when extrapolating farther from visible terrain.
+            const double stationary_foot_tolerance = hull_distance >= -60 ? 16 : 12;
+            const bool stationary_camera =
+                strong_fit && camera_shift <= 2 && foot_error <= stationary_foot_tolerance;
             if (near_registered_terrain || stationary_camera) {
                 return center;
             }
@@ -1729,7 +2232,7 @@ static std::optional<cv::Point> registered_replacement_preview(
     const asst::spa::CameraProjection& projection,
     const asst::spa::RegisteredReplacementReceiver& receiver)
 {
-    const auto& [cell, grid_to_before] = receiver;
+    const auto& [cell, grid_to_before, operator_swap] = receiver;
     if (asst::spa::registered_replacement_cell(grid_to_before, recipient) != cell) {
         return std::nullopt;
     }
@@ -1746,16 +2249,18 @@ static std::optional<cv::Point> registered_replacement_preview(
     constexpr double scale = (sample_size - 1) / (2 * radius);
     const cv::Mat grid_to_patch =
         (cv::Mat_<double>(3, 3) << scale, 0, scale * (radius - cell.x), 0, scale, scale * (radius - cell.y), 0, 0, 1);
-    const auto green_cell = [&](const cv::Mat& image, const cv::Mat& image_to_grid) {
-        cv::Mat patch, hsv, mask;
+    const auto cell_pixels = [&](const cv::Mat& image, const cv::Mat& image_to_grid) {
+        cv::Mat patch;
         cv::warpPerspective(image, patch, grid_to_patch * image_to_grid, { sample_size, sample_size });
-        cv::cvtColor(patch, hsv, cv::COLOR_BGR2HSV);
-        cv::inRange(hsv, cv::Scalar(35, 80, 90), cv::Scalar(85, 255, 255), mask);
-        return mask;
+        return patch;
     };
-    const auto previous = green_cell(before, before_to_grid);
-    const auto current = green_cell(held, grid_to_held->inv());
-    cv::Mat added;
+    const auto before_pixels = cell_pixels(before, before_to_grid);
+    const auto held_pixels = cell_pixels(held, grid_to_held->inv());
+    cv::Mat before_hsv, held_hsv, previous, current, added;
+    cv::cvtColor(before_pixels, before_hsv, cv::COLOR_BGR2HSV);
+    cv::cvtColor(held_pixels, held_hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(before_hsv, cv::Scalar(35, 80, 90), cv::Scalar(85, 255, 255), previous);
+    cv::inRange(held_hsv, cv::Scalar(35, 80, 90), cv::Scalar(85, 255, 255), current);
     cv::bitwise_and(current, ~previous, added);
     const auto side_supported = [](const cv::Mat& side) {
         int rows = 0;
@@ -1764,9 +2269,54 @@ static std::optional<cv::Point> registered_replacement_preview(
         }
         return cv::countNonZero(side) >= 80 && rows >= 6;
     };
-    if (cv::countNonZero(added) < 400 || !side_supported(added.colRange(0, 32)) ||
-        !side_supported(added.colRange(48, sample_size))) {
-        return std::nullopt;
+    const auto left = added.colRange(0, 32);
+    const auto right = added.colRange(48, sample_size);
+    const int added_pixels = cv::countNonZero(added);
+    if (added_pixels < 400 || !side_supported(left) || !side_supported(right)) {
+        if (!operator_swap || projection.inliers < 100 || projection.inliers < .9 * projection.matches) {
+            return std::nullopt;
+        }
+        // A verified field operator can cover almost an entire side of the
+        // overlay. Require both ends of the same tile's front edge to light.
+        constexpr int front_start = 54;
+        const int left_front = cv::countNonZero(left.rowRange(front_start, sample_size));
+        const int right_front = cv::countNonZero(right.rowRange(front_start, sample_size));
+        const auto& exposed = left_front >= right_front ? left : right;
+        const auto& obscured = left_front >= right_front ? right : left;
+        int paired_rows = 0;
+        for (int row = front_start; row < sample_size; ++row) {
+            paired_rows += cv::countNonZero(exposed.row(row)) >= 8 && cv::countNonZero(obscured.row(row)) >= 2;
+        }
+        const bool front_edge_supported = added_pixels >= 400 && std::max(left_front, right_front) >= 340 &&
+                                          std::min(left_front, right_front) >= 32 && paired_rows >= 9;
+        if (!front_edge_supported) {
+            if (projection.median_error > .5) {
+                return std::nullopt;
+            }
+            // On dark terrain the overlay can tint already-green surfaces
+            // without producing enough newly saturated pixels. Compare the
+            // green-red difference on both halves of the same registered tile.
+            int left_pixels = 0, right_pixels = 0, shared_rows = 0;
+            for (int row = 30; row < 70; ++row) {
+                int left_row = 0, right_row = 0;
+                for (int col = 0; col < sample_size; ++col) {
+                    const auto previous_color = before_pixels.at<cv::Vec3b>(row, col);
+                    const auto held_color = held_pixels.at<cv::Vec3b>(row, col);
+                    const auto hue = held_hsv.at<cv::Vec3b>(row, col)[0];
+                    const int tint = (held_color[1] - held_color[2]) - (previous_color[1] - previous_color[2]);
+                    if (hue >= 35 && hue <= 85 && held_color[1] >= 50 && tint >= 18) {
+                        left_row += col < 32;
+                        right_row += col >= 48;
+                    }
+                }
+                left_pixels += left_row;
+                right_pixels += right_row;
+                shared_rows += left_row >= 5 && right_row >= 3;
+            }
+            if (left_pixels < 240 || right_pixels < 240 || shared_rows < 14) {
+                return std::nullopt;
+            }
+        }
     }
     // The green evidence was registered to the logical tile. Return that
     // same tile's projected centre, rather than the shifted portrait foot.
@@ -1829,6 +2379,7 @@ asst::spa::EquipmentPreviewEvidence asst::spa::equipment_target_preview(
         (roi & cv::Rect(0, 0, held.cols, held.rows)) != roi) {
         return result;
     }
+    result.target_compared = true;
     cv::Mat warped, before_hsv, held_hsv, before_green, held_green, added;
     cv::warpPerspective(before, warped, projection.matrix, held.size());
     cv::cvtColor(warped(roi), before_hsv, cv::COLOR_BGR2HSV);
@@ -2184,9 +2735,10 @@ std::optional<cv::Point> asst::spa::direction_selection_center(const cv::Mat& im
     cv::cvtColor(image, hsv, cv::COLOR_BGR2HSV);
     cv::inRange(hsv, cv::Scalar(0, 0, 180), cv::Scalar(180, 65, 255), mask);
     mask(cv::Rect(0, 0, 1280, 60)).setTo(0);
-    // A lower-left placement can have its left vertex near x=320 even when
-    // its center is on the board. Keep the entire outline for the diagonal fit.
-    mask(cv::Rect(0, 0, 280, 720)).setTo(0);
+    // A placement beside the blue gate can have a vertex near x=230.
+    // Keep its outline and verify the cancel control before using a contour that overlaps the left panel.
+    constexpr int left_panel_edge = 280;
+    mask(cv::Rect(0, 0, 220, 720)).setTo(0);
     std::vector<std::vector<cv::Point>> contours;
     cv::findContours(mask, contours, cv::RETR_LIST, cv::CHAIN_APPROX_SIMPLE);
     std::vector<std::pair<cv::Point2f, double>> diamond_candidates;
@@ -2218,6 +2770,10 @@ std::optional<cv::Point> asst::spa::direction_selection_center(const cv::Mat& im
         // A legal right-hand road tile has an observed diamond centre near
         // x=1000; the old board-width bound rejected the valid control.
         if (center.x < 450 || center.x >= 1230 || center.y < 140 || center.y >= 650) {
+            continue;
+        }
+        if (cv::boundingRect(corners).x < left_panel_edge &&
+            !direction_cancel_target(image, cv::Point(cvRound(center.x), cvRound(center.y)))) {
             continue;
         }
         diamond_candidates.emplace_back(cv::Point2f(static_cast<float>(center.x), static_cast<float>(center.y)), area);
@@ -2293,70 +2849,96 @@ std::optional<char> asst::spa::deployed_facing(const cv::Mat& image, cv::Point f
         cv::Mat hsv, mask;
         cv::cvtColor(image(patch), hsv, cv::COLOR_BGR2HSV);
         cv::inRange(hsv, cv::Scalar(8, 160, 160), cv::Scalar(35, 255, 255), mask);
-        std::vector<std::vector<cv::Point>> contours;
-        cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
-        std::optional<char> result;
-        for (const auto& contour : contours) {
-            const auto area = cv::contourArea(contour);
-            const auto bounds = cv::boundingRect(contour);
-            if (area < 45 || area > 450 || bounds.width < 8 || bounds.height < 8 || bounds.width > 40 ||
-                bounds.height > 40 || contour.size() < 4) {
-                continue;
+        std::vector<cv::Rect> border_components;
+        for (const bool repairing_border : { false, true }) {
+            if (repairing_border) {
+                if (border_components.empty()) {
+                    break;
+                }
+                // An orange ground border can join an otherwise readable chevron.
+                // Remove thin connections and recheck only the rejected components.
+                const auto kernel = cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(3, 3));
+                cv::morphologyEx(mask, mask, cv::MORPH_OPEN, kernel);
             }
-            const auto moments = cv::moments(contour);
-            if (std::abs(moments.m00) < 1e-6) {
-                continue;
-            }
-            const cv::Point2d offset(moments.m10 / moments.m00 - 50, moments.m01 / moments.m00 - 50);
-            if (offset.dot(offset) < 100 || offset.dot(offset) > 2025) {
-                continue;
-            }
-            std::vector<int> hull;
-            std::vector<cv::Vec4i> defects;
-            cv::convexHull(contour, hull, false, false);
-            if (hull.size() < 3 || hull.size() == contour.size()) {
-                continue;
-            }
-            cv::convexityDefects(contour, hull, defects);
-            std::optional<char> component_direction;
-            double best_score = 0;
-            for (const auto& defect : defects) {
-                const cv::Point2d a(contour[defect[0]]), b(contour[defect[1]]), notch(contour[defect[2]]);
-                const auto edge = b - a;
-                const double length = cv::norm(edge);
-                const double depth = defect[3] / 256.0;
-                if (length < 12 || length > 45 || depth < 1.8 || depth > 0.45 * length) {
+            std::vector<std::vector<cv::Point>> contours;
+            cv::findContours(mask, contours, cv::RETR_EXTERNAL, cv::CHAIN_APPROX_SIMPLE);
+            std::optional<char> result;
+            for (const auto& contour : contours) {
+                const auto area = cv::contourArea(contour);
+                const auto bounds = cv::boundingRect(contour);
+                const int long_side = std::max(bounds.width, bounds.height);
+                const int short_side = std::min(bounds.width, bounds.height);
+                if (!repairing_border && area >= 45 && area <= 450 && long_side > 40 && short_side <= 40 &&
+                    long_side >= 2 * short_side) {
+                    border_components.push_back(bounds);
+                }
+                if (repairing_border && std::ranges::none_of(border_components, [&](const auto& component) {
+                        return (bounds & component) == bounds;
+                    })) {
                     continue;
                 }
-                // A chevron's inward notch points along the normal to its open hull edge.
-                // This does not assume an exact operator foot pixel or a symmetric visible marker.
-                cv::Point2d direction(edge.y, -edge.x);
-                if (direction.dot(notch - (a + b) * 0.5) < 0) {
-                    direction *= -1;
-                }
-                if (direction.dot(offset) < 5 * length) {
+                if (area < 45 || area > 450 || bounds.width < 8 || bounds.height < 8 || bounds.width > 40 ||
+                    bounds.height > 40 || contour.size() < 4) {
                     continue;
                 }
-                std::optional<char> facing;
-                if (std::abs(direction.x) > 1.5 * std::abs(direction.y)) {
-                    facing = direction.x > 0 ? 'E' : 'W';
+                const auto moments = cv::moments(contour);
+                if (std::abs(moments.m00) < 1e-6) {
+                    continue;
                 }
-                else if (std::abs(direction.y) > 1.5 * std::abs(direction.x)) {
-                    facing = direction.y > 0 ? 'S' : 'N';
+                const cv::Point2d offset(moments.m10 / moments.m00 - 50, moments.m01 / moments.m00 - 50);
+                if (offset.dot(offset) < 100 || offset.dot(offset) > 2025) {
+                    continue;
                 }
-                if (facing && depth * length > best_score) {
-                    best_score = depth * length;
-                    component_direction = facing;
+                std::vector<int> hull;
+                std::vector<cv::Vec4i> defects;
+                cv::convexHull(contour, hull, false, false);
+                if (hull.size() < 3 || hull.size() == contour.size()) {
+                    continue;
+                }
+                cv::convexityDefects(contour, hull, defects);
+                std::optional<char> component_direction;
+                double best_score = 0;
+                for (const auto& defect : defects) {
+                    const cv::Point2d a(contour[defect[0]]), b(contour[defect[1]]), notch(contour[defect[2]]);
+                    const auto edge = b - a;
+                    const double length = cv::norm(edge);
+                    const double depth = defect[3] / 256.0;
+                    if (length < 12 || length > 45 || depth < 1.8 || depth > 0.45 * length) {
+                        continue;
+                    }
+                    // A chevron's inward notch points along the normal to its open hull edge.
+                    // This does not assume an exact operator foot pixel or a symmetric visible marker.
+                    cv::Point2d direction(edge.y, -edge.x);
+                    if (direction.dot(notch - (a + b) * 0.5) < 0) {
+                        direction *= -1;
+                    }
+                    if (direction.dot(offset) < 5 * length) {
+                        continue;
+                    }
+                    std::optional<char> facing;
+                    if (std::abs(direction.x) > 1.5 * std::abs(direction.y)) {
+                        facing = direction.x > 0 ? 'E' : 'W';
+                    }
+                    else if (std::abs(direction.y) > 1.5 * std::abs(direction.x)) {
+                        facing = direction.y > 0 ? 'S' : 'N';
+                    }
+                    if (facing && depth * length > best_score) {
+                        best_score = depth * length;
+                        component_direction = facing;
+                    }
+                }
+                if (component_direction) {
+                    if (result && result != component_direction) {
+                        return std::nullopt;
+                    }
+                    result = component_direction;
                 }
             }
-            if (component_direction) {
-                if (result && result != component_direction) {
-                    return std::nullopt;
-                }
-                result = component_direction;
+            if (result) {
+                return result;
             }
         }
-        return result;
+        return std::nullopt;
     }
     catch (const cv::Exception& error) {
         LogWarn << "SPA facing probe ignored OpenCV exception" << error.what();

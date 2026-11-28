@@ -55,6 +55,39 @@ inline PrimaryDamageBonuses
     return {};
 }
 
+// bondeffect_victoria grants the outgoing multiplier once per equipped
+// member. At six distinct members every item contributes at least +40% attack.
+// The equipment ledger does not preserve whether a confirmed item is advanced.
+inline PrimaryDamageBonuses season_victoria_damage_bonuses(int layers, int verified_members, int confirmed_items)
+{
+    if (layers < 0 || layers > 999 || verified_members < 3 || verified_members > 8 || confirmed_items < 1 ||
+        confirmed_items > 6) {
+        return {};
+    }
+    return { .attack_basis_points = verified_members >= 6 ? 4000 * confirmed_items : 0,
+             .outgoing_damage_basis_points = 2500 + 80 * layers };
+}
+
+inline PrimaryDamageBonuses season_lineup_primary_damage_bonuses(
+    std::string_view pact,
+    int layers,
+    int verified_members,
+    bool recipient_verified_on_field,
+    bool incoming_native_member,
+    int confirmed_items = 0,
+    int verified_opening_deployments = 0)
+{
+    if (verified_members < 3 || (!recipient_verified_on_field && !incoming_native_member)) {
+        return {};
+    }
+    if (pact == "维多利亚") {
+        // Item-dependent Victoria effects require the actual recipient ledger.
+        return recipient_verified_on_field ? season_victoria_damage_bonuses(layers, verified_members, confirmed_items)
+                                           : PrimaryDamageBonuses {};
+    }
+    return season_primary_damage_bonuses(pact, layers, verified_opening_deployments);
+}
+
 // Estimate basic attack output before enemy mitigation or conditional effects.
 // This season's garrison base attack speed is 100 in both forms.
 inline int season_basic_attack_weight(

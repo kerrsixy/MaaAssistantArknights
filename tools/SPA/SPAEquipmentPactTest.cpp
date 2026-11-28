@@ -80,10 +80,15 @@ int main()
     boss_gear.record_purchase("伊比利亚骨刺刀");
     boss_gear.record_purchase("炎国短刀");
     boss_gear.record_purchase("伊比利亚骨刺刀");
+    boss_gear.record_purchase("盟约之币");
+    assert(!boss_gear.has_unassigned_purchase("盟约之币"));
+    assert(boss_gear.has_unassigned_purchase("伊比利亚骨刺刀"));
     assert(boss_gear.within_attempt_budget(true));
     assert(boss_gear.record_assignment("伊比利亚骨刺刀", true, false, true));
+    assert(boss_gear.has_unassigned_purchase("伊比利亚骨刺刀"));
     assert(boss_gear.may_try("伊比利亚骨刺刀"));
     assert(!boss_gear.record_assignment("伊比利亚骨刺刀", true, false, true));
+    assert(!boss_gear.has_unassigned_purchase("伊比利亚骨刺刀"));
     assert(!boss_gear.record_assignment("炎国短刀", true, false, true));
     assert(boss_gear.within_attempt_budget(true));
 
@@ -92,6 +97,7 @@ int main()
     boss_gear.record_purchase("伊比利亚骨刺刀");
     boss_gear.record_purchase("伊比利亚骨刺刀");
     assert(!boss_gear.record_assignment("伊比利亚骨刺刀", false, true, true));
+    assert(!boss_gear.has_unassigned_purchase("伊比利亚骨刺刀"));
     assert(!boss_gear.may_try("伊比利亚骨刺刀"));
     assert(!boss_gear.record_assignment("谢拉格不融冰", false, false, true));
     assert(!boss_gear.within_attempt_budget(true));
@@ -133,6 +139,18 @@ int main()
     const asst::spa::EquipmentRecipient caster { .name = "异客", .slots_known = true, .attacks = true };
     const std::vector team { cat, caster };
     const std::vector<std::string> coats { "雪祀之衣" };
+    // N12 R2: the one-coin coat could be assigned only after Click joined.
+    const asst::spa::EquipmentRecipient mousse { .name = "慕斯",
+                                                 .slots_known = true,
+                                                 .frontline = true,
+                                                 .attacks = true };
+    const asst::spa::EquipmentRecipient frostleaf { .name = "霜叶",
+                                                    .slots_known = true,
+                                                    .frontline = true,
+                                                    .attacks = true };
+    const asst::spa::EquipmentRecipient click { .name = "卡达", .slots_known = true, .attacks = true };
+    assert(!asst::spa::choose_equipment_assignment({}, coats, { mousse, frostleaf }).found);
+    assert(asst::spa::choose_equipment_assignment({}, coats, { mousse, frostleaf, click }).recipient == click.name);
     const std::multimap<std::string, std::pair<int, int>> poses { { cat.name, { 881, 300 } },
                                                                 { caster.name, { 721, 368 } } };
     blocked_gear.begin_round(9);
@@ -144,7 +162,9 @@ int main()
            caster.name);
     blocked_gear.begin_round(10);
     blocked_gear.observe_field("m04", poses);
-    assert(blocked_gear.rejected_pairs().contains({ coats.front(), cat.name }));
+    assert(blocked_gear.rejected_pairs().empty());
+    assert(asst::spa::choose_equipment_assignment({}, coats, team, blocked_gear.rejected_pairs()).recipient ==
+           cat.name);
     assert(!blocked_gear.record_assignment(coats.front(), false, true, false, caster.name));
     assert(!blocked_gear.may_try(coats.front()) &&
            !blocked_gear.rejected_pairs().contains({ coats.front(), caster.name }));

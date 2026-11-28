@@ -130,4 +130,14 @@ int main()
                                            PromotionConsumableTiming::OnEquip,
                                            1 };
     assert(!direct_promotion_form_transition(phone, 4, 5, true, true, true, 1, 0));
+
+    // N12 R12 Jessica retains her hammer after the projection disappears.
+    const std::vector<std::string> hammer { "加速维式重锤" };
+    const std::vector<std::string> delayed_items { "加速维式重锤", "博士投影" };
+    assert(direct_promotion_equipment_matches(delayed_items, hammer, "博士投影"));
+    assert(direct_promotion_equipment_matches(hammer, hammer, "博士投影"));
+    assert(direct_promotion_equipment_matches({ "博士投影" }, std::vector<std::string> {}, "博士投影"));
+    assert(!direct_promotion_equipment_matches(delayed_items, std::nullopt, "博士投影"));
+    assert(!direct_promotion_equipment_matches(delayed_items, delayed_items, "博士投影"));
+    assert(!direct_promotion_equipment_matches(delayed_items, std::vector<std::string> {}, "博士投影"));
 }

@@ -1,12 +1,24 @@
 #pragma once
 #include "SPAAcquisition.h"
 #include <algorithm>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
 
 namespace asst::spa
 {
+// A single historical tile is worth probing again after the reward shop
+// closes. Its presence in this result does not verify the tile or its facing.
+inline std::optional<std::pair<int, int>>
+    unique_promoted_field_candidate(const OperatorFormCounts& counts, const std::vector<std::pair<int, int>>& prior)
+{
+    if (counts.initial == 0 && counts.elite == 1 && prior.size() == 1) {
+        return prior.front();
+    }
+    return std::nullopt;
+}
+
 // Each observed point must already have passed a fresh same-name, elite-level,
 // field-control probe and returned to the same collapsed preparation camera.
 // Retaining a verified subset is not a complete census of either form.

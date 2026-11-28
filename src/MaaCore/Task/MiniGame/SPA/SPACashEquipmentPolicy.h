@@ -18,6 +18,25 @@ inline constexpr bool profitable_passbook_purchase(int round, int boss_round, in
     return round >= 1 && boss_round <= 20 && price >= 0 && boss_round - round > price;
 }
 
+inline constexpr bool reserve_passbook_before_upgrade(int round, int boss_round, int funds, int upgrade, int price)
+{
+    return price > 0 && price <= funds && upgrade > 0 && upgrade <= funds && price > funds - upgrade &&
+           profitable_passbook_purchase(round, boss_round, price);
+}
+
+inline constexpr bool private_fund_panel_matches(std::string_view description)
+{
+    return description.find("私募基金") != std::string_view::npos &&
+           description.find("小贾斯汀") != std::string_view::npos &&
+           description.find("随机获得") != std::string_view::npos &&
+           description.find("资金") != std::string_view::npos && description.find("冷却") != std::string_view::npos;
+}
+
+inline constexpr bool private_fund_gain_verified(int before, int after, bool button_ready)
+{
+    return before >= 0 && before <= 999 && after > before && after - before <= 6 && !button_ready;
+}
+
 // Both strings must come from the selected inventory item's same screenshot.
 // The caller owns page/title verification; catalogue text is never live proof.
 struct CashEquipmentPanelEvidence

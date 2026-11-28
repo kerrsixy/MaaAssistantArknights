@@ -64,6 +64,7 @@ struct PlacementMember
     std::string name;
     char facing = '\0';
     bool accepts_direct_healing = true;
+    std::vector<std::string> added_pacts;
 };
 
 inline bool held_cell_has_member(int x, int y, const std::vector<PlacementMember>& placed)
@@ -101,6 +102,7 @@ struct GridPlacementMember
     std::string name;
     char facing = '\0';
     bool accepts_direct_healing = true;
+    std::vector<std::string> added_pacts;
 };
 
 inline bool needs_screened_position(std::string_view name)

@@ -230,8 +230,17 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
     }
     // Use the conservative capture start and leave time to come back to the
     // winning viewport, read its details and confirm before the game assigns a card.
-    const auto inspection_deadline =
-        selection_started + std::chrono::seconds(opening_strategy_inspection_seconds(countdown_seconds));
+    const auto opening_context = m_context_provider ? m_context_provider() : OpeningStrategyContext {};
+    const auto requested_pact = declared_strategy_pact(m_requested_strategy);
+    const bool requested_pact_banned =
+        !requested_pact.empty() &&
+        std::ranges::find(opening_context.disabled_pacts, requested_pact) != opening_context.disabled_pacts.end();
+    const bool requested_mode_available =
+        !m_requested_strategy.empty() && strategy_available_in_mode(m_requested_strategy, opening_context.mode);
+    const bool use_solo_countdown =
+        opening_context.mode == "independent" && requested_mode_available && !requested_pact_banned;
+    const int inspection_seconds = opening_strategy_inspection_seconds(countdown_seconds, use_solo_countdown);
+    const auto inspection_deadline = selection_started + std::chrono::seconds(inspection_seconds);
     bool details_open = std::any_of(recognized->begin(), recognized->end(), [](const auto& text) {
         return text.score >= 0.8 && text.text.find("确认选择") != std::string::npos && text.rect.x >= 970;
     });
@@ -263,7 +272,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                           opening_strategy_cell_selected(frame, Rect(x, y, 125, 128));
                }) == 1;
     };
-    const auto scroll = [&](bool down) {
+    const auto scroll = [&](bool down, bool short_reverse = false) {
         const int x = details_open ? 865 : 1115;
         int duration = down ? 400 : 350;
         if (ctrler()->get_controller_type() == ControllerType::Adb) {
@@ -272,9 +281,14 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                 duration = std::max(1, static_cast<int>(duration / multiplier));
             }
         }
-        const bool moved = down ? ctrler()->swipe(Point(x, 640), Point(x, 315), duration)
-                                : ctrler()->swipe(Point(x, 150), Point(x, 675), duration);
+        const bool moved =
+            down ? ctrler()->swipe(Point(x, 640), Point(x, 315), duration)
+                 : ctrler()->swipe(Point(x, short_reverse ? 315 : 150), Point(x, short_reverse ? 640 : 675), duration);
         return moved && sleep(240);
+    };
+    const auto drag_scrollbar = [&](int from, int to) {
+        const int x = opening_strategy_scrollbar_x(details_open);
+        return ctrler()->swipe(Point(x, from), Point(x, to), 430) && sleep(420);
     };
     const auto viewport_marker = [&](const cv::Mat& frame) {
         cv::Mat marker;
@@ -283,6 +297,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
     };
     int selected_strategy_index = m_strategy_index;
     std::optional<Rect> selected_card;
+    cv::Mat verified_highlight_frame;
     bool specific_selected = false;
     std::string expected_default_identity;
     int inspected_strategy_cards = 0;
@@ -309,17 +324,12 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
     };
     std::map<int, std::pair<std::string, bool>> first_page_observations;
     bool requested_search_fell_back = false;
+    std::string requested_fallback_identity;
     if (!m_requested_strategy.empty()) {
         const auto identities = strategy_identities();
         const auto wanted = std::find_if(identities.begin(), identities.end(), [&](const auto& identity) {
             return identity.band_id == m_requested_strategy;
         });
-        const auto opening_context = m_context_provider ? m_context_provider() : OpeningStrategyContext {};
-        const bool requested_mode_available = strategy_available_in_mode(m_requested_strategy, opening_context.mode);
-        const auto requested_pact = declared_strategy_pact(m_requested_strategy);
-        const bool requested_pact_banned =
-            !requested_pact.empty() &&
-            std::ranges::find(opening_context.disabled_pacts, requested_pact) != opening_context.disabled_pacts.end();
         const bool portrait_available = !m_requested_portrait.empty();
         const auto initial_scrollbar = opening_strategy_scrollbar_center(image, details_open);
         int requested_scrolls = 0;
@@ -331,6 +341,8 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
         const auto deadline = inspection_deadline - std::chrono::seconds(12);
         const int max_viewports = portrait_available ? 12 : 7;
         cv::Mat last_marker;
+        std::optional<int> scrollbar_before_scroll;
+        bool reprobed_after_panel_open = false;
         bool requested_unavailable = false;
         for (int page = 0; wanted != identities.end() && requested_mode_available && !requested_pact_banned &&
                            page < max_viewports && !need_exit() && std::chrono::steady_clock::now() < deadline &&
@@ -338,7 +350,11 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
              ++page) {
             image = ctrler()->get_image();
             const auto marker = viewport_marker(image);
-            if (!last_marker.empty() && cv::norm(marker, last_marker, cv::NORM_L1) / (marker.total() * 3) < 3) {
+            const auto scrollbar = opening_strategy_scrollbar_center(image, details_open);
+            const bool thumb_unchanged =
+                scrollbar && scrollbar_before_scroll && std::abs(*scrollbar - *scrollbar_before_scroll) <= 2;
+            if (thumb_unchanged ||
+                (!last_marker.empty() && cv::norm(marker, last_marker, cv::NORM_L1) / (marker.total() * 3) < 3)) {
                 break;
             }
             auto rows = opening_strategy_rows(image, edge, details_open);
@@ -347,8 +363,10 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
             }
             const int slots = rows.empty() ? 16 : std::min(16, static_cast<int>(rows.size()) * 4);
             auto probes = opening_strategy_probe_order(slots, page == 0 ? catalogue_hint : -1);
+            const bool panel_was_open = details_open;
             if (portrait_available) {
                 std::vector<std::pair<double, int>> matches;
+                double best_portrait_score = 0;
                 for (const int index : probes) {
                     const auto slot = slot_at(index, rows, details_open);
                     if (slot.height < 116) {
@@ -356,6 +374,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                     }
                     const auto portrait = strategy_portrait(image, cv::Rect(slot.x - 1, slot.y, 128, 128));
                     const double score = strategy_portrait_similarity(m_requested_portrait, portrait);
+                    best_portrait_score = std::max(best_portrait_score, score);
                     if (score >= StrategyPortraitHintThreshold) {
                         matches.emplace_back(score, index);
                     }
@@ -365,9 +384,28 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                 for (std::size_t i = 0; i < std::min<std::size_t>(2, matches.size()); ++i) {
                     probes.push_back(matches[i].second);
                 }
+                // Portraits can look different between the report and opening
+                // grid. Give the first-page catalogue hint one OCR-verified
+                // probe before scrolling past a requested card.
+                if (probes.empty() && page == 0 && catalogue_hint >= 0 && catalogue_hint < slots) {
+                    probes.push_back(catalogue_hint);
+                }
+                const bool frame_saved =
+                    save_evidence(image, utils::path("debug/SPA/strategy_requested_viewport"), false);
+                auto viewport = basic_info_with_what("SPAStrategyRequestedViewport");
+                viewport["details"] =
+                    json::object { { "requested_strategy", m_requested_strategy },
+                                   { "viewport", page },
+                                   { "scrollbar_center", scrollbar.value_or(-1) },
+                                   { "reobserved_after_panel_open", reprobed_after_panel_open && last_marker.empty() },
+                                   { "rows", rows },
+                                   { "candidate_slots", probes },
+                                   { "best_portrait_score", best_portrait_score },
+                                   { "frame_saved", frame_saved } };
+                callback(AsstMsg::SubTaskExtraInfo, viewport);
             }
             for (const int index : probes) {
-                if (need_exit() || std::chrono::steady_clock::now() >= deadline) {
+                if (details_open != panel_was_open || need_exit() || std::chrono::steady_clock::now() >= deadline) {
                     break;
                 }
                 const auto slot = slot_at(index, rows, details_open);
@@ -403,6 +441,15 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                     }
                 }
                 const auto selected_slot = slot_at(index, rows, details_open);
+                if (portrait_available && observed_identity && !identity) {
+                    auto mismatch = basic_info_with_what("SPAStrategyRequestedPortraitMismatch");
+                    mismatch["details"] = json::object { { "requested_strategy", m_requested_strategy },
+                                                         { "observed_strategy", observed_identity->band_id },
+                                                         { "viewport", page },
+                                                         { "slot", index },
+                                                         { "panel_opened", !panel_was_open && details_open } };
+                    callback(AsstMsg::SubTaskExtraInfo, mismatch);
+                }
                 bool highlighted = identity ? selected_tile_matches(panel_image, index, slot)
                                             : opening_strategy_cell_selected(panel_image, selected_slot);
                 bool enabled = highlighted && strategy_confirmation_enabled_on_frame(panel_image);
@@ -454,9 +501,21 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                     break;
                 }
             }
+            if (!specific_selected && !requested_unavailable && portrait_available && !panel_was_open && details_open &&
+                !reprobed_after_panel_open) {
+                // Selecting a tile reflows the grid. Retry the now-visible
+                // portrait on the settled panel-open layout before scrolling.
+                reprobed_after_panel_open = true;
+                last_marker.release();
+                scrollbar_before_scroll.reset();
+                --page;
+                continue;
+            }
             if (!specific_selected && !requested_unavailable && page + 1 < max_viewports &&
                 std::chrono::steady_clock::now() < deadline && !need_exit()) {
-                last_marker = viewport_marker(ctrler()->get_image());
+                const auto settled = ctrler()->get_image();
+                last_marker = viewport_marker(settled);
+                scrollbar_before_scroll = opening_strategy_scrollbar_center(settled, details_open);
                 if (!scroll(true)) {
                     return false;
                 }
@@ -482,6 +541,11 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                                { "report_portrait_available", portrait_available },
                                { "viewport_scrolls", requested_scrolls },
                                { "countdown_seconds", countdown_seconds.value_or(-1) },
+                               { "requested_search_budget_seconds", std::max(0, inspection_seconds - 12) },
+                               { "selection_elapsed_ms",
+                                 std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - selection_started)
+                                     .count() },
                                { "explicitly_unavailable", requested_unavailable },
                                { "search_time_exhausted", std::chrono::steady_clock::now() >= deadline },
                                { "unlock_requirement", unlock ? std::string(unlock->description) : std::string() },
@@ -489,6 +553,10 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                                { "badge_priority", m_prefer_unclaimed },
                                { "run_abandoned", false } };
             callback(AsstMsg::SubTaskExtraInfo, fallback);
+            if (wanted != identities.end() && requested_mode_available && !requested_pact_banned &&
+                !requested_unavailable) {
+                requested_fallback_identity = m_requested_strategy;
+            }
             m_requested_strategy.clear();
             requested_search_fell_back = requested_probes > 0 || requested_scrolls > 0;
             // Restore by thumb position when available instead of replaying
@@ -521,6 +589,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
     bool selected_badge_known = false;
     bool selected_completed = false;
     bool selected_orange_only = false;
+    bool recovered_requested_identity = false;
     if (selected_strategy_index < 0) {
         // Card colour is visibility evidence, not tactical value. Read each
         // inspected card's actual identity and availability before comparing
@@ -561,9 +630,18 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
         std::vector<std::optional<int>> viewport_scrollbars;
         json::array card_evidence;
         cv::Mat last_marker;
-        const int max_viewports = m_prefer_unclaimed ? 7 : requested_search_fell_back ? 1 : 4;
+        bool sampled_from_bottom = false;
+        bool general_candidate_seen = false;
+        bool faction_candidate_seen = false;
+        const int max_viewports = m_prefer_unclaimed ? 7 : requested_search_fell_back ? 3 : 4;
         for (int page = 0; page < max_viewports && !need_exit(); ++page) {
             image = ctrler()->get_image();
+            const auto page_scrollbar = opening_strategy_scrollbar_center(image, details_open);
+            // All candidates from a bottom-first scan need a bookmark. The
+            // upper-page scrolling fallback cannot restore their positions.
+            if (sampled_from_bottom && !page_scrollbar) {
+                break;
+            }
             const auto marker = viewport_marker(image);
             if (!last_marker.empty() && cv::norm(marker, last_marker, cv::NORM_L1) / (marker.total() * 3) < 3) {
                 break;
@@ -576,7 +654,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                 rows.resize(4);
             }
             viewport_rows.push_back(rows);
-            viewport_scrollbars.push_back(opening_strategy_scrollbar_center(image, details_open));
+            viewport_scrollbars.push_back(page_scrollbar);
             const int slots = rows.empty() ? 16 : static_cast<int>(rows.size()) * 4;
             int initially_selected = -1;
             std::vector<OpeningStrategyCard> visible;
@@ -607,8 +685,9 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
             });
             // A deeper viewport may require a reset to the top and a replay of the scrolls to the chosen card.
             const auto return_margin = std::chrono::seconds(2 * page + 1);
+            const auto page_budget = std::chrono::seconds(page == 0 && page_scrollbar ? 4 : 7);
             const auto page_deadline =
-                std::min(deadline - return_margin, std::chrono::steady_clock::now() + std::chrono::seconds(7));
+                std::min(deadline - return_margin, std::chrono::steady_clock::now() + page_budget);
             for (auto& candidate : visible) {
                 const bool reuse_highlight = page == 0 && candidate.index == initially_selected;
                 if (need_exit() || (!reuse_highlight && std::chrono::steady_clock::now() >= page_deadline)) {
@@ -626,7 +705,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                 }
                 else {
                     const auto slot = slot_at(candidate.index, rows, details_open);
-                    if (!ctrler()->click(slot) || !sleep(100)) {
+                    if (!ctrler()->click(Point(slot.x + slot.width / 2, slot.y + slot.height / 2)) || !sleep(100)) {
                         return false;
                     }
                     ++inspected_strategy_cards;
@@ -666,10 +745,14 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                 candidate.index += 16 * page;
                 identified.emplace(candidate.index, id);
                 candidates.push_back(candidate);
+                const auto pact = declared_strategy_pact(id);
+                general_candidate_seen = general_candidate_seen || pact.empty();
+                faction_candidate_seen = faction_candidate_seen || !pact.empty();
                 card_evidence.emplace_back(
                     json::object { { "strategy_index", candidate.index % 16 },
                                    { "viewport", page },
                                    { "strategy_id", id },
+                                   { "declared_pact", std::string(pact) },
                                    { "identity_known", true },
                                    { "available", candidate.available },
                                    { "badge_known", candidate.badge_known },
@@ -679,28 +762,51 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
             }
             const bool selectable_in_view =
                 std::ranges::any_of(candidates, [](const auto& card) { return card.available; });
-            if (page + 1 == max_viewports || (joint_mode && !m_prefer_unclaimed && page > 0 && selectable_in_view) ||
+            if (page + 1 == max_viewports ||
+                (joint_mode && !m_prefer_unclaimed && general_candidate_seen && faction_candidate_seen &&
+                 selectable_in_view) ||
                 std::chrono::steady_clock::now() + return_margin + std::chrono::seconds(5) >= deadline) {
                 break;
             }
-            last_marker = viewport_marker(ctrler()->get_image());
-            if (!scroll(true)) {
+            const auto settled = ctrler()->get_image();
+            last_marker = viewport_marker(settled);
+            const auto current_scrollbar = opening_strategy_scrollbar_center(settled, details_open);
+            // Sample both ends before spending the remaining countdown on
+            // adjacent viewports. Faction strategies follow the general list.
+            const auto next_view = opening_strategy_next_view(
+                page,
+                sampled_from_bottom,
+                page_scrollbar ? current_scrollbar : std::nullopt);
+            if (next_view == OpeningStrategyView::Bottom) {
+                if (!drag_scrollbar(*current_scrollbar, 690)) {
+                    return false;
+                }
+                sampled_from_bottom = true;
+            }
+            else if (!scroll(next_view == OpeningStrategyView::Next, true)) {
                 return false;
             }
         }
         // Later inspected occupied cards may change earlier candidates' route
         // pressure. Re-score all known identities without additional UI input.
         const auto final_context = m_context_provider ? m_context_provider() : OpeningStrategyContext {};
+        int verified_requested_index = -1;
         for (auto& candidate : candidates) {
             if (const auto found = identified.find(candidate.index); found != identified.end()) {
-                candidate.support_score = assess_opening_strategy(found->second, final_context).score;
+                const auto assessment = assess_opening_strategy(found->second, final_context);
+                candidate.support_score = assessment.score;
+                if (candidate.available && assessment.eligible && found->second == requested_fallback_identity) {
+                    verified_requested_index = candidate.index;
+                }
             }
         }
-        selected_strategy_index = choose_opening_strategy_card(candidates, m_prefer_unclaimed);
+        selected_strategy_index =
+            choose_opening_strategy_card(candidates, m_prefer_unclaimed, verified_requested_index);
         if (selected_strategy_index < 0) {
             LogError << "SPA auto strategy mode found no card candidate";
             return false;
         }
+        recovered_requested_identity = selected_strategy_index == verified_requested_index;
         expected_default_identity = identified.at(selected_strategy_index);
         m_auto_selected = true;
         const auto& selected = *std::find_if(candidates.begin(), candidates.end(), [&](const auto& candidate) {
@@ -722,12 +828,8 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
         if (expected_scrollbar && landed_scrollbar && !scrollbar_matched() &&
             std::chrono::steady_clock::now() + std::chrono::seconds(2) <
                 inspection_deadline + std::chrono::seconds(8)) {
-            const int x = opening_strategy_scrollbar_x(details_open);
-            scrollbar_dragged = ctrler()->swipe(Point(x, *landed_scrollbar), Point(x, *expected_scrollbar), 430);
+            scrollbar_dragged = drag_scrollbar(*landed_scrollbar, *expected_scrollbar);
             if (scrollbar_dragged) {
-                if (!sleep(330)) {
-                    return false;
-                }
                 landing = ctrler()->get_image();
                 landed_scrollbar = opening_strategy_scrollbar_center(landing, details_open);
                 if (!scrollbar_matched()) {
@@ -740,6 +842,10 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
             }
         }
         const bool restored_by_scrollbar = scrollbar_matched();
+        if (sampled_from_bottom && selected_viewport > 0 && !restored_by_scrollbar) {
+            LogWarn << "SPA could not restore the bookmarked lower strategy viewport";
+            return false;
+        }
         auto rows = opening_strategy_rows(landing, edge, details_open);
         if (!restored_by_scrollbar &&
             (selected_viewport != last_viewport || rows != viewport_rows.at(selected_viewport))) {
@@ -762,6 +868,12 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
             return false;
         }
         selected_card = slot_at(selected_strategy_index, rows, details_open);
+        // A probe may have left the winning card open. Tapping that card
+        // again can close its panel and waste the rest of the countdown.
+        if (details_open && selected_tile_matches(landing, selected_strategy_index, *selected_card) &&
+            strategy_confirmation_enabled_on_frame(landing)) {
+            verified_highlight_frame = std::move(landing);
+        }
         selected_badge_known = selected.badge_known;
         selected_completed = selected.completed;
         selected_orange_only = selected.orange_only;
@@ -773,6 +885,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                            { "completed", selected_completed },
                            { "unclaimed_priority", m_prefer_unclaimed && selected_badge_known && !selected_completed },
                            { "silver_progress_candidate", selected_orange_only },
+                           { "requested_identity_recovered", recovered_requested_identity },
                            { "selection_basis", "verified_identity_effects_and_pact_bans" },
                            { "inspected_cards", inspected_strategy_cards },
                            { "inspection_ms",
@@ -784,11 +897,15 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                            { "reused_requested_search_cards", first_page_observations.size() },
                            { "identified_slots", candidates.size() },
                            { "scanned_viewports", viewport_rows.size() },
+                           { "lower_viewport_sample_requested", sampled_from_bottom },
+                           { "general_strategy_observed", general_candidate_seen },
+                           { "faction_strategy_observed", faction_candidate_seen },
                            { "selected_viewport", selected_viewport },
                            { "expected_scrollbar_center", expected_scrollbar.value_or(-1) },
                            { "landed_scrollbar_center", landed_scrollbar.value_or(-1) },
                            { "scrollbar_dragged", scrollbar_dragged },
                            { "restored_by_scrollbar", restored_by_scrollbar },
+                           { "selected_highlight_reused", !verified_highlight_frame.empty() },
                            { "pact_availability_known", final_context.pact_availability_known },
                            { "occupied_strategy_ids", final_context.occupied_strategy_ids },
                            { "route_contention_inferred", true },
@@ -802,12 +919,12 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
     // A center tap tolerates that offset; a random point near the bottom can hit the next row.
     // The post-tap title and highlight still have to match the planned strategy.
     const Point card_center(card.x + card.width / 2, card.y + card.height / 2);
-    if (!specific_selected && (!ctrler()->click(card_center) || !sleep(180))) {
+    if (!specific_selected && verified_highlight_frame.empty() && (!ctrler()->click(card_center) || !sleep(180))) {
         return false;
     }
     // Selecting a strategy card only highlights it.  The game requires the
     // separate bottom-right confirmation before it advances to formation.
-    const auto selected_image = ctrler()->get_image();
+    const auto selected_image = verified_highlight_frame.empty() ? ctrler()->get_image() : verified_highlight_frame;
     save_evidence(selected_image, utils::path("debug/SPA/strategy_selected"), false);
     // Read the right-hand detail panel and its confirmation together. The
     // observed leader/title identifies the strategy without assuming that a
@@ -857,8 +974,8 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
         // An auto-selected viewport can return at a different scroll offset.
         // The visible highlight and panel still identify a usable card.
         // Recover there while time remains, without overriding an explicit choice.
-        if (!m_auto_selected || specific_selected || !m_requested_strategy.empty() || !confirmation_enabled ||
-            !assess_opening_strategy(selected_identity->band_id, context).eligible ||
+        if (!m_auto_selected || specific_selected || recovered_requested_identity || !m_requested_strategy.empty() ||
+            !confirmation_enabled || !assess_opening_strategy(selected_identity->band_id, context).eligible ||
             std::ranges::find(context.occupied_strategy_ids, selected_identity->band_id) !=
                 context.occupied_strategy_ids.end()) {
             LogError << "SPA strategy confirmation did not match the planned identity" << expected_identity
@@ -941,6 +1058,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                                      { "joint_selection_committed", joint_waiting },
                                      { "auto_selected", m_auto_selected },
                                      { "prefer_unclaimed_strategy", m_prefer_unclaimed },
+                                     { "selected_highlight_reused", !verified_highlight_frame.empty() },
                                      { "badge_known", selected_badge_known },
                                      { "completed", selected_completed },
                                      { "silver_progress_candidate", selected_orange_only } };

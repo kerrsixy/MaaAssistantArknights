@@ -7,9 +7,99 @@
 #include <cmath>
 #include <regex>
 
+bool asst::spa::instruction_replacement_page(const std::vector<TextObservation>& texts)
+{
+    const auto in_header = [&](std::string_view label, int left, int right) {
+        return std::ranges::any_of(texts, [&](const auto& text) {
+            return text.text == label && text.score >= .9 && text.x >= left && text.x < right && text.y >= 15 &&
+                   text.y < 90;
+        });
+    };
+    return in_header("更换指令", 140, 360) && in_header("选定后将无法更改", 340, 570);
+}
+
+std::vector<asst::spa::TextObservation> asst::spa::instruction_replacement_titles(
+    const std::vector<TextObservation>& texts,
+    const std::vector<StrategyIdentity>& strategies)
+{
+    std::vector<TextObservation> choices;
+    for (const auto& text : texts) {
+        if (text.score >= .9 && text.x >= 240 && text.x < 1090 && text.y >= 240 && text.y < 365 &&
+            std::ranges::any_of(strategies, [&](const auto& strategy) { return text.text == strategy.name; })) {
+            choices.push_back(text);
+        }
+    }
+    std::ranges::sort(choices, {}, &TextObservation::x);
+    const auto overlaps = std::adjacent_find(choices.begin(), choices.end(), [](const auto& lhs, const auto& rhs) {
+        return rhs.x - lhs.x < 220;
+    });
+    return choices.size() > 3 || overlaps != choices.end() ? std::vector<TextObservation> {} : choices;
+}
+
+std::optional<asst::spa::TextObservation> asst::spa::instruction_replacement_confirmation(
+    const std::vector<TextObservation>& texts,
+    const TextObservation& title)
+{
+    std::optional<TextObservation> confirm;
+    for (const auto& text : texts) {
+        if (text.text == "确认选择" && text.score >= .85 && text.y >= 430 && text.y < 565) {
+            if (confirm || text.x < title.x - 100 || text.x >= title.x + 145) {
+                return std::nullopt;
+            }
+            confirm = text;
+        }
+    }
+    return confirm;
+}
+
 bool asst::spa::is_round_badge_position(int x, int y)
 {
     return x >= 480 && x < 530 && y >= 0 && y < 60;
+}
+
+std::optional<int> asst::spa::shifted_numeric_round_badge(const std::vector<TextObservation>& texts)
+{
+    std::optional<int> round;
+    const auto record = [&](std::string_view digits) {
+        int value = 0;
+        const auto end = digits.data() + digits.size();
+        const auto [parsed, error] = std::from_chars(digits.data(), end, value);
+        if (error != std::errc {} || parsed != end || value < 1 || value > 20) {
+            return true;
+        }
+        if (round && *round != value) {
+            return false;
+        }
+        round = value;
+        return true;
+    };
+    for (const auto& label : texts) {
+        constexpr std::string_view round_title = "回合";
+        if (!std::isfinite(label.score) || label.score < .95 || !label.text.starts_with(round_title) || label.x < 414 ||
+            label.x > 438 || label.y < 14 || label.y > 37) {
+            continue;
+        }
+        auto attached = std::string_view(label.text).substr(round_title.size());
+        while (attached.starts_with(' ')) {
+            attached.remove_prefix(1);
+        }
+        if (!attached.empty()) {
+            if (!record(attached)) {
+                return std::nullopt;
+            }
+            continue;
+        }
+        for (const auto& digit : texts) {
+            if (!std::isfinite(digit.score) || digit.score < .95 || digit.x < 450 || digit.x > 474 ||
+                digit.x - label.x < 28 || digit.x - label.x > 48 || digit.y < label.y - 5 || digit.y > label.y + 5) {
+                continue;
+            }
+            if (!record(digit.text)) {
+                return std::nullopt;
+            }
+        }
+    }
+    return round;
 }
 
 bool asst::spa::is_battle_round_label(const TextObservation& text)
@@ -206,22 +296,69 @@ std::optional<asst::spa::OperatorCardObservation> asst::spa::observe_operator_ca
     return OperatorCardObservation { *name, *level, *level == elite->level };
 }
 
+bool asst::spa::initial_operator_level_word(const TextObservation& word)
+{
+    if (!std::isfinite(word.score) || word.x < 103 || word.x > 165 || word.y < 210 || word.y > 245) {
+        return false;
+    }
+    // The level crop can leave the V attached to the digit along its left edge.
+    // Use the clipped word to request a numeral probe; it cannot resolve the form.
+    const bool clipped_label = word.x <= 108 && (word.text == "V1" || word.text == "v1");
+    if (clipped_label) {
+        return word.score >= .75;
+    }
+    return word.score >= .80 && ((word.text == "1" && word.x >= 113) || word.text == "V1" || word.text == "v1" ||
+                                 word.text == "LV1" || word.text == "Lv1" || word.text == "1.");
+}
+
 std::optional<asst::spa::OperatorCardObservation> asst::spa::corroborate_initial_operator_card(
     const std::vector<TextObservation>& words,
     const TextObservation& numeral,
     const std::vector<std::string>& known_names,
     std::string_view verified_panel_name)
 {
-    if (numeral.text != "1" || !std::ranges::any_of(words, [](const auto& word) {
-            return word.text == "1" && std::isfinite(word.score) && word.score >= .80 && word.x >= 113 &&
-                   word.x <= 165 && word.y >= 210 && word.y <= 245;
-        })) {
+    if (numeral.text != "1" || !std::ranges::any_of(words, initial_operator_level_word)) {
         return std::nullopt;
     }
     auto observations = words;
     observations.push_back(numeral);
     const auto card = observe_operator_card(observations, known_names, verified_panel_name);
     return card && !card->elite ? card : std::nullopt;
+}
+
+std::optional<int> asst::spa::joint_settlement_card_rounds(const std::vector<TextObservation>& texts, int column)
+{
+    if (column < 0 || column > 3) {
+        return std::nullopt;
+    }
+    constexpr std::string_view title = "通过回合";
+    const int left = 122 + 295 * column;
+    bool anchored = false;
+    std::optional<int> rounds;
+    for (const auto& token : texts) {
+        if (!std::isfinite(token.score) || token.score < .90 || token.y < 395 || token.y > 439 || token.x < left ||
+            token.x >= left + 133) {
+            continue;
+        }
+        auto value = std::string_view(token.text);
+        if (token.x < left + 65 && value.starts_with(title)) {
+            anchored = true;
+            value.remove_prefix(title.size());
+            value.remove_prefix(std::min(value.find_first_not_of(' '), value.size()));
+        }
+        else if (token.x < left + 70) {
+            continue;
+        }
+        int count = 0;
+        const auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), count);
+        if (error == std::errc {} && end == value.data() + value.size() && count >= 0 && count <= 20) {
+            if (rounds && *rounds != count) {
+                return std::nullopt;
+            }
+            rounds = count;
+        }
+    }
+    return anchored ? rounds : std::nullopt;
 }
 
 std::optional<int> asst::spa::preparation_countdown(const std::vector<TextObservation>& texts, bool require_two_digits)
@@ -252,6 +389,21 @@ bool asst::spa::joint_strategy_own_turn(const std::vector<TextObservation>& text
         return std::isfinite(text.score) && text.score >= .90 && text.x >= 875 && text.x < 1100 && text.y >= 0 &&
                text.y < 60 && text.text == "请选择策略";
     });
+}
+
+bool asst::spa::joint_pact_setup_committed(const std::vector<TextObservation>& texts)
+{
+    bool pact_setup = false;
+    bool local_ready = false;
+    for (const auto& text : texts) {
+        if (!std::isfinite(text.score) || text.score < .94) {
+            continue;
+        }
+        pact_setup |= text.x >= 390 && text.x < 610 && text.y >= 0 && text.y < 65 && text.text.starts_with("1/3") &&
+                      text.text.find("确认本局信息") != std::string::npos;
+        local_ready |= text.x >= 975 && text.x < 1180 && text.y >= 600 && text.y < 690 && text.text == "已就绪";
+    }
+    return pact_setup && local_ready;
 }
 
 bool asst::spa::verified_opening_strategy_page(const std::vector<TextObservation>& texts)
@@ -302,6 +454,17 @@ bool asst::spa::joint_auxiliary_battle(const std::vector<TextObservation>& texts
         return std::isfinite(text.score) && text.score >= .9 && text.x >= 420 && text.x < 810 && text.y >= 72 &&
                text.y < 108 && text.text == "层数叠加已禁用";
     });
+}
+
+bool asst::spa::joint_teammate_return_control(const TextObservation& text)
+{
+    return std::isfinite(text.score) && text.score >= .9 && text.text == "返回战场" && text.x >= 0 && text.x < 110 &&
+           text.y >= 120 && text.y < 490;
+}
+
+bool asst::spa::joint_teammate_has_return(const std::vector<TextObservation>& texts)
+{
+    return std::ranges::any_of(texts, joint_teammate_return_control);
 }
 
 bool asst::spa::joint_local_wave_finished(const std::vector<TextObservation>& texts)
@@ -417,18 +580,40 @@ std::optional<double>
     return result;
 }
 
+std::optional<std::string> asst::spa::single_operator_title_candidate(
+    const std::vector<TextObservation>& texts,
+    const std::vector<std::string>& known_names)
+{
+    // A weak single glyph or a glyph merged with the rank icon can only
+    // request a second look, even when the requested title was unknown.
+    for (const auto& text : texts) {
+        if (text.x >= 0 && text.x < 40 && text.y >= 175 && text.y <= 207 && text.text.size() >= 3) {
+            const auto candidate = text.text.substr(0, 3);
+            if (std::ranges::find(known_names, candidate) != known_names.end() &&
+                (single_operator_title_confidence(texts, candidate) ||
+                 operator_title_contains_rank_artifact(texts, candidate))) {
+                return candidate;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 bool asst::spa::repeated_single_operator_title(std::optional<double> first, std::optional<double> second)
 {
     return first && second && std::max(*first, *second) >= .88;
 }
 
-bool asst::spa::bench_replacement_title_needs_settle(
+bool asst::spa::bench_title_needs_settle(
     const std::vector<TextObservation>& texts,
-    const std::string& expected_name)
+    const std::string& expected_name,
+    const std::vector<std::string>& known_names)
 {
-    return !expected_name.empty() && std::any_of(texts.begin(), texts.end(), [&](const auto& text) {
-        return text.text == expected_name && std::isfinite(text.score) && text.score >= .80 && text.score < .90 &&
-               text.x >= 0 && text.x < 40 && text.y >= 175 && text.y <= 215;
+    return std::ranges::any_of(texts, [&](const auto& text) {
+        return std::isfinite(text.score) && text.score >= .80 && text.score < .90 && text.x >= 0 && text.x < 40 &&
+               text.y >= 175 && text.y <= 215 &&
+               (expected_name.empty() ? std::ranges::find(known_names, text.text) != known_names.end()
+                                      : text.text == expected_name);
     });
 }
 
@@ -442,6 +627,20 @@ bool asst::spa::bench_capacity_warning(const TextObservation& text)
 {
     return is_capacity_toast(text) &&
            (text.text.find("干员已满") != std::string::npos || text.text.find("无法继续调度干员") != std::string::npos);
+}
+
+bool asst::spa::bench_overflow_warning(const TextObservation& text)
+{
+    // The bench grows down with the collapsed shop. This red warning is
+    // present in both settle views and announces loss of an existing unit.
+    const bool warning_row = (text.y >= 475 && text.y <= 515) || (text.y >= 645 && text.y <= 685);
+    if (!warning_row || !std::isfinite(text.score) || text.score < .85 || text.x < 430 || text.x > 510) {
+        return false;
+    }
+    // OCR sometimes emits the two clauses as separate tokens on the same banner.
+    return (text.score >= .95 && text.text.starts_with("当前存在无法放置的单位")) ||
+           (text.text.find("无法放置的单位") != std::string::npos &&
+            text.text.find("休整期结束时将被清空") != std::string::npos);
 }
 
 bool asst::spa::equipment_capacity_warning(const TextObservation& text)
@@ -833,10 +1032,11 @@ std::optional<bool> asst::spa::parse_shop_toggle(const std::string& text)
 {
     auto label = text;
     std::erase_if(label, [](unsigned char c) { return c == ' ' || c == '\n' || c == '\r'; });
-    // The arrow next to the label is sometimes recognized as a trailing
-    // square/letter (for example 收起口). The two-character action prefix is
-    // stable; matching it inside the dedicated control ROI avoids mistaking
-    // that harmless glyph for a failed post-exchange reconciliation.
+    // OCR may attach the button arrow after the action or before "展开"
+    // on the compact skin. Keep the two action characters intact.
+    if (label.starts_with("《展开")) {
+        return false;
+    }
     if (label.starts_with("收起")) {
         return true;
     }
@@ -978,11 +1178,49 @@ asst::spa::PageObservation
     const auto has = [&](const std::string& text) {
         return all.find(text) != std::string::npos;
     };
+    const auto summary_anchor = [&](const std::string& value, int left, int top, int right, int bottom) {
+        return std::ranges::any_of(texts, [&](const auto& text) {
+            return std::isfinite(text.score) && text.score >= .9 && text.text == value && text.x >= left &&
+                   text.x < right && text.y >= top && text.y < bottom;
+        });
+    };
     if (std::ranges::any_of(texts, [](const auto& text) {
             return std::isfinite(text.score) && text.score >= .95 && text.x >= 440 && text.x < 750 &&
                    text.y >= 610 && text.y < 658 && text.text.starts_with("等待重新连接中");
         })) {
         result.page = Page::Reconnecting;
+        // The reconnect overlay still blocks navigation. Preserve only
+        // independent-mode summary evidence from the unobscured left panel.
+        const bool completed = summary_anchor("模拟完成", 0, 150, 430, 250);
+        const bool interrupted = summary_anchor("模拟中断", 0, 150, 430, 250);
+        if (completed == interrupted || !summary_anchor("通过回合", 0, 240, 220, 300)) {
+            return result;
+        }
+        std::optional<int> difficulty, passed_rounds;
+        constexpr std::string_view regulation = "规程等级";
+        for (const auto& item : texts) {
+            if (!std::isfinite(item.score) || item.score < .9 || item.x < 0) {
+                continue;
+            }
+            const bool level = item.x < 350 && item.y >= 120 && item.y < 200 && item.text.starts_with(regulation);
+            if (!level && (item.x >= 180 || item.y < 290 || item.y >= 390)) {
+                continue;
+            }
+            const auto digits = std::string_view(item.text).substr(level ? regulation.size() : 0);
+            int number = 0;
+            const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), number);
+            if (parsed.ec != std::errc {} || parsed.ptr != digits.data() + digits.size() || digits.size() > 2) {
+                continue;
+            }
+            auto& target = level ? difficulty : passed_rounds;
+            if (number < (level || completed ? 1 : 0) || number > 20 || (target && *target != number)) {
+                return result;
+            }
+            target = number;
+        }
+        if (difficulty && passed_rounds) {
+            result.reconnecting_solo_summary = ReconnectingSoloSummary { *difficulty, *passed_rounds, completed };
+        }
         return result;
     }
     if (std::any_of(texts.begin(), texts.end(), [](const auto& text) {
@@ -1024,14 +1262,7 @@ asst::spa::PageObservation
         result.page = Page::EquipmentReplacement;
         return result;
     }
-    if (std::any_of(
-            texts.begin(),
-            texts.end(),
-            [](const auto& text) {
-                return std::isfinite(text.score) && text.score >= .9 && text.text == "返回战场" && text.x >= 0 &&
-                       text.x < 110 && text.y >= 120 && text.y < 490;
-            }) &&
-        !has("全景")) {
+    if (joint_teammate_has_return(texts) && !has("全景")) {
         // Teammate observation still exposes Ready and deployment counters.
         // Never admit that board to the local shopping/placement executor.
         result.page = Page::Spectating;
@@ -1044,19 +1275,32 @@ asst::spa::PageObservation
         result.page = Page::ReadyWaiting;
         return result;
     }
-    const bool tactical_title = std::any_of(texts.begin(), texts.end(), [](const auto& text) {
-        return std::isfinite(text.score) && text.score >= .85 && (text.text == "战术决策" || text.text == "战术決策") &&
-               text.x >= 140 && text.x < 380 && text.y < 90;
-    });
-    if (tactical_title && (has("选定后将无法更改") || has("倒计时结束仍未选定将自动分配")) && has("进行协同调整")) {
+    const bool timed_decision = has("倒计时结束仍未选定将自动分配");
+    const auto decision_title = [&](std::string_view first, std::string_view second, double min_score) {
+        return std::ranges::any_of(texts, [&](const auto& text) {
+            auto title = std::string_view(text.text);
+            if (timed_decision && title.ends_with('|')) {
+                title.remove_suffix(1); // OCR can join the divider to the header.
+            }
+            return std::isfinite(text.score) && text.score >= min_score && text.x >= 140 && text.x < 380 &&
+                   text.y >= 0 && text.y < 90 && (title == first || title == second);
+        });
+    };
+    if (decision_title("战术决策", "战术決策", timed_decision ? .80 : .85) &&
+        (has("选定后将无法更改") || timed_decision) && has("进行协同调整")) {
         result.page = Page::TacticalDecision;
+        return result;
+    }
+    if (instruction_replacement_page(texts)) {
+        result.page = Page::InstructionReplacement;
         return result;
     }
     // The B-server reward page intermittently drops the small “两场作战”
     // subtitle from OCR while retaining the title and the immutable-choice
     // warning.  Those two anchors are sufficient and are more stable than
     // the optional subtitle.
-    if ((has("悬赏决策") || has("悬赏決策")) && has("选定后将无法更改")) {
+    const bool joint_bounty = timed_decision && has("选定悬赏目标") && decision_title("悬赏决策", "悬赏決策", .80);
+    if (((has("悬赏决策") || has("悬赏決策")) && has("选定后将无法更改")) || joint_bounty) {
         result.page = Page::BountySelection;
         return result;
     }
@@ -1076,12 +1320,6 @@ asst::spa::PageObservation
     }
     // Joint settlement first shows the local roster, followed by the team
     // result. Do not mistake "passed rounds" or roster levels for battle HUD.
-    const auto summary_anchor = [&](const std::string& value, int left, int top, int right, int bottom) {
-        return std::any_of(texts.begin(), texts.end(), [&](const auto& text) {
-            return std::isfinite(text.score) && text.score >= .9 && text.text == value && text.x >= left &&
-                   text.x < right && text.y >= top && text.y < bottom;
-        });
-    };
     const auto joint_difficulty_anchor = [&](int left, int top, int right, int bottom) {
         return std::ranges::any_of(texts, [&](const auto& text) {
             return std::isfinite(text.score) && text.score >= .9 && text.x >= left && text.x < right &&
@@ -1372,6 +1610,8 @@ asst::spa::PageObservation
     if ((has("准备就绪") && has("刷新") && has("冻结") && has("剩余可放置角色")) ||
         (has("准备就绪") && has("剩余可放置角色") && has("回合"))) {
         result.page = Page::Preparation;
+        const auto shifted_round = shifted_numeric_round_badge(texts);
+        result.round = shifted_round;
         const auto assign_number = [&](std::optional<int>& target, const std::string& number) {
             if (number.empty() || number.size() > 3 ||
                 !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; })) {
@@ -1392,7 +1632,7 @@ asst::spa::PageObservation
             }
             auto text = item.text;
             std::erase(text, ' ');
-            if (item.x >= 480 && item.x <= 530 && item.y < 60) {
+            if (!shifted_round && item.x >= 480 && item.x <= 530 && item.y < 60) {
                 assign_number(result.round, text);
             }
             if (item.x >= 1160 && item.x < 1235 && item.y >= 500 && item.y <= 555) {

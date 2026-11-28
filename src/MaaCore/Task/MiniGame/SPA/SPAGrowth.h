@@ -77,6 +77,15 @@ struct GrowthProfile
 };
 
 const std::map<std::string, GrowthProfile>& growth_profiles();
+
+struct RosterUnit;
+// Distinct shop tiers on the field, including operator-specific pact additions.
+std::optional<int> victoria_tier_population(
+    const std::vector<RosterUnit>& roster,
+    const std::map<std::string, std::vector<std::string>>& catalogue);
+// Printed fixed gain per fielded body. Conditional, positional and bench
+// effects need their own eligibility and must not create a duplicate-slot bonus.
+int fielded_preparation_end_growth(const std::string& name, const std::string& pact, bool elite);
 bool is_primary_growth_engine(const std::string& name, const std::string& pact);
 bool is_redeployment_growth_engine(const std::string& name, const std::vector<std::string>& active_pacts, bool elite);
 // Extra printed gain per qualifying battle trigger while temporarily elite.
@@ -99,6 +108,8 @@ struct GrowthSource
     bool elite = false;
     bool deployed = true;
     std::optional<int> eligible_population;
+    // Individually verified, same-form copies for a fixed preparation-end trait.
+    int fixed_preparation_end_copies = 1;
 };
 
 struct UrsusLayerCycle
@@ -116,6 +127,9 @@ struct UrsusLayerCycle
 UrsusLayerCycle assess_ursus_layer_cycle(
     const std::vector<GrowthSource>& sources,
     std::optional<int> distinct_ursus_members = std::nullopt);
+
+int observed_ursus_expiring_layers(int previous_preparation, int battle_sample, int next_preparation);
+int ursus_conversion_scenario(const UrsusLayerCycle& cycle, int recently_expired, bool use_one_defeat_scenario);
 
 struct GrowthProjection
 {

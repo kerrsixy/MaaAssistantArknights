@@ -20,7 +20,7 @@ public:
         std::string mode = "independent",
         std::optional<int> fresh_independent_difficulty = std::nullopt);
     bool verify(AsstMsg msg, const json::value& details) const override;
-    void observe_event(const json::value& details);
+    void observe_event(AsstMsg msg, const json::value& details);
 
     void note_battle(bool seen) { m_battle_seen = m_battle_seen || seen; }
 
@@ -54,5 +54,6 @@ private:
     int m_dispatches = 0;
     std::optional<std::chrono::steady_clock::time_point> m_joint_search_started;
     std::optional<std::chrono::steady_clock::time_point> m_result_return_started;
+    std::optional<std::chrono::steady_clock::time_point> m_reconnecting_result_since;
 };
 }

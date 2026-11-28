@@ -13,6 +13,7 @@ enum class SummonPlacement
     Anywhere,
     OwnerFront,
     OwnerRange,
+    FacingAlly,
     SkillTacticalPoint,
     AllyTarget,
     CopiesOperator,
@@ -49,8 +50,8 @@ inline constexpr std::array<SummonRule, 24> SummonRules { {
       true },
     { "蓄水炮", "温蒂", SummonPlacement::Anywhere, "Block zero; push enemies and support Weedy's skill nearby", true },
     { "全自动造型仪", "罗比菈塔", SummonPlacement::AllyTarget, "Protect a ground ally with defense and a shield" },
-    { "爬行号·防护单元", "凯瑟琳", SummonPlacement::AllyTarget, "Regenerating barrier on an ally" },
-    { "幻影", "夜莺", SummonPlacement::Anywhere, "Block zero; attract attacks while losing health" },
+    { "爬行号·防护单元", "凯瑟琳", SummonPlacement::FacingAlly, "Regenerating barrier on an ally in front", true },
+    { "幻影", "夜莺", SummonPlacement::Anywhere, "Block zero; attract attacks while losing health", true },
     { "风雪之眼", "凛御银灰", SummonPlacement::QueueMarker, "Deployment queue positional bonus" },
     { "重构体", "Mon3tr", SummonPlacement::OwnerRange, "Extend treatment and buff nearby allies" },
     { "指挥中心", "可露希尔", SummonPlacement::SkillTacticalPoint, "Skill-dependent tactical point and reinforcement" },
@@ -86,6 +87,23 @@ inline std::string_view deployable_summon_owner(std::string_view summon)
     return rule && rule->preparation_executor ? rule->owner : std::string_view {};
 }
 
+inline bool owns_preparation_summon(std::string_view owner)
+{
+    return std::ranges::any_of(SummonRules, [&](const auto& rule) {
+        return rule.preparation_executor && rule.owner == owner;
+    });
+}
+
+inline bool summon_releases_full_bench(
+    int occupied,
+    std::optional<int> registered_operator_count,
+    bool field_placement_verified)
+{
+    // One slot belongs to the verified summon when the exact operator
+    // ledger accounts for nine of the ten places.
+    return field_placement_verified && occupied == 10 && registered_operator_count == 9;
+}
+
 inline std::vector<BoardCell> summon_placement_cells(
     std::string_view summon,
     const GridPlacementMember& owner,
@@ -95,11 +113,12 @@ inline std::vector<BoardCell> summon_placement_cells(
     const std::vector<DeploymentLane>& lanes,
     bool allow_unknown_facing_for_preview = false)
 {
-    if (deployable_summon_owner(summon) != owner.name || owner.name.empty()) {
+    const auto rule = summon_rule(summon);
+    if (!rule || !rule->preparation_executor || rule->owner != owner.name) {
         return {};
     }
-    const bool water_cannon = owner.name == "温蒂";
-    const bool anywhere = water_cannon || owner.name == "白铁";
+    const bool anywhere =
+        rule->placement == SummonPlacement::Anywhere || rule->placement == SummonPlacement::FacingAlly;
     const std::string_view all_facings = "EWNS";
     const bool facing_known = all_facings.find(owner.facing) != std::string_view::npos;
     if (!anywhere && !facing_known && !allow_unknown_facing_for_preview) {
@@ -143,6 +162,44 @@ inline std::vector<BoardCell> summon_placement_cells(
         return lane_score(lhs) > lane_score(rhs);
     });
     return candidates;
+}
+
+inline std::vector<SummonTarget> rank_protection_unit_targets(
+    const std::vector<BoardCell>& candidates,
+    const std::vector<GridPlacementMember>& allies,
+    const std::vector<DeploymentLane>& lanes)
+{
+    // The token occupies its own tile. Its forward cell can carry a barrier.
+    std::vector<std::pair<SummonTarget, std::pair<bool, int>>> ranked;
+    for (const auto& cell : candidates) {
+        for (const auto facing : std::string_view("ENSW")) {
+            const auto [dx, dy] = growth_facing_step(facing);
+            const BoardCell protected_cell { cell.first + dx, cell.second + dy };
+            const auto ally = std::find_if(allies.begin(), allies.end(), [&](const auto& member) {
+                return BoardCell { member.col, member.row } == protected_cell;
+            });
+            if (ally == allies.end()) {
+                continue;
+            }
+            int lane_weight = 0;
+            for (const auto& lane : lanes) {
+                if (std::ranges::find(lane.path, protected_cell) != lane.path.end()) {
+                    lane_weight += lane.blocking_weight;
+                }
+            }
+            ranked.push_back({ { cell, facing }, { ally->role == PlacementRole::Frontline, lane_weight } });
+        }
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& lhs, const auto& rhs) {
+        return lhs.second > rhs.second;
+    });
+    std::vector<SummonTarget> targets;
+    for (const auto& [target, priority] : ranked) {
+        if (std::ranges::find(targets, target.cell, &SummonTarget::cell) == targets.end()) {
+            targets.push_back(target);
+        }
+    }
+    return targets;
 }
 
 inline char white_iron_summon_facing(BoardCell cell, char owner_facing, const std::vector<DeploymentLane>& lanes)

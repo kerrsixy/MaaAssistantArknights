@@ -2,6 +2,7 @@
 #include "Task/MiniGame/SPA/SPARunBatch.h"
 
 #include <cassert>
+#include <chrono>
 #include <iostream>
 
 int main()
@@ -43,10 +44,23 @@ int main()
         const auto next_joint_run = fresh_run_parameters(
             json::object { { "mode", "joint" },
                            { "joint_emote_probe", send_emotes },
+                           { "joint_emote_match_interval", 3 },
+                           { "joint_emotes_per_match", 2 },
+                           { "joint_emotes_already_sent", 2 },
                            { "joint_commend_teammates", !send_emotes } });
         assert(next_joint_run.find<bool>("joint_emote_probe") == send_emotes);
+        assert(next_joint_run.get("joint_emote_match_interval", -1) == 3);
+        assert(next_joint_run.get("joint_emotes_per_match", -1) == 2);
+        assert(!next_joint_run.contains("joint_emotes_already_sent"));
         assert(next_joint_run.find<bool>("joint_commend_teammates") == !send_emotes);
     }
+    for (int completed = 0; completed < 10; ++completed) {
+        assert(!joint_emotes_allowed_for_match(false, completed, 1));
+        assert(joint_emotes_allowed_for_match(true, completed, 1));
+        assert(joint_emotes_allowed_for_match(true, completed, 3) == (completed % 3 == 0));
+    }
+    assert(!joint_emotes_allowed_for_match(true, 0, 0));
+    assert(!joint_emotes_allowed_for_match(true, -1, 1));
     json::value watched_settlement = json::object { { "page", "result" },
                                                     { "battle_seen", true },
                                                     { "result_text_verified", true },
@@ -104,6 +118,26 @@ int main()
     assert(!lifecycle_login_start_game_enabled("joint"));
     assert(lifecycle_login_start_game_enabled("quick"));
     assert(lifecycle_login_start_game_enabled("independent"));
+    {
+        LifecycleLoadingGrace loading;
+        const auto opened = LifecycleLoadingGrace::Clock::time_point {};
+        LifecyclePage joint { .page = "unknown", .mode = "joint" };
+        assert(!loading.should_wait(joint, opened));
+        loading.note_joint_difficulty_opened(opened);
+        joint.loading_verified = loading.should_wait(joint, opened + std::chrono::seconds(5));
+        assert(joint.loading_verified && lifecycle_next(joint) == "MiniGame@SPA@LifecycleWait");
+        joint.loading_verified = false;
+        joint.page = "lobby";
+        assert(loading.should_wait(joint, opened + std::chrono::seconds(8)));
+        assert(loading.joint_difficulty_wait_expired(joint, opened + std::chrono::seconds(15)));
+        assert(!loading.should_wait(joint, opened + std::chrono::seconds(15)));
+        joint.page = "difficulty";
+        assert(!loading.should_wait(joint, opened + std::chrono::seconds(16)));
+        assert(lifecycle_next(joint) == "MiniGame@SPA@SelectDifficulty");
+        joint.page = "unknown";
+        assert(!loading.should_wait(joint, opened + std::chrono::seconds(17)));
+        assert(!loading.joint_difficulty_wait_expired(joint, opened + std::chrono::seconds(17)));
+    }
     LifecyclePage strict;
     strict.issued_start_required = true;
     strict.personal_selected = true;

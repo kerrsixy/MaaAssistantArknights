@@ -16,6 +16,16 @@
 
 namespace asst::spa
 {
+inline bool preserve_mimetic_promotion_pair(const PreparationPolicy& policy, const std::string& name)
+{
+    if (!policy.mimetic_material_available) {
+        return false;
+    }
+    const auto owned = policy.owned.find(name);
+    const auto forms = owned == policy.owned.end() ? std::nullopt : owned_form_counts(owned->second);
+    return forms && forms->initial == 2 && ordinary_purchase_completes_promotion(policy, name);
+}
+
 // Quotes are accepted only above the unique identity-checked sale button.
 // A bare number could be a level or attribute, not a sale quote.
 inline std::optional<int> sale_credit_from_panel(const std::vector<TextObservation>& texts, int button_x, int button_y)
@@ -69,10 +79,15 @@ inline std::optional<std::string> choose_full_bench_sale(
     std::optional<std::string> result;
     std::pair<int, int> best_sale_priority { 2, 7 };
     for (const auto& [name, owned] : policy.owned) {
+        // A reconciled replacement already freed this bench operator from
+        // the active lineup. A possible future secondary is no longer enough
+        // to reserve it when funding an actual Boss-round improvement.
+        const bool released_for_boss_funding =
+            policy.boss_preparation && fund_planned_card && policy.released_transitions.contains(name);
         if ((!required_name.empty() && name != required_name) || is_strategy_core(policy.selected_strategy_id, name) ||
             std::find(protected_names.begin(), protected_names.end(), name) != protected_names.end() ||
             owned.deployed || owned.elite || owned.copies != 1 ||
-            ((policy.primary_locked_after_activation || fund_planned_card) &&
+            (!released_for_boss_funding && (policy.primary_locked_after_activation || fund_planned_card) &&
              belongs_to_planned_lineup(name, policy, pacts)) ||
             std::find(policy.carries.begin(), policy.carries.end(), name) != policy.carries.end() ||
             is_primary_growth_engine(name, policy.primary_pact) ||
@@ -175,6 +190,12 @@ struct BenchCapacityTrade
     ShopOffer purchase;
 };
 
+inline bool boss_purchase_can_improve_field(const PreparationPolicy& policy, const std::string& name)
+{
+    return policy.boss_damage_replacement_offers.contains(name) || boss_promotion_attack_gain(policy, name) > 0 ||
+           policy.first_healer_replacement_offers.contains(name);
+}
+
 // When ordinary funds would expire one coin short of the first freeze pair,
 // a low-tier spare can pay for the missing role. Keep the fielded body and
 // only plan this sale if the funded recruit has a place in the lineup.
@@ -204,7 +225,7 @@ inline std::optional<BenchCapacityTrade> choose_kjerag_freeze_funding_trade(
             owned == policy.owned.end() || !owned->second.deployed || field == verified_field_counts.end() ||
             field->second != 1 || is_strategy_core(policy.selected_strategy_id, name) ||
             is_primary_growth_engine(name, policy.primary_pact) ||
-            is_primary_output_candidate(name, policy.primary_pact) ||
+            is_primary_output_candidate(name, policy.primary_pact) || preserve_mimetic_promotion_pair(policy, name) ||
             std::ranges::find(reserved_names, name) != reserved_names.end()) {
             continue;
         }
@@ -236,7 +257,7 @@ inline std::optional<std::string> choose_verified_bench_spare_sale(
         const auto field = verified_field_counts.find(name);
         if (owned == policy.owned.end() || field == verified_field_counts.end() || field->second != 1 ||
             !owned->second.deployed || facts.sale_has_side_effect || facts.trait_mentions_bench || facts.price <= 0 ||
-            is_strategy_core(policy.selected_strategy_id, name) ||
+            is_strategy_core(policy.selected_strategy_id, name) || preserve_mimetic_promotion_pair(policy, name) ||
             std::find(protected_names.begin(), protected_names.end(), name) != protected_names.end()) {
             continue;
         }
@@ -278,6 +299,7 @@ inline std::optional<BenchCapacityTrade> choose_bench_capacity_trade(
         }
         observed_slots[offer.right_slot] = true;
         if (offer.price <= 0 || offer.price > funds ||
+            (policy.boss_preparation && !boss_purchase_can_improve_field(policy, offer.name)) ||
             (!policy.first_healer_replacement_offers.contains(offer.name) &&
              !(policy.boss_preparation && policy.boss_damage_replacement_offers.contains(offer.name)) &&
              boss_promotion_attack_gain(policy, offer.name) <= 0 &&
@@ -370,7 +392,12 @@ inline std::optional<FundingPurchase> choose_funding_purchase(
         const bool activation = copies == 0 && rule != rules.end() && members + 1 == rule->members;
         const bool growth_engine = is_primary_growth_engine(choice.name, policy.primary_pact);
         const bool role = growth_engine || is_primary_output_candidate(choice.name, policy.primary_pact);
-        const bool promotion = role && ordinary_purchase_completes_promotion(policy, choice.name);
+        const auto field_copies = policy.verified_field_copies.find(choice.name);
+        const bool verified_active_member =
+            policy.primary_locked_after_activation && owned != policy.owned.end() && owned->second.deployed &&
+            field_copies != policy.verified_field_copies.end() && field_copies->second > 0;
+        const bool promotion =
+            (role || verified_active_member) && ordinary_purchase_completes_promotion(policy, choice.name);
         const auto forms = owned == policy.owned.end() ? std::nullopt : owned_form_counts(owned->second);
         // A coin can turn the expiring balance into a pair for an on-field growth core.
         const bool coin_pair = coin_credit_limit > 0 && funds > 0 && policy.primary_locked_after_activation &&

@@ -11,6 +11,9 @@
 
 namespace asst::spa
 {
+// Immediate block modifier, excluding conditional redeployment stacks.
+int equipment_base_block_delta(std::string_view name);
+
 enum class EquipmentRole
 {
     Damage,
@@ -88,6 +91,15 @@ bool is_deferred_cash_equipment(std::string_view name);
 bool is_recurring_cash_equipment(std::string_view name);
 std::optional<int> equipment_next_round_cash_gain(const std::string& name, const std::string& description);
 bool profitable_next_round_cash_offer(const EquipmentContext& context, const EquipmentProfile& offer);
+bool reserve_recurring_cash_before_upgrade(
+    const EquipmentContext& context,
+    int upgrade_price,
+    const EquipmentProfile& offer);
+bool prefer_growth_letter_before_refresh(
+    const EquipmentContext& context,
+    const EquipmentProfile& offer,
+    int expected_refresh_layers,
+    std::optional<int> observed_primary_layers);
 std::optional<int> next_round_cash_funding_deficit(
     EquipmentContext context,
     const EquipmentProfile& offer,
@@ -126,6 +138,8 @@ public:
     bool has_verified_assignment(int round) const { return m_round == round && m_verified_assignments > 0; }
 
     bool may_try(const std::string& name) const;
+
+    bool has_unassigned_purchase(const std::string& name) const { return m_unassigned_purchases.contains(name); }
     void record_purchase(const std::string& name);
     void observe_field(const std::string& map, const std::multimap<std::string, std::pair<int, int>>& poses);
     const RejectedEquipmentPairs& rejected_pairs() const { return m_rejected_pairs; }
@@ -164,7 +178,20 @@ struct EquipmentRecipient
     bool deliberate_redeploy = false;
     bool elite = false;
     bool freeze_skill_engine = false;
+    int drum_engagement_cells = 0;
+    bool active_primary_pact = false;
+    bool active_planned_support_pact = false;
+    bool sniper_three_tile_reach = false;
+    int sniper_engagement_attack_weight = 0;
+    bool frontline_contact = false;
+    bool marked_for_egir_consumption = false;
 };
+
+inline bool has_equipment_slot(const EquipmentRecipient& recipient)
+{
+    return recipient.slots_known &&
+           recipient.equipped.size() < static_cast<size_t>(equipment_capacity(recipient.name, recipient.elite));
+}
 
 struct EquipmentAssignmentContext
 {
@@ -206,4 +233,12 @@ EquipmentAssignment choose_equipment_assignment(
     const std::vector<std::string>& candidates,
     const std::vector<EquipmentRecipient>& recipients,
     const RejectedEquipmentPairs& rejected_pairs = {});
+
+EquipmentAssignment choose_combat_equipment_before_upgrade(
+    const EquipmentContext& shop,
+    int upgrade_price,
+    const EquipmentAssignmentContext& context,
+    const std::vector<EquipmentProfile>& offers,
+    const std::vector<EquipmentRecipient>& recipients,
+    const RejectedEquipmentPairs& rejected_pairs);
 }

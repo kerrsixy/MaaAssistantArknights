@@ -58,6 +58,30 @@ public class StrongholdProtocolTaskUserControlModel : TaskSettingsViewModel, Str
         set => SetTaskConfig<StrongholdProtocolTask>(task => task.SendJointEmotes == value, task => task.SendJointEmotes = value);
     }
 
+    public int JointEmoteMatchInterval
+    {
+        get => Math.Clamp(GetTaskConfig<StrongholdProtocolTask>().JointEmoteMatchInterval, 1, 99_999);
+        set {
+            var interval = Math.Clamp(value, 1, 99_999);
+            SetTaskConfig<StrongholdProtocolTask>(task => task.JointEmoteMatchInterval == interval, task => task.JointEmoteMatchInterval = interval);
+        }
+    }
+
+    public int JointEmotesPerMatch
+    {
+        get => Math.Clamp(GetTaskConfig<StrongholdProtocolTask>().JointEmotesPerMatch, 1, StrongholdProtocolTask.MaximumJointEmotesPerMatch);
+        set {
+            var count = Math.Clamp(value, 1, StrongholdProtocolTask.MaximumJointEmotesPerMatch);
+            SetTaskConfig<StrongholdProtocolTask>(task => task.JointEmotesPerMatch == count, task => task.JointEmotesPerMatch = count);
+        }
+    }
+
+    public void ResetJointEmoteSettings()
+    {
+        JointEmoteMatchInterval = StrongholdProtocolTask.DefaultJointEmoteMatchInterval;
+        JointEmotesPerMatch = StrongholdProtocolTask.DefaultJointEmotesPerMatch;
+    }
+
     public bool CommendJointTeammates
     {
         get => GetTaskConfig<StrongholdProtocolTask>().CommendJointTeammates;
@@ -136,6 +160,8 @@ public class StrongholdProtocolTaskUserControlModel : TaskSettingsViewModel, Str
             NotifyOfPropertyChange(nameof(SpecifiedStrategy));
             NotifyOfPropertyChange(nameof(RunCount));
             NotifyOfPropertyChange(nameof(SendJointEmotes));
+            NotifyOfPropertyChange(nameof(JointEmoteMatchInterval));
+            NotifyOfPropertyChange(nameof(JointEmotesPerMatch));
             NotifyOfPropertyChange(nameof(CommendJointTeammates));
         }
     }
@@ -158,6 +184,8 @@ public class StrongholdProtocolTaskUserControlModel : TaskSettingsViewModel, Str
                 SpecifiedStrategy = spa.SpecifiedStrategy,
                 RunCount = Math.Clamp(spa.RunCount, 1, 99_999),
                 SendJointEmotes = spa.SendJointEmotes,
+                JointEmoteMatchInterval = spa.JointEmoteMatchInterval,
+                JointEmotesPerMatch = spa.JointEmotesPerMatch,
                 CommendJointTeammates = spa.CommendJointTeammates,
                 ClientType = SettingsViewModel.GameSettings.ClientType.ToCustomString(),
             };

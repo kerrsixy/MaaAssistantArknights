@@ -4,6 +4,7 @@
 #include "SPADeploymentReview.h"
 #include "SPAObservation.h"
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <optional>
 #include <set>
@@ -47,6 +48,79 @@ inline std::optional<std::string> advertised_boss_family(const std::vector<TextO
         }
     }
     return found.size() == 1 ? std::optional(*found.begin()) : std::nullopt;
+}
+
+// The preview repeats hidden-core rules on ordinary Boss waves. Only the
+// current preparation header and the leader card's title establish a family.
+inline std::optional<std::string> enemy_preview_boss_family(const std::vector<TextObservation>& texts)
+{
+    const auto label_at = [&](std::string_view word, int left, int right, int top, int bottom) {
+        return std::ranges::any_of(texts, [&](const auto& text) {
+            return text.score >= .90 && std::isfinite(text.score) && text.text == word && text.x >= left &&
+                   text.x < right && text.y >= top && text.y < bottom;
+        });
+    };
+    if (!label_at("休息一下", 540, 760, 6, 55) || !label_at("领袖", 780, 858, 74, 110)) {
+        return std::nullopt;
+    }
+    constexpr int title_left = 850;
+    constexpr int title_top = 113;
+    constexpr int title_bottom = 149;
+    std::vector<const TextObservation*> title_tokens;
+    for (const auto& text : texts) {
+        if (std::isfinite(text.score) && text.score >= .90 && text.x >= title_left && text.x < 1150 &&
+            text.y >= title_top && text.y < title_bottom) {
+            title_tokens.push_back(&text);
+        }
+    }
+    std::ranges::sort(title_tokens, {}, [](const auto* text) { return text->x; });
+    std::string title;
+    for (const auto* token : title_tokens) {
+        if (std::abs(token->y - title_tokens.front()->y) > 10) {
+            return std::nullopt;
+        }
+        title += normalize_boss_family(token->text);
+    }
+    for (const auto& boss : SeasonBossCatalogue) {
+        if (title == normalize_boss_family(std::string(boss.family_name))) {
+            return std::string(boss.family_name);
+        }
+    }
+    return std::nullopt;
+}
+
+struct EnemyPreviewRound
+{
+    int number;
+    bool hidden;
+};
+
+inline std::optional<EnemyPreviewRound> enemy_preview_round(const std::vector<TextObservation>& texts)
+{
+    if (!std::ranges::any_of(texts, is_battle_round_label)) {
+        return std::nullopt;
+    }
+    const auto hidden = observe_hidden_round(texts);
+    std::optional<int> numeric;
+    for (const auto& text : texts) {
+        if (!std::isfinite(text.score) || text.score < .85 || !is_round_badge_position(text.x, text.y)) {
+            continue;
+        }
+        int round = 0;
+        const char* end = text.text.data() + text.text.size();
+        const auto [parsed, error] = std::from_chars(text.text.data(), end, round);
+        if (error != std::errc() || parsed != end || round < 1 || round > 20) {
+            continue;
+        }
+        if (hidden || (numeric && *numeric != round)) {
+            return std::nullopt;
+        }
+        numeric = round;
+    }
+    if (hidden) {
+        return EnemyPreviewRound { HiddenCoreRound, true };
+    }
+    return numeric ? std::optional(EnemyPreviewRound { *numeric, false }) : std::nullopt;
 }
 
 struct BossObjective
@@ -134,18 +208,32 @@ inline bool known_boss_family(const std::string& family)
     });
 }
 
-inline bool scheduled_independent_boss_preparation(
+inline bool scheduled_boss_preparation(
     std::string_view mode,
     int observed_round,
     int scheduled_round,
     int difficulty,
     std::string_view verified_family)
 {
-    return mode == "independent" && observed_round >= 2 && observed_round <= 20 &&
-           observed_round == scheduled_round && difficulty >= 1 && difficulty <= 20 &&
-           std::any_of(SeasonBossCatalogue.begin(), SeasonBossCatalogue.end(), [&](const auto& boss) {
+    if (observed_round < 2 || observed_round > 20 || observed_round != scheduled_round || difficulty < 1) {
+        return false;
+    }
+    if (mode == "joint") {
+        // Joint difficulty numbers are not solo regulation levels. An opening
+        // announcement supplies the identity without assuming solo Boss stats.
+        return difficulty <= 4 && std::ranges::any_of(SeasonBossCatalogue, [&](const auto& boss) {
+                   return boss.family_name == verified_family;
+               });
+    }
+    return mode == "independent" && difficulty <= 20 && std::ranges::any_of(SeasonBossCatalogue, [&](const auto& boss) {
                return boss.family_name == verified_family && boss.hp_by_difficulty[difficulty - 1] > 0;
            });
+}
+
+inline bool
+    independent_wave_before_boss(std::string_view mode, int observed_round, int scheduled_boss_round, bool bonus_round)
+{
+    return mode == "independent" && observed_round > 0 && observed_round < scheduled_boss_round && !bonus_round;
 }
 
 // Bind a catalogue variant to a recognized solo phase, never to a numeric
@@ -241,26 +329,85 @@ inline std::vector<BoardCell> estimate_five_by_three_boss_footprint(BoardCell ce
     return cells;
 }
 
+// The front of the deployable field anchors the three-row stationary
+// footprint. The bottom ingress spur is not an anchor for the front column.
+inline std::vector<BoardCell>
+    estimate_stationary_boss_edge_footprint(const std::vector<BoardCell>& buildable, BoardCell spawn, bool right_side)
+{
+    std::optional<BoardCell> edge;
+    for (const auto& cell : buildable) {
+        const auto [col, row] = cell;
+        if (row < 1 || row > 3) {
+            continue;
+        }
+        if (!edge || (right_side ? col > edge->first : col < edge->first) ||
+            (col == edge->first && row < edge->second)) {
+            edge = cell;
+        }
+    }
+    if (!edge) {
+        return {};
+    }
+    const auto [col, row] = *edge;
+    const int direction = right_side ? 1 : -1;
+    const int spawn_column = direction * (spawn.first - col);
+    if (spawn_column < 0 || spawn_column >= 4 || spawn.second < row || spawn.second > row + 2 || row + 2 > 4 ||
+        col + 3 * direction < 0 || col + 3 * direction > 12) {
+        return {};
+    }
+    std::vector<BoardCell> cells;
+    for (int y = row; y < row + 3; ++y) {
+        for (int offset = 0; offset < 4; ++offset) {
+            cells.emplace_back(col + offset * direction, y);
+        }
+    }
+    return cells;
+}
+
 inline BossInterception boss_interception_for_solo(
     const BossObjective& boss,
     std::string_view map_id,
     const std::vector<BoardCell>& deployable_ground_route)
 {
-    if (boss.possible_enemy_ids.size() != 1 || boss.possible_enemy_ids.front() != "enemy_2124_dyjsfg" ||
-        boss.stationary_route) {
+    if (boss.possible_enemy_ids.size() != 1 || boss.stationary_route) {
         return {};
     }
-    // 矩兽's resistance drops when stopped. Plan for two blocks so a
-    // baseline single-block actor does not get credit through Overload.
-    BossInterception result { boss.movement_waypoints, 2 };
-    if (map_id == "m03" && std::ranges::find(result.cells, BoardCell { 3, 4 }) != result.cells.end()) {
-        // The D7 battle showed the west approach to this checkpoint at (4,4).
-        result.cells.emplace_back(4, 4);
+    const auto& enemy = boss.possible_enemy_ids.front();
+    BossInterception result;
+    if (enemy == "enemy_2124_dyjsfg") {
+        // The resistance drops when stopped. Require two blocks through Overload.
+        result = { boss.movement_waypoints, 2 };
+        if (map_id == "m03" && std::ranges::find(result.cells, BoardCell { 3, 4 }) != result.cells.end()) {
+            // The D7 battle showed the west approach to this checkpoint at (4,4).
+            result.cells.emplace_back(4, 4);
+        }
+    }
+    else if (
+        enemy == "enemy_9037_aceel" && map_id == "m06" &&
+        boss.movement_waypoints == std::vector<BoardCell> { { 9, 1 }, { 3, 4 }, { 9, 3 } }) {
+        // A block neutralises the fin's shield. The N12 m06 recording shows
+        // sustained contact at Irene's (7,3); the sparse client checkpoints
+        // omit this part of the route.
+        result = { { { 7, 3 } }, 1 };
     }
     std::erase_if(result.cells, [&](BoardCell cell) {
         return std::ranges::find(deployable_ground_route, cell) == deployable_ground_route.end();
     });
     return result;
+}
+
+// The footprint still describes possible reach. Use the nearby cells only
+// as a preference when a stationary spawn lies inside that estimate.
+inline std::vector<BoardCell> estimated_stationary_boss_core(std::span<const BoardCell> footprint, BoardCell spawn)
+{
+    if (std::ranges::find(footprint, spawn) == footprint.end()) {
+        return {};
+    }
+    auto core = std::vector<BoardCell>(footprint.begin(), footprint.end());
+    std::erase_if(core, [&](const auto& cell) {
+        return std::abs(cell.first - spawn.first) + std::abs(cell.second - spawn.second) > 1;
+    });
+    return core;
 }
 
 // Use a shared spawn only for a registered solo board.

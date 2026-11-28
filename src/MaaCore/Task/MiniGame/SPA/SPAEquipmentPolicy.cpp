@@ -12,6 +12,20 @@
 #include <string_view>
 #include <utility>
 
+int asst::spa::equipment_base_block_delta(std::string_view name)
+{
+    if (name.starts_with("进阶")) {
+        name.remove_prefix(std::string_view("进阶").size());
+    }
+    if (name == "乌萨斯呼吸器") {
+        return 1;
+    }
+    if (name == "不退者力场" || name == "不退者卫护系统") {
+        return 2;
+    }
+    return name == "雪祀之衣" ? -1 : 0;
+}
+
 int asst::spa::equipment_capacity(const std::string& recipient, bool elite)
 {
     const auto stats = season_combat_stats(recipient, elite);
@@ -137,6 +151,9 @@ void asst::spa::PersistentEquipmentPreparation::begin_round(int round)
         m_verified_assignments = 0;
         m_boss_finalization_failures = 0;
         m_failed_names.clear();
+        // A held-preview miss did not commit an input. The next round can
+        // show a different overlay even when every occupant stayed in place.
+        m_rejected_pairs.clear();
     }
 }
 
@@ -217,8 +234,10 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
     const RejectedEquipmentPairs& rejected_pairs)
 {
     EquipmentAssignment best;
+    bool best_recipient_marked = false;
     for (const auto& name : candidates) {
         const bool freeze_gear = name == "谢拉格不融冰";
+        const bool preparation_growth_letter = name == "卫戍推荐信";
         const auto item =
             std::find_if(equipment_profiles().begin(), equipment_profiles().end(), [&](const auto& profile) {
                 return profile.name == name;
@@ -228,6 +247,8 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
             (item->role == EquipmentRole::Redeployment && name != "不屈弹射器")) {
             continue;
         }
+        const bool battle_effect = item->role == EquipmentRole::Damage || item->role == EquipmentRole::Control ||
+                                   item->role == EquipmentRole::SkillRecovery;
         for (const auto& target : recipients) {
             if (target.name.empty() || !target.slots_known || rejected_pairs.contains({ name, target.name }) ||
                 target.equipped.size() >= static_cast<size_t>(equipment_capacity(target.name, target.elite)) ||
@@ -235,13 +256,16 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
                 std::find(target.equipped.begin(), target.equipped.end(), name) != target.equipped.end()) {
                 continue;
             }
+            const bool drum_charge =
+                name == "莱塔尼亚小鼓" && (target.carry || target.healer) && target.drum_engagement_cells > 0;
             if ((item->role == EquipmentRole::Damage && !target.attacks && !target.healer) ||
                 ((name == "源石溶剂" || name == "不屈弹射器") &&
                  (!target.deliberate_redeploy || !context.growth_battle_available)) ||
                 (item->role == EquipmentRole::Defense && !target.frontline && name != "雪祀之衣" && name != "伪装服") ||
                 (item->role == EquipmentRole::Growth && !target.active_own_pact) ||
+                (preparation_growth_letter && !target.active_primary_pact && !target.active_planned_support_pact) ||
                 (item->role == EquipmentRole::SkillRecovery && !target.skill_growth_engine &&
-                 !target.freeze_skill_engine) ||
+                 !target.freeze_skill_engine && !drum_charge) ||
                 (item->role == EquipmentRole::Control && !target.attacks)) {
                 continue;
             }
@@ -258,11 +282,23 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
                 (name == "M3茧甲" && target.deliberate_redeploy) ||
                 ((name == "驱逐者警棍" || name == "驱逐者瓦斯" || name == "驱逐者防暴装备") &&
                  !context.status_source_known) ||
-                (name == "瓶装烈性反应" && !context.elemental_source_known) ||
+                (name == "瓶装烈性反应" && (!target.attacks || !context.elemental_source_known)) ||
                 (name == "终极维式重锤" && context.special_hammer_types <= 0)) {
                 continue;
             }
-            int score = item->score + (target.carry ? 70 : 0);
+            // This letter adds layers to qualifying pacts at preparation end.
+            // The recipient's offensive role does not change that effect.
+            int score = item->score + (target.carry && !preparation_growth_letter ? 70 : 0);
+            score += preparation_growth_letter && target.active_primary_pact ? 30 : 0;
+            if (name == "精准狙击镜") {
+                score += target.sniper_three_tile_reach ? 70 : 0;
+                if (target.sniper_engagement_attack_weight > 0) {
+                    score += 90 + std::min(160, target.sniper_engagement_attack_weight / 10);
+                }
+            }
+            if (drum_charge) {
+                score += 40 + target.drum_engagement_cells * 10;
+            }
             if (freeze_gear && context.kjerag_freeze_growth_active) {
                 score += target.name == "耶拉" ? 120 : target.max_range_distance * 8;
             }
@@ -270,9 +306,14 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
                 score += 90;
             }
             score += item->role == EquipmentRole::Defense && target.frontline ? 60 : 0;
+            if (target.frontline_contact && equipment_base_block_delta(name) > 0) {
+                score += 100;
+            }
             score += item->role == EquipmentRole::Sustain && target.healer ? 50 : 0;
             score += item->role == EquipmentRole::SkillRecovery && target.skill_growth_engine ? 90 : 0;
-            score += item->role == EquipmentRole::Growth && target.skill_growth_engine ? 60 : 0;
+            score += item->role == EquipmentRole::Growth && target.skill_growth_engine && !preparation_growth_letter
+                         ? 60
+                         : 0;
             score += (name == "源石溶剂" || name == "不屈弹射器") && target.deliberate_redeploy ? 90 : 0;
             if (target.equipped.empty()) {
                 // Jessica counts equipped operators, not occupied slots.
@@ -281,9 +322,56 @@ asst::spa::EquipmentAssignment asst::spa::choose_equipment_assignment(
             // Spread generic equipment when the immediate role benefit ties;
             // filling the second slot is still allowed when it scores higher.
             score -= static_cast<int>(target.equipped.size()) * 12;
-            if (!best.found || score > best.score) {
+            // A mark signals exposure to consumption damage. It does not establish defeat.
+            const bool marked = battle_effect && target.marked_for_egir_consumption;
+            if (!best.found || score > best.score ||
+                (score == best.score && name == best.equipment && best_recipient_marked && !marked)) {
                 best = { true, name, target.name, score };
+                best_recipient_marked = marked;
             }
+        }
+    }
+    return best;
+}
+
+asst::spa::EquipmentAssignment asst::spa::choose_combat_equipment_before_upgrade(
+    const EquipmentContext& shop,
+    int upgrade_price,
+    const EquipmentAssignmentContext& context,
+    const std::vector<EquipmentProfile>& offers,
+    const std::vector<EquipmentRecipient>& recipients,
+    const RejectedEquipmentPairs& rejected_pairs)
+{
+    EquipmentAssignment best;
+    int best_price = 0;
+    if (upgrade_price <= 0 || upgrade_price > shop.funds) {
+        return best;
+    }
+    for (const auto& offer : offers) {
+        const bool combat = offer.role == EquipmentRole::Damage || offer.role == EquipmentRole::Defense ||
+                            offer.role == EquipmentRole::Sustain || offer.role == EquipmentRole::Control ||
+                            offer.role == EquipmentRole::SkillRecovery;
+        if (!combat || offer.consumable || offer.price > shop.funds || offer.price <= shop.funds - upgrade_price ||
+            std::ranges::count(offers, offer.name, &EquipmentProfile::name) != 1) {
+            continue;
+        }
+        auto assignment = choose_equipment_assignment(context, { offer.name }, recipients, rejected_pairs);
+        if (!assignment.found) {
+            continue;
+        }
+        const auto target = std::ranges::find(recipients, assignment.recipient, &EquipmentRecipient::name);
+        if (target == recipients.end()) {
+            continue;
+        }
+        auto purchase = shop;
+        purchase.target_deployed = true;
+        purchase.target_is_carry = target->carry;
+        purchase.primary_active = target->active_own_pact;
+        if (choose_equipment(purchase, { offer }).buy &&
+            (!best.found || assignment.score > best.score ||
+             (assignment.score == best.score && offer.price < best_price))) {
+            best = std::move(assignment);
+            best_price = offer.price;
         }
     }
     return best;
@@ -410,6 +498,15 @@ bool asst::spa::profitable_next_round_cash_offer(const EquipmentContext& context
     return offer.price < credits * *gain;
 }
 
+bool asst::spa::reserve_recurring_cash_before_upgrade(
+    const EquipmentContext& context,
+    int upgrade_price,
+    const EquipmentProfile& offer)
+{
+    return upgrade_price > 0 && upgrade_price <= context.funds && offer.price > context.funds - upgrade_price &&
+           is_recurring_cash_equipment(offer.name) && profitable_next_round_cash_offer(context, offer);
+}
+
 std::optional<int> asst::spa::next_round_cash_funding_deficit(
     EquipmentContext context,
     const EquipmentProfile& offer,
@@ -497,7 +594,7 @@ const std::vector<asst::spa::EquipmentProfile>& asst::spa::equipment_profiles()
             { "动能加速器", 3, EquipmentRole::Damage, false, false, 24, 6 },
             { "汲取者之心", 3, EquipmentRole::Damage, false, false, 24, 6 },
             { "终极维式重锤", 3, EquipmentRole::Growth, false, false, 28, 6 },
-            { "不退者卫护系统", 6, EquipmentRole::Damage, false, false, 24, 6 },
+            { "不退者卫护系统", 6, EquipmentRole::Defense, false, false, 24, 6 },
             { "动能轰击弩", 6, EquipmentRole::Damage, false, false, 24, 6 },
             { "汲取者之镰", 6, EquipmentRole::Damage, false, false, 24, 6 },
             { "驱逐者防暴装备", 6, EquipmentRole::Damage, false, false, 24, 6 },
@@ -544,6 +641,24 @@ const std::vector<asst::spa::EquipmentProfile>& asst::spa::equipment_profiles()
         return profiles;
     }();
     return p;
+}
+
+bool asst::spa::prefer_growth_letter_before_refresh(
+    const EquipmentContext& context,
+    const EquipmentProfile& offer,
+    int expected_refresh_layers,
+    std::optional<int> observed_primary_layers)
+{
+    if (offer.name != "卫戍推荐信" || offer.consumable || offer.price < 0 || offer.price > context.funds ||
+        !context.target_deployed || !context.primary_active || context.round < 1 || context.boss_round > 20 ||
+        expected_refresh_layers < 0) {
+        return false;
+    }
+    // Use the ordinary version's +1 per preparation and leave out the
+    // modeled Boss round. The recipient and actual equipment are verified on use.
+    const int headroom = 999 - std::clamp(observed_primary_layers.value_or(0), 0, 999);
+    const int projected_layers = std::min(headroom, context.boss_round - context.round);
+    return projected_layers >= 3 && projected_layers > static_cast<long long>(expected_refresh_layers) * offer.price;
 }
 
 asst::spa::EquipmentDecision

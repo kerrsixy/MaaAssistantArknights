@@ -2,6 +2,7 @@
 
 #include "SPAProjection.h"
 #include <algorithm>
+#include <cmath>
 #include <optional>
 
 namespace asst::spa
@@ -16,8 +17,8 @@ inline std::optional<cv::Point> exposed_bench_head(const cv::Mat& image, cv::Poi
         return std::nullopt;
     }
     const auto centres = bench_source_centres(image);
-    // The final detected slot is directly badge-supported: gap recovery in
-    // bench_source_centres can only insert internal slots, never the last one.
+    // The final detected slot still needs its own tier badge and sprite,
+    // including when the row spacing helped separate its badge from a shadow.
     if (centres.empty() || centres.back() != source) {
         return std::nullopt;
     }
@@ -45,17 +46,72 @@ inline std::optional<cv::Point> exposed_bench_head(const cv::Mat& image, cv::Poi
 
 // The badge-backed head anchors the last slot when its normal foot is under
 // the shop. Its lower left edge is the observed clickable part of the sprite.
-inline std::optional<cv::Point> bench_inventory_inspection_point(const cv::Mat& frame, cv::Point centre)
+inline std::optional<cv::Point>
+    bench_inventory_inspection_point(const cv::Mat& frame, cv::Point centre, bool inspect_occluded_edge = false)
 {
     const auto foot = centre + cv::Point(0, 30);
     if (!overlaps_expanded_shop_controls(foot)) {
         return foot;
     }
     const auto contact = centre + cv::Point(-17, 24);
-    if (overlaps_expanded_shop_controls(contact + cv::Point(2, 0)) || !exposed_bench_head(frame, centre)) {
+    if (!overlaps_expanded_shop_controls(contact + cv::Point(2, 0)) && exposed_bench_head(frame, centre)) {
+        return contact;
+    }
+    return inspect_occluded_edge ? exposed_bench_inventory_contact(frame, centre) : std::nullopt;
+}
+
+inline std::optional<cv::Point> exposed_bench_source_side(const cv::Mat& frame, cv::Point source)
+{
+    if (!overlaps_expanded_shop_controls(source)) {
         return std::nullopt;
     }
-    return contact;
+    const auto centres = bench_source_centres(frame);
+    return !centres.empty() && centres.back() == source ? exposed_bench_inventory_contact(frame, source) : std::nullopt;
+}
+
+// Confirm a title-verified operator stayed in its own slot during one item
+// drag. The centre of the sprite tolerates idle motion better than the full
+// inventory thumbnail. Compare against every other visible slot before input.
+inline std::optional<cv::Point>
+    recheck_bench_item_recipient(const cv::Mat& verified_frame, const cv::Mat& frame, cv::Point anchor)
+{
+    if (verified_frame.type() != CV_8UC3 || verified_frame.size() != cv::Size(1280, 720) || anchor.x < 140 ||
+        anchor.x >= 1000 || anchor.y != 450) {
+        return std::nullopt;
+    }
+    const cv::Rect body(anchor.x - 23, 412, 46, 54);
+    cv::Mat reference;
+    cv::GaussianBlur(verified_frame(body), reference, cv::Size(3, 3), 0);
+    cv::Scalar mean, deviation;
+    cv::meanStdDev(reference, mean, deviation);
+    if (std::max({ deviation[0], deviation[1], deviation[2] }) < 20) {
+        return std::nullopt;
+    }
+
+    double recipient_score = -1;
+    double other_score = -1;
+    std::optional<cv::Point> recipient;
+    for (const auto centre : bench_source_centres(frame, true)) {
+        cv::Mat patch, scores;
+        cv::GaussianBlur(frame(cv::Rect(centre.x - 28, 409, 56, 61)), patch, cv::Size(3, 3), 0);
+        cv::matchTemplate(patch, reference, scores, cv::TM_CCOEFF_NORMED);
+        double score = 0;
+        cv::minMaxLoc(scores, nullptr, &score);
+        if (std::abs(centre.x - anchor.x) <= 4) {
+            if (recipient) {
+                return std::nullopt;
+            }
+            recipient = centre;
+            recipient_score = score;
+        }
+        else {
+            other_score = std::max(other_score, score);
+        }
+    }
+    if (!recipient || recipient_score < .88 || recipient_score - other_score < .10) {
+        return std::nullopt;
+    }
+    return bench_inventory_inspection_point(frame, *recipient);
 }
 
 inline bool bench_inspection_panel_absent(const cv::Mat& image)

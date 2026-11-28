@@ -2331,6 +2331,10 @@ DEBUG 目錄下儲存的圖片有數量限制，超出後會自動清理舊圖�
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Specific">指定策略</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Title">策略選擇</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Unclaimed">優先解鎖策略章</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval">傳送間隔（局）</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval.Tip">從本次任務第 1 局起，每 N 局允許傳送表情。</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesPerMatch">每局最多傳送</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesReset">恢復預設</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Add">新增主題</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.AlreadySet">目標已是目前主題：{0}，無需切換</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Locked">主題未解鎖，無法切換：{0}</system:String>
@@ -2568,6 +2572,7 @@ HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Notifications\Settin
     <system:String x:Key="Toolbox.MiniGame.SPA.Difficulty">規程等級</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.PlanningTip">預設啟用動態規劃：結合禁用資訊、實際卡池與陣容，決定購買、升級、刷新及部署。功能仍在驗證。</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RecoveryLog">衛戍協議：恢復登入並重新連線目前對局</system:String>
+    <system:String x:Key="Toolbox.MiniGame.SPA.JointTakeoverLog">衛戍協議聯機自動化已中斷。請立即切回遊戲，接手目前對局，以免因無操作被判離場。</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.ResultLog">衛戍協議：{0}，通過 {1} 回合，已返回主頁</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RoundLog">衛戍協議：第 {0} 回合，上場幹員：{1}</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.StrategyLog">衛戍協議：策略 {0}</system:String>

@@ -1,6 +1,7 @@
 #pragma once
 #include "MaaUtils/NoWarningCV.hpp"
 #include "SPAPlacementPolicy.h"
+#include <array>
 #include <optional>
 #include <string>
 #include <utility>
@@ -12,6 +13,16 @@ namespace asst::spa
 // Red pending damage and neighboring header ornaments are excluded. This
 // provides an OCR crop only; absent or ambiguous evidence stays unknown.
 std::optional<cv::Rect> defence_life_number_roi(const cv::Mat& image);
+// Locate the leak digits inside the compact battle HUD's orange badge.
+std::optional<int> joint_settlement_own_column(const cv::Mat& image);
+std::optional<int> compact_joint_preparation_countdown(const cv::Mat& image);
+std::optional<int> orange_joint_preparation_countdown(const cv::Mat& image, const cv::Mat& digit_atlas);
+std::optional<cv::Rect> compact_battle_leak_number_roi(const cv::Mat& image);
+// Return digit crops inside the gold price badges on the compact shop skin.
+// Entries follow shop_column_from_right(), including gaps for sold cards.
+std::array<std::optional<cv::Rect>, 6> compact_shop_price_badges(const cv::Mat& image);
+bool compact_shop_price_is_zero(const cv::Mat& image, const cv::Rect& digit_crop);
+bool pact_hud_single_digit_visible(const cv::Mat& image, int center_x);
 bool pact_hud_single_one_visible(const cv::Mat& image, int center_x);
 // Same expanded inventory frame: exactly the selected slot disappears and
 // every other observed slot remains. Compaction or missing peers is unknown.
@@ -23,8 +34,10 @@ bool inventory_slot_removal_observed(
 // Bench candidates are visual occupancy evidence only. The executor must
 // verify the complete operator identity before transferring a card.
 bool bench_operator_visible(const cv::Mat& image, cv::Point center);
+std::optional<cv::Point> exposed_bench_inventory_contact(const cv::Mat& image, cv::Point centre);
 bool bench_christine_sprite_visible(const cv::Mat& image, cv::Point center);
-std::vector<cv::Point> bench_source_centres(const cv::Mat& image, bool include_christine = false);
+std::vector<cv::Point>
+    bench_source_centres(const cv::Mat& image, bool include_christine = false, bool inspect_occluded_edge = false);
 
 struct InventoryOperatorHint
 {
@@ -83,6 +96,7 @@ struct OccupiedPreviewRegistration
 struct EquipmentPreviewEvidence
 {
     bool verified = false;
+    bool target_compared = false;
     cv::Point target;
     int matches = 0;
     int inliers = 0;
@@ -92,12 +106,18 @@ struct EquipmentPreviewEvidence
     bool occlusion_assisted = false;
     bool blocking_device_assisted = false;
     bool registered_cell_assisted = false;
+
+    bool has_stable_target_comparison() const
+    {
+        return target_compared && inliers >= 100 && inliers >= .9 * matches;
+    }
 };
 
 struct RegisteredReplacementReceiver
 {
     cv::Point cell;
     cv::Mat grid_to_before;
+    bool operator_swap = false;
 };
 
 // Recover the logical tile of an already identified field recipient. This
@@ -138,6 +158,9 @@ std::optional<bool> pact_icon_available(const cv::Mat& image, const cv::Rect& la
 bool overlaps_expanded_shop_controls(cv::Point point, int top_margin = 0);
 bool equipment_inventory_probe_safe(cv::Point point);
 std::vector<cv::Point> equipment_inventory_candidates(const cv::Mat& image);
+bool beacon_reward_hand_visible(const cv::Mat& image, bool upgrade_panel_in_left_slot = false);
+// The held equipment view rescales the bench and can shade the sprite's upper half.
+std::optional<cv::Point> held_beacon_recipient_contact(const cv::Mat& before, const cv::Mat& held, cv::Point anchor);
 std::optional<cv::Point>
     added_equipment_contact_hint(const std::vector<cv::Point>& before, const std::vector<cv::Point>& after);
 
@@ -161,6 +184,7 @@ std::optional<char> deployed_facing(const cv::Mat& image, cv::Point foot);
 // Estimate the visible fill of the top battle HUD. No readable fill is
 // unknown, including during a defeat animation or when the HUD disappears.
 std::optional<int> battle_boss_hp_bar_fill_percent(const cv::Mat& image);
+std::optional<cv::Rect> pending_defence_loss_digits(const cv::Mat& image);
 // A single long boss HP bar in the enemy preparation area. This supplies a
 // visible phase marker, not a boss identity or a guessed ground coordinate.
 std::optional<cv::Rect> preparation_boss_health_bar(const cv::Mat& image);

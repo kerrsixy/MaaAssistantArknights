@@ -98,7 +98,10 @@ inline std::array<int, 4> opening_strategy_card_rect(int index, bool details_ope
     return { (details_open ? 391 : 655) + index % 4 * 140, y, 125, std::min(128, 705 - y) };
 }
 
-int choose_opening_strategy_card(const std::vector<OpeningStrategyCard>& cards, bool prefer_unclaimed = true);
+int choose_opening_strategy_card(
+    const std::vector<OpeningStrategyCard>& cards,
+    bool prefer_unclaimed = true,
+    int verified_requested_index = -1);
 
 struct OpeningStrategyContext
 {

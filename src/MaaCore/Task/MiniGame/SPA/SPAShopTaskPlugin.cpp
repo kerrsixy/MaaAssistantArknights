@@ -23,6 +23,22 @@
 
 namespace asst::spa
 {
+bool observe_beacon_reward_hand(const cv::Mat& image)
+{
+    if (beacon_reward_hand_visible(image)) {
+        return true;
+    }
+    if (!beacon_reward_hand_visible(image, true)) {
+        return false;
+    }
+    // At lower shop levels the upgrade panel can occupy the sixth sampling column.
+    // Exempt it only when its footer is identified on this same frame.
+    OCRer footer(image, Rect(168, 635, 116, 55));
+    const auto recognized = footer.analyze();
+    return recognized &&
+           std::ranges::any_of(*recognized, [](const auto& text) { return text.score >= 0.85 && text.text == "升级"; });
+}
+
 std::optional<OperatorCardObservation>
     selected_operator_card(const cv::Mat& image, std::string_view verified_panel_name)
 {
@@ -57,20 +73,20 @@ std::optional<OperatorCardObservation>
         // In some portraits the anchored LV letters extend inside the first
         // crop. Exclude that strip and keep the same numeric/form checks.
         const Rect digit_roi(113, 210, 52, 34);
+        auto cropped = texts;
+        cropped.resize(title_size);
         OCRer digits(image, digit_roi);
         if (const auto recognized = digits.analyze()) {
-            auto cropped = texts;
-            cropped.resize(title_size);
-            bool weak_one = false;
             for (const auto& text : *recognized) {
                 cropped.push_back({ text.text, text.score, text.rect.x, text.rect.y });
-                weak_one = weak_one || (text.text == "1" && text.score >= .80);
             }
             card = observe_operator_card(cropped, names, verified_panel_name);
-            if (!card && weak_one) {
-                // This model reads the whole digit strip independently.
-                // Keep the first read so a competing number still rejects the form.
-                cropped.insert(cropped.end(), texts.begin() + title_size, texts.end());
+        }
+        if (!card) {
+            // Keep both word crops so a competing number still rejects the
+            // form and a clipped LV1 can request an independent digit read.
+            cropped.insert(cropped.end(), texts.begin() + title_size, texts.end());
+            if (std::ranges::any_of(cropped, initial_operator_level_word)) {
                 OCRer numeral(image, digit_roi);
                 numeral.set_without_det(true);
                 numeral.set_use_char_model(true);
@@ -83,9 +99,9 @@ std::optional<OperatorCardObservation>
                         verified_panel_name);
                 }
             }
-            if (card) {
-                LogTrace << "SPA training level recovered from digit crop" << card->name << card->training_level;
-            }
+        }
+        if (card) {
+            LogTrace << "SPA training level recovered from digit crop" << card->name << card->training_level;
         }
     }
     return card;
@@ -195,9 +211,23 @@ std::optional<std::pair<int, double>> pact_hud_number(const cv::Mat& image, int 
     // The blue ring's lower-left arc can become a spurious slash in the
     // wide crop (real Victoria "6" was read as "/6"). Keep the confidence
     // threshold and require agreement from two narrower same-frame crops.
-    const auto first = read(Rect(center_x - 19, 96, 38, 18));
-    const auto second = read(Rect(center_x - 19, 98, 38, 18));
-    if (!primary && !first && !second && pact_hud_single_one_visible(image, center_x)) {
+    const auto first = read(Rect(center_x - 19, 96, 38, 18), .85);
+    const auto second = read(Rect(center_x - 19, 98, 38, 18), .85);
+    if (first && second && first->first == second->first) {
+        const double lower = std::min(first->second, second->second);
+        if (lower >= .95) {
+            return std::pair { first->first, lower };
+        }
+        // One centered white glyph and a matching second read can
+        // corroborate a high-confidence single digit obscured by the ring.
+        const double higher = std::max(first->second, second->second);
+        if (first->first < 10 && higher >= .95 && (!primary || primary->first == first->first) &&
+            pact_hud_single_digit_visible(image, center_x)) {
+            return std::pair { first->first, higher };
+        }
+    }
+    if (!primary && (!first || first->second < .95) && (!second || second->second < .95) &&
+        pact_hud_single_one_visible(image, center_x)) {
         return std::pair { 1, .95 };
     }
     if (!first || !second || first->first != second->first) {
@@ -230,7 +260,19 @@ std::optional<std::pair<int, double>> sale_credit_number(const cv::Mat& image, i
     }
     // The wide crop may include a sprite behind the right edge of the badge.
     // Retry inside the plate, keeping the same signed quote and confidence checks.
-    return read(Rect(button_x + 52, button_y - 45, 37, 16));
+    if (const auto quote = read(Rect(button_x + 52, button_y - 45, 37, 16))) {
+        return quote;
+    }
+    // The right rim can look like a zero immediately after the quote. Trim
+    // it only if the gold boundary is visible along the expected edge.
+    cv::Mat hsv, rim;
+    cv::cvtColor(image(cv::Rect(button_x + 81, button_y - 45, 9, 16)), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(12, 100, 120), cv::Scalar(35, 255, 255), rim);
+    int rim_rows = 0;
+    for (int row = 0; row < rim.rows; ++row) {
+        rim_rows += cv::countNonZero(rim.row(row)) > 0;
+    }
+    return rim_rows >= 13 ? read(Rect(button_x + 52, button_y - 45, 29, 16)) : std::nullopt;
 }
 
 std::optional<int> pact_layers(const cv::Mat& image, const std::string& pact)
@@ -326,6 +368,52 @@ std::optional<int> shop_number(const cv::Mat& image, const Rect& roi, double min
     return parse(enhanced.analyze());
 }
 
+static std::optional<TextObservation> read_round_badge(const cv::Mat& image, const Rect& roi, double minimum_score)
+{
+    OCRer digit(image, roi);
+    digit.set_without_det(true);
+    const auto readout = digit.analyze();
+    if (!readout || readout->size() != 1) {
+        return std::nullopt;
+    }
+    const auto& token = readout->front();
+    if (!std::isfinite(token.score) || token.score < minimum_score || token.text.empty() || token.text.size() > 2 ||
+        !std::all_of(token.text.begin(), token.text.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+        return std::nullopt;
+    }
+    const int round = std::stoi(token.text);
+    return round > 0 && round <= 20 ? std::optional(TextObservation { token.text, token.score, 489, 23 })
+                                    : std::nullopt;
+}
+
+static bool orange_round_plate(const cv::Mat& image)
+{
+    // The orange skin shifts the pale grid plate left. Check both ends;
+    // the middle overlaps the ordinary theme and can contain HUD art.
+    const auto pale_grid = [&](const cv::Rect& edge) {
+        cv::Mat mask;
+        cv::inRange(image(edge), cv::Scalar(130, 155, 125), cv::Scalar(226, 242, 208), mask);
+        return cv::countNonZero(mask) * 4 >= edge.area() * 3;
+    };
+    return pale_grid(cv::Rect(464, 27, 6, 12)) && pale_grid(cv::Rect(496, 27, 6, 12));
+}
+
+std::optional<TextObservation> ordinary_round_badge(const cv::Mat& image, double confidence)
+{
+    if (image.empty() || image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    if (orange_round_plate(image)) {
+        return read_round_badge(image, Rect(467, 24, 33, 17), std::max(.90, confidence));
+    }
+    if (const auto wide = read_round_badge(image, Rect(480, 8, 50, 40), confidence)) {
+        return wide;
+    }
+    // The compact board's gray badge occupies only 35 by 18 pixels.
+    // Exclude the surrounding HUD rails before giving a second reading authority.
+    return read_round_badge(image, Rect(481, 23, 32, 20), std::max(.90, confidence));
+}
+
 std::optional<TextObservation> match_hidden_round_badge(const cv::Mat& image)
 {
     Matcher badge(image);
@@ -342,7 +430,27 @@ std::optional<int> preparation_round_number(const cv::Mat& image, int expected_r
         return std::nullopt;
     }
     if (expected_round != HiddenCoreRound) {
-        return shop_number(image, Rect(480, 8, 50, 40), confidence);
+        const bool shifted_plate = orange_round_plate(image);
+        auto current = shifted_plate ? std::nullopt : shop_number(image, Rect(480, 8, 50, 40), confidence);
+        if (!current) {
+            if (const auto badge = ordinary_round_badge(image, confidence)) {
+                current = std::stoi(badge->text);
+            }
+        }
+        if (current && (shifted_plate || current == expected_round)) {
+            return current;
+        }
+        OCRer header(image, Rect(410, 10, 91, 37));
+        if (const auto recognized = header.analyze()) {
+            std::vector<TextObservation> texts;
+            for (const auto& text : *recognized) {
+                texts.push_back({ text.text, text.score, text.rect.x, text.rect.y });
+            }
+            if (const auto shifted = shifted_numeric_round_badge(texts)) {
+                return shifted;
+            }
+        }
+        return current;
     }
     const auto badge = match_hidden_round_badge(image);
     OCRer header(image, Rect(90, 0, 440, 65));
@@ -425,9 +533,23 @@ bool asst::spa::ShopTaskPlugin::configure_bounty(std::string name, bool confirm,
     return true;
 }
 
+bool asst::spa::ShopTaskPlugin::configure_joint_bounty(std::string name, int slot)
+{
+    if (slot < 0 || !m_require_joint_reward_turn || !configure_supply(std::move(name), slot)) {
+        return false;
+    }
+    m_bounty = true;
+    return true;
+}
+
 bool asst::spa::ShopTaskPlugin::configure_tactical(std::string name, bool confirm, int slot)
 {
-    if (slot < 0 || !configure_bounty(std::move(name), confirm, slot)) {
+    if (slot < 0) {
+        return false;
+    }
+    const bool configured = m_require_joint_reward_turn ? configure_supply(std::move(name), slot)
+                                                        : configure_bounty(std::move(name), confirm, slot);
+    if (!configured) {
         return false;
     }
     m_tactical = true;
@@ -547,7 +669,7 @@ bool asst::spa::ShopTaskPlugin::run_strategy_refresh(const cv::Mat& initial)
         for (const auto& text : items) {
             if (text.score >= .85 && text.rect.y >= 630 && text.rect.y <= 690) {
                 if (const auto slot = shop_column_from_right(text.rect.x)) {
-                    names.emplace_back(*slot, text.text);
+                    names.emplace_back(*slot, canonical_shop_card_name(text.text));
                 }
             }
         }
@@ -636,16 +758,33 @@ bool asst::spa::ShopTaskPlugin::run_strategy_refresh(const cv::Mat& initial)
     return verified;
 }
 
-std::optional<int> asst::spa::equipment_shop_price(const cv::Mat& image, int slot)
+std::optional<int> asst::spa::shop_card_price(const cv::Mat& image, int slot, bool prefer_free_badge)
 {
-    if (slot < 0 || slot > 5) {
+    if (slot < 0 || slot > 5 || image.cols != 1280 || (image.rows != 720 && image.rows != 719) ||
+        image.type() != CV_8UC3) {
         return std::nullopt;
+    }
+    const auto compact_badges = compact_shop_price_badges(image);
+    if (const auto& badge = compact_badges[slot]) {
+        if (compact_shop_price_is_zero(image, *badge)) {
+            return 0;
+        }
+        return shop_number(image, make_rect<Rect>(*badge), .65);
+    }
+    if (std::any_of(compact_badges.begin(), compact_badges.end(), [](const auto& badge) {
+            return badge.has_value();
+        })) {
+        return std::nullopt;
+    }
+
+    const Rect free_badge(1038 - slot * 162, 515, 24, 25);
+    if (prefer_free_badge && shop_number(image, Rect(free_badge.x, 510, free_badge.width, 30)) == 0) {
+        return 0;
     }
     if (const auto price = shop_number(image, Rect(1050 - slot * 162, 515, 24, 25))) {
         return price;
     }
-    const auto zero = shop_number(image, Rect(1038 - slot * 162, 515, 24, 25));
-    return zero == 0 ? zero : std::nullopt;
+    return !prefer_free_badge && shop_number(image, free_badge) == 0 ? std::optional(0) : std::nullopt;
 }
 
 bool asst::spa::ShopTaskPlugin::run_equipment_discount(const cv::Mat& image)
@@ -673,7 +812,7 @@ bool asst::spa::ShopTaskPlugin::run_equipment_discount(const cv::Mat& image)
         if (matches != 1 || observe_page(texts, {}).page != Page::Preparation || (require_view && !view_visible)) {
             return std::nullopt;
         }
-        return equipment_shop_price(frame, m_slot);
+        return shop_card_price(frame, m_slot);
     };
     const int base_price = m_price + 1;
     const Point view(1155, 235);
@@ -812,14 +951,31 @@ bool asst::spa::ShopTaskPlugin::_run()
         // deployment.
         const int center_x = 1010 - m_slot * 162;
         const Rect card(center_x - 70, 625, 140, 70);
-        const int price_x = (m_price == 0 ? 1038 : 1050) - m_slot * 162;
-        const auto price = shop_number(image, Rect(price_x, 515, 24, 25));
+        const auto price = shop_card_price(image, m_slot);
         if (!price || *price != m_price || !ctrler()->click(card) || !sleep(m_fast_mode ? 240 : 450)) {
             return false;
         }
+        const bool compact_shop = compact_shop_price_badges(image)[m_slot].has_value();
         std::optional<Rect> confirm;
         for (int attempt = 0; attempt < 3 && !confirm; ++attempt) {
             const auto selected = ctrler()->get_image();
+            if (compact_shop) {
+                // Exclude the card icon that OCR can attach to the purchase label.
+                OCRer label(selected, Rect(center_x - 48, 650, 96, 58));
+                if (const auto recognized = label.analyze(); recognized && recognized->size() == 1) {
+                    const auto& text = recognized->front();
+                    const std::vector<TextObservation> focused { { text.text, text.score, text.rect.x, text.rect.y } };
+                    if (purchase_confirmation_control(focused, m_slot)) {
+                        confirm = text.rect;
+                        break;
+                    }
+                    // The wide frame can append the faded item title to
+                    // “无法购买”. Keep the exact slot-local rejection too.
+                    if (reconcile_purchase_rejection(selected, focused, m_slot)) {
+                        return false;
+                    }
+                }
+            }
             OCRer confirmation_ocr(selected, Rect(100, 590, 1000, 130));
             if (const auto recognized = confirmation_ocr.analyze()) {
                 std::vector<TextObservation> texts;
@@ -835,6 +991,22 @@ bool asst::spa::ShopTaskPlugin::_run()
                             confirm = text.rect;
                         }
                     }
+                }
+            }
+            if (!confirm && attempt == 1 && preparation_round_number(selected, m_round) == m_round &&
+                shop_number(selected, Rect(1180, 510, 45, 40)) == m_funds &&
+                shop_card_price(selected, m_slot) == m_price) {
+                OCRer title(selected, Rect(center_x - 68, 663, 138, 39));
+                const auto names = title.analyze();
+                if (names && std::ranges::any_of(*names, [&](const auto& text) {
+                        return text.score >= .9 && canonical_shop_card_name(text.text) == m_name;
+                    })) {
+                    // Reopen via the portrait, outside the payment button.
+                    // A missed opening must never turn into a blind purchase.
+                    auto retry = basic_info_with_what("SPAShopCardReopened");
+                    retry["details"] = json::object { { "name", m_name }, { "round", m_round }, { "slot", m_slot } };
+                    callback(AsstMsg::SubTaskExtraInfo, retry);
+                    ctrler()->click(Point(center_x, 590));
                 }
             }
             if (!confirm && attempt < 2 && !sleep(200)) {
@@ -993,7 +1165,7 @@ bool asst::spa::ShopTaskPlugin::_run()
         return false;
     }
     std::vector<TextObservation> texts;
-    if (m_bounty) {
+    if (m_bounty && !m_supply) {
         std::optional<Rect> target;
 
         // Candidate descriptions are frequently split across two OCR boxes
@@ -1230,16 +1402,31 @@ bool asst::spa::ShopTaskPlugin::_run()
                 target = text.rect;
             }
         }
-        if (observe_page(texts, {}).page != Page::EquipmentSupply || !target || !ctrler()->click(*target) ||
-            !sleep(1200)) {
-            LogError << "SPA supply selection preconditions or input failed";
+        const auto reward_page = m_tactical ? Page::TacticalDecision
+                                 : m_bounty ? Page::BountySelection
+                                            : Page::EquipmentSupply;
+        if (observe_page(texts, {}).page != reward_page || !target) {
+            LogError << "SPA reward selection preconditions failed";
             return false;
         }
-        auto info = basic_info_with_what("SPASupplySelectionIssued");
+        const auto joint_column = joint_supply ? equipment_supply_slot(target->x) : std::nullopt;
+        // The joint title may only open a tooltip. The equipment picture
+        // lies inside the same verified card and is clear of description labels.
+        const int joint_row_offset = target->y >= 410 ? 297 : 0;
+        const bool selected_card = joint_column
+                                       ? ctrler()->click(Point(231 + 342 * *joint_column, 152 + joint_row_offset))
+                                       : ctrler()->click(*target);
+        if (!selected_card || !sleep(1200)) {
+            return false;
+        }
+        auto info = basic_info_with_what(
+            m_tactical ? "SPATacticalSelectionIssued"
+            : m_bounty ? "SPABountySelectionIssued"
+                       : "SPASupplySelectionIssued");
         info["details"] =
             json::object { { "name", m_name }, { "slot", m_supply_slot }, { "inventory_verified", false } };
         callback(AsstMsg::SubTaskExtraInfo, info);
-        const auto funds_before = shop_number(image, Rect(1180, 510, 45, 40));
+        const auto funds_before = joint_supply ? std::nullopt : shop_number(image, Rect(1180, 510, 45, 40));
         image = ctrler()->get_image();
         ocr.set_image(image);
         const auto selected = ocr.analyze();
@@ -1263,13 +1450,34 @@ bool asst::spa::ShopTaskPlugin::_run()
                 }
             }
         }
-        if ((!joint_supply && !funds_before) || !identity_verified || !confirmation ||
-            (joint_supply && supply_own_turn(selected_supply_texts) != true) || !ctrler()->click(*confirmation)) {
+        const bool still_own_turn = !joint_supply || supply_own_turn(selected_supply_texts) == true;
+        if (!confirmation && joint_column && still_own_turn && identity_verified) {
+            OCRer button(image, Rect(176 + 342 * *joint_column, 252 + joint_row_offset, 280, 80));
+            if (const auto buttons = button.analyze()) {
+                for (const auto& text : *buttons) {
+                    if (text.score >= 0.9 && text.text == "确认选择") {
+                        if (confirmation) {
+                            confirmation.reset();
+                            break;
+                        }
+                        confirmation = text.rect;
+                    }
+                }
+            }
+        }
+        if ((!joint_supply && !funds_before) || !identity_verified || !confirmation || !still_own_turn ||
+            !ctrler()->click(*confirmation)) {
+            if (joint_supply) {
+                save_evidence(image, utils::path("debug/SPA/joint_supply_selection_unverified"), false);
+            }
             LogError << "SPA selected supply confirmation was not verified";
             return false;
         }
         m_supply_confirmation_issued = true;
-        info = basic_info_with_what("SPASupplyConfirmationIssued");
+        info = basic_info_with_what(
+            m_tactical ? "SPATacticalConfirmationIssued"
+            : m_bounty ? "SPABountyConfirmationIssued"
+                       : "SPASupplyConfirmationIssued");
         info["details"] = json::object { { "name", m_name }, { "inventory_verified", false } };
         callback(AsstMsg::SubTaskExtraInfo, info);
         if (!sleep(1200)) {
@@ -1299,11 +1507,14 @@ bool asst::spa::ShopTaskPlugin::_run()
             }
             funds_after = shop_number(image, Rect(1180, 510, 45, 40));
             const auto page = observe_page(texts, {});
-            if (supply_preparation_restored(joint_supply, page.page, funds_before, funds_after)) {
+            const bool next_decision_owner =
+                (m_tactical || m_bounty) && page.page == reward_page && supply_own_turn(texts) == false;
+            if (next_decision_owner ||
+                supply_preparation_restored(joint_supply, page.page, funds_before, funds_after)) {
                 restored = true;
                 break;
             }
-            if (!expanded && page.page != Page::EquipmentSupply && ready && expand &&
+            if (!expanded && page.page != reward_page && ready && expand &&
                 (joint_supply || funds_after == funds_before)) {
                 if (!ctrler()->click(*expand)) {
                     return false;
@@ -1318,7 +1529,10 @@ bool asst::spa::ShopTaskPlugin::_run()
             LogError << "SPA supply outcome requires reconciliation; no retry will be issued";
             return false;
         }
-        info = basic_info_with_what("SPASupplySelectionConfirmed");
+        info = basic_info_with_what(
+            m_tactical ? "SPATacticalChoiceCommitted"
+            : m_bounty ? "SPABountySelectionConfirmed"
+                       : "SPASupplySelectionConfirmed");
         info["details"] = json::object { { "name", m_name },
                                          { "funds_before", funds_before.value_or(-1) },
                                          { "funds_after", funds_after.value_or(-1) },
@@ -1349,8 +1563,8 @@ bool asst::spa::ShopTaskPlugin::_run()
             }
             freeze_rect = text.rect;
         }
-        if (!m_upgrade && !m_refresh && text.score >= 0.85 && text.text == m_name && text.rect.y >= 630 &&
-            text.rect.y <= 690 && shop_column_from_right(text.rect.x) &&
+        if (!m_upgrade && !m_refresh && text.score >= 0.85 && canonical_shop_card_name(text.text) == m_name &&
+            text.rect.y >= 630 && text.rect.y <= 690 && shop_column_from_right(text.rect.x) &&
             (m_slot == -1 || *shop_column_from_right(text.rect.x) == m_slot)) {
             if (name_rect) {
                 LogError << "SPA shop target identity is ambiguous";
@@ -1416,7 +1630,7 @@ bool asst::spa::ShopTaskPlugin::_run()
             for (const auto& text : items) {
                 if (text.score >= 0.85 && text.rect.x >= 125 && text.rect.x < 1100 && text.rect.y >= 630 &&
                     text.rect.y <= 690) {
-                    names.push_back(text.text);
+                    names.emplace_back(canonical_shop_card_name(text.text));
                 }
             }
             std::sort(names.begin(), names.end());
@@ -1569,12 +1783,7 @@ bool asst::spa::ShopTaskPlugin::_run()
         return true;
     }
     const int slot = *shop_column_from_right(name_rect->x);
-    // Free-promotion badges center the zero differently from paid gold-coin prices.
-    const int price_x = (m_price == 0 ? 1038 : 1050) - slot * 162;
-    auto price = shop_number(image, Rect(price_x, 515, 24, 25));
-    if (!price && m_price == 0) {
-        price = equipment_shop_price(image, slot);
-    }
+    const auto price = shop_card_price(image, slot, m_price == 0);
     if (!price || *price != m_price || !ctrler()->click(*name_rect) || !sleep(m_fast_mode ? 350 : 800)) {
         LogError << "SPA shop price or selection could not be verified";
         return false;
@@ -1593,7 +1802,8 @@ bool asst::spa::ShopTaskPlugin::_run()
     std::vector<TextObservation> detail_texts;
     for (const auto& text : *detail) {
         detail_texts.push_back({ text.text, text.score, text.rect.x, text.rect.y });
-        if (text.score >= 0.85 && text.text == m_name && text.rect.x < 350 && text.rect.y < 300) {
+        if (text.score >= 0.85 && canonical_shop_card_name(text.text) == m_name && text.rect.x < 350 &&
+            text.rect.y < 300) {
             identity = true;
         }
     }
@@ -1665,8 +1875,8 @@ bool asst::spa::ShopTaskPlugin::_run()
             }
         }
         for (const auto& text : *post) {
-            if (text.score >= 0.85 && text.text == m_name && text.rect.y >= 630 && text.rect.y <= 690 &&
-                shop_column_from_right(text.rect.x) == slot) {
+            if (text.score >= 0.85 && canonical_shop_card_name(text.text) == m_name && text.rect.y >= 630 &&
+                text.rect.y <= 690 && shop_column_from_right(text.rect.x) == slot) {
                 LogError << "SPA purchased shop slot did not clear; reconcile before continuing";
                 return require_input_reconciliation(
                     "SPAPurchaseReconciliationRequired",

@@ -142,13 +142,16 @@ asst::spa::OpeningStrategyAssessment
     return result;
 }
 
-int asst::spa::choose_opening_strategy_card(const std::vector<OpeningStrategyCard>& cards, bool prefer_unclaimed)
+int asst::spa::choose_opening_strategy_card(
+    const std::vector<OpeningStrategyCard>& cards,
+    bool prefer_unclaimed,
+    int verified_requested_index)
 {
     const OpeningStrategyCard* best = nullptr;
     const auto rank = [&](const OpeningStrategyCard& card) {
         // First pursue orange badges, then complete known orange cards to silver.
         const int badge_rank = prefer_unclaimed ? card.badge_priority() : 0;
-        return std::make_tuple(badge_rank, card.support_score, -card.index);
+        return std::make_tuple(card.index == verified_requested_index, badge_rank, card.support_score, -card.index);
     };
     for (const auto& card : cards) {
         if (!card.available || card.index < 0 || !std::isfinite(card.support_score)) {

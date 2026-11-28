@@ -7,8 +7,11 @@
 #include "SPAPlacementPolicy.h"
 #include "SPAPlanner.h"
 #include "SPAStrategyCatalogue.h"
+#include "SPAStrategyCore.h"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <numeric>
 #include <tuple>
 
 namespace
@@ -217,13 +220,25 @@ bool asst::spa::restore_owned_operator(const json::value& row, OwnedOperator& ow
     return true;
 }
 
-std::optional<int>
-    asst::spa::bench_population_from_roster(const std::map<std::string, OwnedOperator>& owned, int field_count)
+std::optional<int> asst::spa::bench_population_from_roster(
+    const std::map<std::string, OwnedOperator>& owned,
+    int field_count,
+    const std::string& pending_beacon_recipient)
 {
     if (field_count < 0 || field_count > 8) {
         return std::nullopt;
     }
     int total = 0;
+    if (!pending_beacon_recipient.empty()) {
+        const auto recipient = owned.find(pending_beacon_recipient);
+        const auto counts = recipient == owned.end() ? std::nullopt : owned_form_counts(recipient->second);
+        if (!counts || counts->initial == 0) {
+            return std::nullopt;
+        }
+        // The provisional ledger includes the reward and the spent initial
+        // copy. Apply the expected exchange before checking physical limits.
+        --total;
+    }
     for (const auto& [name, unit] : owned) {
         if (const auto counts = owned_form_counts(unit)) {
             total += counts->initial + counts->elite;
@@ -526,10 +541,12 @@ bool asst::spa::is_primary_output_candidate(const std::string& name, const std::
 
 bool asst::spa::is_terminal_output_candidate(const std::string& name, const std::string& pact)
 {
-    if (pact == "阿戈尔") {
-        return name == "克莱门莎" || name == "乌尔比安";
+    const auto route = route_profiles().find(pact);
+    if (route == route_profiles().end()) {
+        return false;
     }
-    return is_primary_output_candidate(name, pact);
+    const auto& terminal = route->second.terminal_output_candidates;
+    return terminal.empty() ? contains(route->second.output_candidates, name) : contains(terminal, name);
 }
 
 namespace
@@ -588,8 +605,10 @@ int asst::spa::primary_growth_support_value(
     const std::map<std::string, std::vector<std::string>>& pacts)
 {
     const auto source = pacts.find(name);
+    const bool kazimierz_redeploy_support = name == "远牙" && policy.primary_pact == "卡西米尔";
     if (policy.primary_pact.empty() || policy.primary_pact == "auto" || source == pacts.end() ||
-        contains(source->second, policy.primary_pact) || contains(policy.disabled_pacts, policy.primary_pact)) {
+        (!kazimierz_redeploy_support && contains(source->second, policy.primary_pact)) ||
+        contains(policy.disabled_pacts, policy.primary_pact)) {
         return 0;
     }
     int actual_members = 0;
@@ -616,6 +635,20 @@ int asst::spa::primary_growth_support_value(
     }
     if (!active) {
         return 0;
+    }
+    if (kazimierz_redeploy_support) {
+        if (policy.boss_preparation) {
+            return 0;
+        }
+        // Enemy deaths in Fartooth's range can shorten the redeployment of
+        // bench operators as well. Credit a lineup with several on-deploy
+        // engines without assuming kills or projecting extra layers.
+        const std::vector<std::string> primary { policy.primary_pact };
+        const int engines = static_cast<int>(std::ranges::count_if(policy.owned, [&](const auto& entry) {
+            const auto& [member, owned] = entry;
+            return owned.deployed && owned.copies > 0 && is_redeployment_growth_engine(member, primary, owned.elite);
+        }));
+        return engines >= 2 ? 850 + 400 * std::min(engines, 3) : 0;
     }
     if (name == "夏栎" || name == "星源") {
         const auto primary = policy.observed_pact_layers.find(policy.primary_pact);
@@ -956,7 +989,23 @@ asst::spa::DynamicPactChoice asst::spa::choose_dynamic_primary_pact(
         }
     }
 
+    const auto fielded_growth_pair = [](const DynamicPactSignal& signal) {
+        return signal.book_window_met && signal.deployed_members >= std::max(2, signal.required_members - 1) &&
+               signal.growth_engine_eligible > 0;
+    };
+    const bool compare_activation_paths = !policy.primary_locked_after_activation && !policy.boss_preparation &&
+                                          policy.round >= 3 && available_funds >= 0 &&
+                                          std::ranges::any_of(result.ranking, fielded_growth_pair);
+    const auto credible_activation_path = [&](const DynamicPactSignal& signal) {
+        return !compare_activation_paths || fielded_growth_pair(signal) ||
+               signal.funded_growth_package_cost.has_value();
+    };
     std::sort(result.ranking.begin(), result.ranking.end(), [&](const auto& lhs, const auto& rhs) {
+        // A stocked pair can use the next matching card. A high role score
+        // from quotes that cannot activate must not displace this foundation.
+        if (credible_activation_path(lhs) != credible_activation_path(rhs)) {
+            return credible_activation_path(lhs);
+        }
         if (lhs.score != rhs.score) {
             return lhs.score > rhs.score;
         }
@@ -1035,15 +1084,31 @@ asst::spa::DynamicPactChoice asst::spa::choose_dynamic_primary_pact(
             keep_current("Keep the active faction while its layer investment or replacement budget is unknown");
             return result;
         }
+        if (!policy.boss_preparation && policy.last_round_life_loss == 0 &&
+            preferred == policy.primary_with_retained_clean_growth && current != result.ranking.end() &&
+            current->growth_engine_eligible > 0) {
+            keep_current("Keep the active growth route that retained layers and durability in the last battle");
+            return result;
+        }
         const auto& challenger = result.ranking.front();
+        const int missing_field_members = std::max(0, challenger.required_members - challenger.deployed_members);
+        const int rounds_before_boss = policy.growth_scenario_horizon_round - policy.round;
+        // Leave time to make the exchanges and build layers on the new route.
+        // Multiple substitutions leave fewer preparation rounds for growth.
         const bool closing_rounds =
             policy.boss_preparation || (policy.round > 0 && policy.growth_scenario_horizon_round > 0 &&
-                                        policy.growth_scenario_horizon_round - policy.round <= 3);
-        if (closing_rounds && layers->second > 0 && challenger.deployed_members < challenger.required_members) {
+                                        rounds_before_boss <= 2 + missing_field_members);
+        if (closing_rounds && layers->second > 0 && missing_field_members > 0) {
             keep_current("Keep the growing faction near the boss while the alternative still needs deployment");
             return result;
         }
         const int activation_recruits = std::max(0, challenger.required_members - challenger.owned_members);
+        if (current != result.ranking.end() && layers->second > 0 && current->growth_engine_eligible > 0 &&
+            missing_field_members > 0 && activation_recruits == 0 &&
+            challenger.growth_engine_eligible <= current->growth_engine_eligible) {
+            keep_current("Keep the working growth route until the already-owned alternative improves on-field growth");
+            return result;
+        }
         // On a full field an incoming unit must leave room for the outgoing
         // unit. A funded quote that fills the last bench slot cannot put an
         // inactive challenger on the field without a separate verified sale.
@@ -1071,18 +1136,49 @@ asst::spa::DynamicPactChoice asst::spa::choose_dynamic_primary_pact(
         const auto current = std::find_if(result.ranking.begin(), result.ranking.end(), [&](const auto& signal) {
             return signal.pact == preferred;
         });
-        if (current != result.ranking.end() && current->distinct_members > 0) {
-            // Buying a named engine for the working lineup is real investment
-            // even before the engine can be fielded. A speculative challenger
-            // needs a funded activation package to displace that route.
-            const bool established_opening =
+        if (current != result.ranking.end() && current->distinct_members > 0 && credible_activation_path(*current)) {
+            const bool can_field_owned_member =
+                policy.deployed_population >= 0 &&
+                (policy.deployed_population < 8 || (policy.bench_occupied > 0 && policy.bench_occupied < 10));
+            // Shopping comes before deployment. An owned engine and its
+            // supporting member establish the route when they can be fielded.
+            const bool established_opening = !policy.primary_locked_after_activation && available_funds >= 0 &&
+                                             (current->deployed_members > 0 || can_field_owned_member) &&
+                                             current->owned_members >= std::max(2, current->required_members - 1) &&
+                                             current->growth_engine_owned > 0;
+            const auto& challenger = result.ranking.front();
+            const bool single_quote_would_discard_fielded_engine =
                 !policy.primary_locked_after_activation && available_funds >= 0 && current->deployed_members > 0 &&
-                current->owned_members >= std::max(2, current->required_members - 1) && current->growth_engine_owned > 0;
-            if (established_opening && !result.ranking.front().funded_growth_package_cost) {
+                current->growth_engine_eligible > 0 && challenger.growth_engine_owned == 0 &&
+                challenger.owned_members <= current->owned_members && challenger.shop_members == 1 &&
+                !challenger.activation_ready && !challenger.funded_growth_package_cost;
+            if (single_quote_would_discard_fielded_engine) {
+                result.primary_pact = preferred;
+                result.score = current->score;
+                result.reason = "Keep the fielded growth engine while the new faction is still short of activation";
+                return result;
+            }
+            if (established_opening && !challenger.funded_growth_package_cost) {
                 result.primary_pact = preferred;
                 result.score = current->score;
                 result.reason =
-                    "Keep the developing roster with an owned engine until the alternative can fund both activation and growth";
+                    "Keep the developing roster with an owned engine until the alternative can fund both activation "
+                    "and growth";
+                return result;
+            }
+            // After a purchase, the same engine loses its live-quote score.
+            // If the owned route can activate by fielding one member, keep
+            // its funds until the alternative can advance the formation.
+            if (established_opening && current->funded_growth_package_cost == 0 && current->book_window_met &&
+                current->growth_engine_eligible > 0 && current->deployed_members + 1 == current->required_members &&
+                can_field_owned_member && challenger.funded_growth_package_cost.value_or(0) > 0 &&
+                challenger.deployed_members < challenger.required_members &&
+                challenger.growth_engine_eligible <= current->growth_engine_eligible) {
+                result.primary_pact = preferred;
+                result.score = current->score;
+                result.reason =
+                    "Keep the owned activation package when the alternative needs a purchase and is no closer to the "
+                    "field";
                 return result;
             }
             const int hysteresis = current->distinct_members >= 2 ? 450 : 300;
@@ -1092,6 +1188,12 @@ asst::spa::DynamicPactChoice asst::spa::choose_dynamic_primary_pact(
                 result.reason = "Keep the developing faction until a challenger has a materially stronger live signal";
             }
         }
+    }
+    if (result.reason.empty() && compare_activation_paths &&
+        std::ranges::any_of(result.ranking, [&](const auto& signal) {
+            return !credible_activation_path(signal) && signal.score > result.score;
+        })) {
+        result.reason = "Prefer a fielded growth pair or funded activation over a higher scoring incomplete shop";
     }
     if (result.reason.empty()) {
         result.reason = result.primary_pact == preferred
@@ -1215,6 +1317,7 @@ struct SameShopPromotionPurchase
 {
     const ShopOffer* first;
     int total_cost;
+    bool main_pact;
 };
 
 static std::optional<SameShopPromotionPurchase> affordable_same_shop_promotion(
@@ -1229,6 +1332,12 @@ static std::optional<SameShopPromotionPurchase> affordable_same_shop_promotion(
         contains(policy.disabled_pacts, policy.primary_pact)) {
         return std::nullopt;
     }
+    const bool open_route = policy.dynamic_primary_pact && policy.round >= 2 && policy.round <= 4 &&
+                            policy.shop_level <= 2 && !policy.primary_locked_after_activation &&
+                            !policy.growth_primary_active_verified && policy.committed_joint_primary_pact.empty() &&
+                            (policy.requested_primary_pact.empty() || policy.requested_primary_pact == "auto") &&
+                            declared_strategy_pact(policy.selected_strategy_id).empty() &&
+                            !guided_primary_choices(policy.selected_strategy_id, policy.disabled_pacts).guide_found;
     std::set<int> slots;
     std::map<std::string, std::vector<const ShopOffer*>> by_name;
     for (const auto& offer : offers) {
@@ -1237,7 +1346,8 @@ static std::optional<SameShopPromotionPurchase> affordable_same_shop_promotion(
             return std::nullopt;
         }
         const auto membership = pacts.find(offer.name);
-        if (offer.price <= funds && membership != pacts.end() && contains(membership->second, policy.primary_pact)) {
+        if (offer.price <= funds && membership != pacts.end() &&
+            (open_route || contains(membership->second, policy.primary_pact))) {
             by_name[offer.name].push_back(&offer);
         }
     }
@@ -1253,7 +1363,7 @@ static std::optional<SameShopPromotionPurchase> affordable_same_shop_promotion(
         const int required =
             override == policy.promotion_copies.end() ? promotion_copies_required(name) : override->second;
         const int missing = required - forms->initial;
-        if (missing < 2 || missing > static_cast<int>(quotes.size()) || missing > 10 - policy.bench_occupied) {
+        if (missing < 1 || missing > static_cast<int>(quotes.size()) || missing > 10 - policy.bench_occupied) {
             continue;
         }
         std::sort(quotes.begin(), quotes.end(), [](const auto* lhs, const auto* rhs) {
@@ -1263,10 +1373,21 @@ static std::optional<SameShopPromotionPurchase> affordable_same_shop_promotion(
         for (int index = 0; index < missing; ++index) {
             cost += quotes[index]->price;
         }
+        const auto& memberships = pacts.at(name);
+        const bool main_pact = contains(memberships, policy.primary_pact);
         const bool primary_role = is_primary_growth_engine(name, policy.primary_pact) ||
                                   is_primary_output_candidate(name, policy.primary_pact);
-        if (cost <= funds && (cost <= 3 || primary_role) && (!best || cost < best->total_cost)) {
-            best = SameShopPromotionPurchase { quotes.front(), cost };
+        // The first few rounds can improve an existing field unit before
+        // the main pact is locked. Every remaining copy must already be in this shop.
+        const bool opening_stacker =
+            !main_pact && open_route && cost <= 4 && owned != policy.owned.end() && owned->second.deployed &&
+            std::ranges::any_of(memberships, [&](const auto& pact) {
+                return (policy.enabled_core_pacts.empty() || contains(policy.enabled_core_pacts, pact)) &&
+                       !contains(policy.disabled_pacts, pact) && is_primary_growth_engine(name, pact);
+            });
+        if (cost <= funds && ((main_pact && missing >= 2 && (cost <= 3 || primary_role)) || opening_stacker) &&
+            (!best || std::tuple { !main_pact, cost } < std::tuple { !best->main_pact, best->total_cost })) {
+            best = SameShopPromotionPurchase { quotes.front(), cost, main_pact };
         }
     }
     return best;
@@ -1347,6 +1468,11 @@ static int first_kjerag_freeze_stacker_price(const PreparationPolicy& policy)
     return price;
 }
 
+static int additional_primary_layers_from_refresh(
+    const PreparationPolicy& policy,
+    bool project_activation = false,
+    bool at_ready = false);
+
 static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
     const PreparationPolicy& policy,
     int funds,
@@ -1387,7 +1513,8 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
             return owned != policy.owned.end() && (owned->second.copies > 0 || owned->second.elite);
         };
         int known_members = 0;
-        bool member_fielded = false;
+        int fielded_members = 0;
+        bool fielded_growth_engine = false;
         bool harmony_fielded = false;
         for (const auto& [name, owned] : policy.owned) {
             if (owned.copies <= 0 && !owned.elite) {
@@ -1395,7 +1522,9 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
             }
             if (belongs_to_primary(name)) {
                 ++known_members;
-                member_fielded = member_fielded || owned.deployed;
+                fielded_members += owned.deployed;
+                fielded_growth_engine =
+                    fielded_growth_engine || (owned.deployed && is_primary_growth_engine(name, policy.primary_pact));
             }
             const auto traits = pacts.find(name);
             harmony_fielded =
@@ -1403,13 +1532,16 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
                                     !contains(policy.disabled_pacts, "调和"));
         }
         const int missing = rule == rules.end() ? 0 : rule->members - known_members - (harmony_fielded ? 1 : 0);
-        if (member_fielded && missing > 0) {
-            const auto is_funded_activation_offer = [&](const ShopOffer& offer) {
+        if (fielded_members > 0 && missing > 0) {
+            const auto is_affordable_activation_offer = [&](const ShopOffer& offer) {
                 const auto fit = policy.full_field_offer_improvements.find(offer.name);
                 const bool fieldable = (policy.deployed_population >= 0 && policy.deployed_population < 8) ||
                                        (fit != policy.full_field_offer_improvements.end() && fit->second > 0);
-                return offer.right_slot >= 0 && offer.right_slot <= 5 && offer.price > funds - upgrade_price &&
-                       offer.price <= funds && belongs_to_primary(offer.name) && !owns(offer.name) && fieldable;
+                return offer.right_slot >= 0 && offer.right_slot <= 5 && offer.price >= 0 && offer.price <= funds &&
+                       belongs_to_primary(offer.name) && !owns(offer.name) && fieldable;
+            };
+            const auto is_funded_activation_offer = [&](const ShopOffer& offer) {
+                return offer.price > funds - upgrade_price && is_affordable_activation_offer(offer);
             };
             if (std::ranges::any_of(offers, is_funded_activation_offer)) {
                 const auto purchase = choose_preparation(policy, funds, offers, pacts);
@@ -1423,39 +1555,79 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
                 }
             }
             const auto retention = round_balance_retention(policy.selected_strategy_id, funds);
-            if (!below_growth_window && stable_board && can_refresh && discount_wait_available && retention &&
+            const bool one_away_with_fielded_growth = missing == 1 && fielded_growth_engine &&
+                                                      fielded_members + (harmony_fielded ? 1 : 0) + 1 >= rule->members;
+            if (stable_board && can_refresh && (discount_wait_available || one_away_with_fielded_growth) && retention &&
                 !retention->carries) {
-                // If the existing tiers can supply all missing names, spend
-                // one round looking for activation before opening more cards.
-                // Catalogue access is a possibility, not a forecast draw.
                 int available_names = 0;
                 int recruit_cost = funds + 1;
                 std::optional<int> growth_recruit_cost;
+                std::optional<int> newly_unlocked_cost;
                 for (const auto& card : OperatorCatalogue) {
                     const std::string name(card.name);
-                    if (card.tier <= policy.shop_level && card.price > 0 && belongs_to_primary(name) && !owns(name)) {
+                    if (card.price <= 0 || !belongs_to_primary(name) || owns(name)) {
+                        continue;
+                    }
+                    if (card.tier <= policy.shop_level) {
                         ++available_names;
                         recruit_cost = std::min(recruit_cost, card.price);
                         if (is_primary_growth_engine(name, policy.primary_pact)) {
                             growth_recruit_cost = std::min(growth_recruit_cost.value_or(card.price), card.price);
                         }
                     }
+                    else if (card.tier == policy.shop_level + 1) {
+                        newly_unlocked_cost = std::min(newly_unlocked_cost.value_or(card.price), card.price);
+                    }
                 }
-                // When only one member is missing, look for a card that both
-                // activates the pact and contributes to growth. If that card
-                // cannot be funded this round, keep the cheapest viable route.
                 const int growth_budget =
                     refresh_cost + std::max(growth_recruit_cost.value_or(recruit_cost), policy.minimum_recruit_price);
                 const int search_budget = missing == 1 && funds >= growth_budget
                                               ? growth_budget
                                               : refresh_cost + std::max(recruit_cost, policy.minimum_recruit_price);
-                if (available_names >= missing && funds >= search_budget && funds - upgrade_price < search_budget) {
+                // The discount window can expire while an upgrade still
+                // consumes the only usable activation roll. Compare the
+                // cheapest missing member in either accessible book.
+                const int roll_price =
+                    policy.free_refreshes > 0 ? 0 : std::max(1, policy.observed_paid_refresh_price.value_or(1));
+                const int activation_floor =
+                    roll_price + std::max(
+                                     std::min(recruit_cost, newly_unlocked_cost.value_or(recruit_cost)),
+                                     policy.minimum_recruit_price);
+                const bool no_activation_roll_after_upgrade = one_away_with_fielded_growth &&
+                                                              funds >= activation_floor &&
+                                                              funds - upgrade_price < activation_floor;
+                if (!below_growth_window && available_names >= missing && funds >= search_budget &&
+                    funds - upgrade_price < search_budget &&
+                    (discount_wait_available || no_activation_roll_after_upgrade)) {
                     return ShopUpgradeHold {
-                        "Reserve a refresh and recruit at the current tier for primary-pact activation",
+                        discount_wait_available
+                            ? "Reserve a refresh and recruit at the current tier for primary-pact activation"
+                            : "Preserve an affordable activation roll while upgrading still strands the recruitment "
+                              "budget",
                         {},
                         0,
                         std::max(0, upgrade_price - 1)
                     };
+                }
+                // With an incomplete route, one current-tier search can still buy
+                // a missing stacker. Compare that spend with newly unlocked stock.
+                if (discount_wait_available && (below_growth_window || available_names < missing) &&
+                    newly_unlocked_cost && growth_recruit_cost && policy.ordinary_refreshes_this_round == 0 &&
+                    policy.deployed_population + policy.bench_occupied < 8) {
+                    const int current_budget =
+                        roll_price + std::max(*growth_recruit_cost, policy.minimum_recruit_price);
+                    const int next_budget = roll_price + std::max(*newly_unlocked_cost, policy.minimum_recruit_price);
+                    if (funds >= current_budget && funds - upgrade_price < std::min(current_budget, next_budget)) {
+                        ShopUpgradeHold hold {
+                            "Use one current-tier search for a missing stacker before an unfunded upgrade"
+                        };
+                        if (roll_price <= 1 && std::ranges::none_of(offers, is_affordable_activation_offer)) {
+                            hold.reserved_refresh = PreparationChoice {
+                                PreparationAction::Refresh, "刷新", roll_price, -1, hold.reason, {}, roll_price == 0
+                            };
+                        }
+                        return hold;
+                    }
                 }
             }
         }
@@ -1492,6 +1664,7 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
                is_primary_growth_engine(entry.first, policy.primary_pact);
     });
     int current_pool_recruit_price = 0;
+    int current_stacker_price = 0;
     int new_tier_recruit_price = 0;
     for (const auto& card : OperatorCatalogue) {
         if (card.tier > policy.shop_level + 1 || card.price <= 0) {
@@ -1500,6 +1673,11 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
         const std::string name(card.name);
         const auto membership = pacts.find(name);
         const auto owned = policy.owned.find(name);
+        if (card.tier <= policy.shop_level && owned != policy.owned.end() && owned->second.deployed &&
+            owned->second.copies > 0 && !owned->second.elite && is_primary_growth_engine(name, policy.primary_pact)) {
+            current_stacker_price =
+                current_stacker_price > 0 ? std::min(current_stacker_price, card.price) : card.price;
+        }
         if (membership == pacts.end() ||
             (owned != policy.owned.end() && (owned->second.copies > 0 || owned->second.elite))) {
             continue;
@@ -1550,6 +1728,52 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
     const bool upgrade_grants_faction_refresh =
         policy.selected_strategy_id == "band_pepe" && policy.primary_pact == "萨尔贡" && policy.shop_level % 2 == 1;
     const int post_upgrade_budget = funds - upgrade_price;
+    const auto retention = round_balance_retention(policy.selected_strategy_id, funds);
+    if (!inactive_route && policy.growth_primary_active_verified && stable_board && next_preparation &&
+        policy.growth_scenario_horizon_round >= policy.round + 2 && policy.shop_level >= 3 && !book_five &&
+        policy.deployed_population == 8 && accepts_recruits && can_refresh && discount_wait_available &&
+        !upgrade_grants_faction_refresh && upgrade_price > 0 && policy.ordinary_refreshes_this_round == 0 &&
+        retention && !retention->carries &&
+        std::ranges::none_of(policy.verified_field_copies, [](const auto& entry) { return entry.second > 1; })) {
+        std::vector<GrowthSource> sources;
+        for (const auto& [name, owned] : policy.owned) {
+            if (owned.copies > 0 || owned.elite) {
+                sources.push_back({ name, owned.elite, owned.deployed });
+            }
+        }
+        const auto projection =
+            project_primary_growth(policy.primary_pact, policy.round, policy.round + 1, true, sources);
+        const int existing_gain = projection.fixed_phase_additions + projection.conditional_cap_additions +
+                                  projection.conditional_preparation_cap_additions +
+                                  projection.population_phase_additions_if_unchanged;
+        // Only compare printed effects that can be attributed to this pact.
+        // A stronger trigger is a search target, not an assumed shop draw.
+        if (projection.valid && projection.unmodeled_sources == 0 && projection.temporary_sources == 0 &&
+            projection.conversion_sources == 0 && existing_gain > 0) {
+            const auto action = choose_preparation(policy, funds, offers, pacts);
+            if (action.action == PreparationAction::Refresh) {
+                for (const auto& card : OperatorCatalogue) {
+                    const std::string name(card.name);
+                    const int required_budget = card.price + action.price;
+                    if (card.tier > policy.shop_level || card.price <= 0 || policy.owned.contains(name) ||
+                        required_budget > funds || required_budget <= post_upgrade_budget) {
+                        continue;
+                    }
+                    const auto engine = growth_profiles().find(name);
+                    if (engine != growth_profiles().end() && engine->second.kind == GrowthKind::CappedConditional &&
+                        engine->second.phase == GrowthPhase::BattleEvent && !engine->second.dynamic_recipients &&
+                        engine->second.pact_formulas.empty() && engine->second.normal_gain > existing_gain &&
+                        contains(engine->second.pacts, policy.primary_pact)) {
+                        return ShopUpgradeHold { "Search the current book for " + name +
+                                                     " before an upgrade strands the growth budget",
+                                                 {},
+                                                 0,
+                                                 std::max(0, upgrade_price - 1) };
+                    }
+                }
+            }
+        }
+    }
     if (!inactive_route && stable_board && next_preparation && accepts_recruits && can_refresh &&
         discount_wait_available && upgrade_price > 0) {
         const int stacker_price = first_kjerag_freeze_stacker_price(policy);
@@ -1559,6 +1783,47 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
                                      {},
                                      0,
                                      std::max(0, upgrade_price - 1) };
+        }
+    }
+    if (next_preparation && stable_board && accepts_recruits && can_refresh && !upgrade_grants_faction_refresh &&
+        upgrade_price > 0 && current_stacker_price > 0 && policy.ordinary_refreshes_this_round &&
+        additional_primary_layers_from_refresh(policy) > 0) {
+        const int price = policy.observed_paid_refresh_price.value_or(1);
+        const int recruit_budget = pair ? pair->price : current_stacker_price;
+        const bool new_tier_access_funded =
+            new_tier_recruit_price > 0 &&
+            post_upgrade_budget >= new_tier_recruit_price + (policy.free_refreshes > 0 ? 0 : price);
+        if (price > 0 && !new_tier_access_funded) {
+            const auto refresh_growth = [&](int budget) {
+                if (budget < recruit_budget) {
+                    return 0;
+                }
+                const int refreshes = policy.free_refreshes + (budget - recruit_budget) / price;
+                auto projected = policy;
+                int layers = 0;
+                for (int step = 0; step < refreshes; ++step) {
+                    const int gain = additional_primary_layers_from_refresh(projected);
+                    if (gain <= 0) {
+                        break;
+                    }
+                    layers += gain;
+                    if (auto observed = projected.observed_pact_layers.find(policy.primary_pact);
+                        observed != projected.observed_pact_layers.end()) {
+                        observed->second += gain;
+                    }
+                    ++*projected.ordinary_refreshes_this_round;
+                }
+                return layers;
+            };
+            const int retained = refresh_growth(funds);
+            const int after_upgrade = refresh_growth(post_upgrade_budget);
+            if (retained > after_upgrade) {
+                return ShopUpgradeHold {
+                    .reason = "Keep an affordable current-tier growth recruit and useful refreshes before upgrading",
+                    .projected_refresh_layers_current_book = retained,
+                    .projected_refresh_layers_after_upgrade = after_upgrade,
+                };
+            }
         }
     }
     if (next_preparation && accepts_recruits && can_refresh && policy.free_refreshes > 0 && upgrade_price > 0 &&
@@ -1650,6 +1915,140 @@ static std::optional<ShopUpgradeHold> plan_shop_upgrade_hold(
 
 namespace asst::spa
 {
+bool next_wave_may_be_lethal(const PreparationPolicy& policy)
+{
+    return !policy.boss_preparation && policy.current_life > 0 && policy.last_round_life_loss >= policy.current_life;
+}
+
+static bool needs_urgent_reinforcement(const PreparationPolicy& policy)
+{
+    if (policy.boss_preparation || policy.current_life <= 0) {
+        return false;
+    }
+    if (policy.last_round_life_loss >= 6 && policy.current_life <= 2 * policy.last_round_life_loss) {
+        return true;
+    }
+    // Use two consecutive verified losses to budget for the remaining ordinary
+    // waves. This is a pressure signal, with purchases still requiring a fit.
+    const int waves_before_boss = policy.growth_scenario_horizon_round - policy.round;
+    return policy.round > 0 && waves_before_boss > 0 && policy.last_round_life_loss > 0 &&
+           policy.earlier_round_life_loss > 0 &&
+           waves_before_boss * (policy.last_round_life_loss + policy.earlier_round_life_loss) >=
+               2 * policy.current_life;
+}
+
+bool has_urgent_field_reinforcement_window(const PreparationPolicy& policy)
+{
+    // After a previously clean wave, one large loss can justify a visible,
+    // screened exchange. Keep the stronger signal for a search with unknown results.
+    const bool single_loss_pressure = !policy.boss_preparation && policy.current_life > 0 && policy.round > 0 &&
+                                      policy.round < policy.growth_scenario_horizon_round &&
+                                      policy.earlier_round_life_loss == 0 && policy.last_round_life_loss >= 4 &&
+                                      policy.current_life <= 3 * policy.last_round_life_loss;
+    return policy.dynamic_decision_mode && policy.primary_locked_after_activation && policy.deployed_population == 8 &&
+           policy.bench_occupied >= 0 && (single_loss_pressure || needs_urgent_reinforcement(policy));
+}
+
+static bool can_recruit_after_paid_refresh(
+    const PreparationPolicy& policy,
+    int funds,
+    const std::map<std::string, std::vector<std::string>>& pacts);
+
+static bool can_search_before_tier_only_reinforcement(
+    const PreparationPolicy& policy,
+    int funds,
+    const ShopOffer& offer,
+    const std::map<std::string, std::vector<std::string>>& pacts)
+{
+    // Preserve the visible fallback when the next wave could already end
+    // the run or the shop has already had its one initial chance to improve.
+    return policy.bench_occupied < 10 && offer.price > 0 && policy.full_field_tier_only_offers.contains(offer.name) &&
+           policy.allow_refresh && !policy.shop_frozen_this_round && policy.ordinary_refreshes_this_round == 0 &&
+           !next_wave_may_be_lethal(policy) && !belongs_to_planned_lineup(offer.name, policy, pacts) &&
+           (policy.free_refreshes > 0 ||
+            (funds - 1 >= offer.price && can_recruit_after_paid_refresh(policy, funds, pacts)));
+}
+
+static const ShopOffer* urgent_field_reinforcement(
+    const PreparationPolicy& policy,
+    int funds,
+    const std::vector<ShopOffer>& offers,
+    const std::map<std::string, std::vector<std::string>>& pacts,
+    bool compare_full_bench = false)
+{
+    if (!has_urgent_field_reinforcement_window(policy) || (!compare_full_bench && policy.bench_occupied >= 10)) {
+        return nullptr;
+    }
+    const ShopOffer* best = nullptr;
+    int best_gain = 0;
+    for (const auto& offer : offers) {
+        const auto fit = policy.full_field_offer_improvements.find(offer.name);
+        if (offer.right_slot < 0 || offer.right_slot > 5 || offer.price < 0 || offer.price > funds ||
+            !pacts.contains(offer.name) || policy.owned.contains(offer.name) ||
+            fit == policy.full_field_offer_improvements.end() || fit->second <= 0 ||
+            can_search_before_tier_only_reinforcement(policy, funds, offer, pacts)) {
+            continue;
+        }
+        if (!best || fit->second > best_gain || (fit->second == best_gain && offer.price < best->price)) {
+            best = &offer;
+            best_gain = fit->second;
+        }
+    }
+    return best;
+}
+
+bool prefer_owned_urgent_reinforcement(
+    const PreparationPolicy& policy,
+    int funds,
+    const std::vector<ShopOffer>& offers,
+    const std::map<std::string, std::vector<std::string>>& pacts,
+    int owned_improvement)
+{
+    if (owned_improvement <= 0 || !has_urgent_field_reinforcement_window(policy)) {
+        return false;
+    }
+    const auto* shop = urgent_field_reinforcement(policy, funds, offers, pacts, true);
+    return !shop || owned_improvement >= policy.full_field_offer_improvements.at(shop->name);
+}
+
+static const ShopOffer* affordable_field_growth_promotion(
+    const PreparationPolicy& policy,
+    int funds,
+    const std::vector<ShopOffer>& offers,
+    const ShopOffer& reinforcement)
+{
+    const auto layers = policy.observed_pact_layers.find(policy.primary_pact);
+    if (!policy.growth_primary_active_verified || policy.bench_occupied > 8 ||
+        layers == policy.observed_pact_layers.end() || layers->second < 0 || layers->second >= 999) {
+        return nullptr;
+    }
+    const ShopOffer* best = nullptr;
+    std::tuple<int, int, int> best_value {};
+    for (const auto& offer : offers) {
+        const auto owned = policy.owned.find(offer.name);
+        const auto fit = policy.full_field_offer_improvements.find(offer.name);
+        const auto deployed = policy.verified_field_copies.find(offer.name);
+        if (offer.right_slot < 0 || offer.right_slot > 5 || offer.right_slot == reinforcement.right_slot ||
+            offer.price < 0 || offer.price > funds - reinforcement.price || owned == policy.owned.end() ||
+            !owned->second.deployed || owned->second.elite ||
+            !ordinary_purchase_completes_promotion(policy, offer.name) ||
+            fit == policy.full_field_offer_improvements.end() || fit->second <= 0 ||
+            deployed == policy.verified_field_copies.end() || deployed->second < 1 ||
+            deployed->second > owned->second.copies) {
+            continue;
+        }
+        const int normal = fielded_preparation_end_growth(offer.name, policy.primary_pact, false);
+        const int elite = fielded_preparation_end_growth(offer.name, policy.primary_pact, true);
+        const int gain = elite - normal * deployed->second;
+        const auto value = std::tuple(gain, deployed->second - 1, -offer.price);
+        if (elite > 0 && gain >= 0 && value > best_value) {
+            best = &offer;
+            best_value = value;
+        }
+    }
+    return best;
+}
+
 static const ShopOffer* opening_anti_air_offer(
     const PreparationPolicy& policy,
     int funds,
@@ -1658,7 +2057,8 @@ static const ShopOffer* opening_anti_air_offer(
 {
     if (!policy.dynamic_decision_mode || policy.round < 2 || policy.round > 5 || policy.boss_preparation ||
         policy.early_frontline_count < 2 || policy.deployed_population < 0 || policy.bench_occupied < 0 ||
-        policy.deployed_population + policy.bench_occupied >= 8) {
+        policy.deployed_population + policy.bench_occupied >= 8 ||
+        policy.opening_anti_air_count >= policy.opening_anti_air_target) {
         return nullptr;
     }
     const ShopOffer* best = nullptr;
@@ -1667,7 +2067,8 @@ static const ShopOffer* opening_anti_air_offer(
     };
     for (const auto& offer : offers) {
         if (offer.price < 0 || offer.price > funds || offer.right_slot < 0 || offer.right_slot > 5 ||
-            !policy.opening_anti_air_recruits.contains(offer.name) || !pacts.contains(offer.name)) {
+            !policy.opening_anti_air_recruits.contains(offer.name) || !pacts.contains(offer.name) ||
+            policy.owned.contains(offer.name)) {
             continue;
         }
         if (!best || key(offer) < key(*best)) {
@@ -1706,19 +2107,66 @@ bool asst::spa::should_upgrade_dynamic_shop(
     if (promotion_offered) {
         return false;
     }
+    if (const auto* reinforcement = urgent_field_reinforcement(policy, funds, offers, pacts);
+        upgrade_price > 0 && reinforcement && reinforcement->price > funds - upgrade_price) {
+        if (hold) {
+            *hold = ShopUpgradeHold { "Reserve a current-round reinforcement budget after recent durability loss for " +
+                                      reinforcement->name };
+        }
+        return false;
+    }
     // A paid book upgrade cannot repair the current board on its own. After a
-    // heavy loss, preserve an actionable purchase or a refresh plus recruitment
-    // budget when two comparable losses would consume the remaining life.
-    if (!policy.boss_preparation && upgrade_price > 0 && policy.last_round_life_loss >= 6 && policy.current_life > 0 &&
-        policy.current_life <= 2 * policy.last_round_life_loss) {
+    // heavy or sustained loss, preserve an actionable purchase or a refresh
+    // plus recruitment budget to strengthen the current formation.
+    if (upgrade_price > 0 && needs_urgent_reinforcement(policy)) {
         const auto recovery = choose_preparation(policy, funds, offers, pacts);
-        const int budget = recovery.action == PreparationAction::Buy && !recovery.banked_value_purchase ? recovery.price
-                           : recovery.action == PreparationAction::Refresh
-                               ? recovery.price + policy.minimum_recruit_price
-                               : 0;
+        int budget = recovery.action == PreparationAction::Buy && !recovery.banked_value_purchase ? recovery.price
+                     : recovery.action == PreparationAction::Refresh ? recovery.price + policy.minimum_recruit_price
+                                                                     : 0;
+        if (recovery.action == PreparationAction::Refresh && policy.deployed_population == 8) {
+            // Keep enough budget to replace a screened quote discarded by
+            // this search. In a potentially lethal wave use all live quotes
+            // as the reference price range for a usable recruit.
+            for (const auto& quote : offers) {
+                if (quote.right_slot >= 0 && quote.right_slot <= 5 && quote.price > 0 &&
+                    quote.price <= funds - recovery.price && pacts.contains(quote.name) &&
+                    (next_wave_may_be_lethal(policy) ||
+                     can_search_before_tier_only_reinforcement(policy, funds, quote, pacts))) {
+                    budget = std::max(budget, recovery.price + quote.price);
+                }
+            }
+        }
+        const bool late_lethal_field = policy.deployed_population == 8 && policy.round > 0 &&
+                                       policy.round >= policy.growth_scenario_horizon_round - 2 &&
+                                       policy.round < policy.growth_scenario_horizon_round &&
+                                       next_wave_may_be_lethal(policy);
+        const int refresh_price = std::max(1, policy.observed_paid_refresh_price.value_or(1));
+        const bool late_lethal_search =
+            late_lethal_field && recovery.action == PreparationAction::Refresh && policy.shop_level == 5;
+        if (late_lethal_search && policy.free_refreshes < 2) {
+            // A second look keeps the same recruit budget if the first shop misses.
+            budget = std::min(funds, budget + refresh_price);
+        }
+        const int follow_up_cost = budget + (policy.free_refreshes > 0 ? 0 : refresh_price);
+        const auto field_fit = policy.full_field_offer_improvements.find(recovery.name);
+        const bool can_fund_follow_up = late_lethal_field && recovery.action == PreparationAction::Buy && budget > 0 &&
+                                        policy.allow_refresh && !policy.shop_frozen_this_round &&
+                                        field_fit != policy.full_field_offer_improvements.end() &&
+                                        field_fit->second > 0 && follow_up_cost <= funds - budget;
+        if (can_fund_follow_up) {
+            // The first guaranteed exchange may not repair the entire field.
+            // Preserve an affordable follow-up even if the upgrade would leave
+            // exactly enough gold for that first operator.
+            budget += follow_up_cost;
+        }
         if (budget > 0 && budget <= funds && budget > funds - upgrade_price) {
             if (hold) {
-                *hold = ShopUpgradeHold { "Reserve a current-round reinforcement budget after recent durability loss" };
+                *hold = ShopUpgradeHold {
+                    can_fund_follow_up ? "Reserve a reinforcement and another recruit opportunity before a potentially "
+                                         "fatal late wave"
+                    : late_lethal_search ? "Reserve another look for a recruit before a potentially fatal late wave"
+                                         : "Reserve a current-round reinforcement budget after recent durability loss"
+                };
             }
             return false;
         }
@@ -1735,7 +2183,8 @@ bool asst::spa::should_upgrade_dynamic_shop(
     if (const auto* anti_air = opening_anti_air_offer(policy, funds, offers, pacts);
         anti_air && anti_air->price > funds - upgrade_price) {
         if (hold) {
-            *hold = ShopUpgradeHold { "Reserve the first available basic anti-air operator before upgrading" };
+            *hold =
+                ShopUpgradeHold { "Reserve " + anti_air->name + " to fill an opening anti-air gap before upgrading" };
         }
         return false;
     }
@@ -1797,6 +2246,48 @@ bool asst::spa::should_upgrade_dynamic_shop(
     }
     if (upgrade_price == 0) {
         return true;
+    }
+    if (!policy.boss_preparation && !policy.primary_locked_after_activation && !policy.growth_primary_active_verified &&
+        policy.early_board_ready && policy.round >= 3 && policy.round <= 5 && policy.shop_level <= 3 &&
+        policy.last_round_life_loss >= 2 && policy.bench_occupied >= 0 &&
+        policy.deployed_population + policy.bench_occupied < 8 && !policy.opening_healer_recruits.empty()) {
+        // Buy a visible healer before considering a search. Without one in the
+        // shop, one current-tier refresh can repair the missing role this wave.
+        const auto recruit = choose_preparation(policy, funds, offers, pacts);
+        if (recruit.action == PreparationAction::Buy && policy.opening_healer_recruits.contains(recruit.name)) {
+            if (recruit.price > funds - upgrade_price) {
+                if (hold) {
+                    *hold = ShopUpgradeHold { "Reserve the first healer after taking opening-wave damage" };
+                }
+                return false;
+            }
+        }
+        else if (policy.allow_refresh && !policy.shop_frozen_this_round && policy.ordinary_refreshes_this_round == 0) {
+            const int refresh_price = policy.free_refreshes > 0 ? 0 : policy.observed_paid_refresh_price.value_or(1);
+            const int recruit_budget = funds - refresh_price;
+            const bool affordable_healer_in_pool = std::ranges::any_of(OperatorCatalogue, [&](const auto& card) {
+                if (card.tier > policy.shop_level || card.price > recruit_budget ||
+                    card.price <= recruit_budget - upgrade_price) {
+                    return false;
+                }
+                const std::string name(card.name);
+                const auto traits = pacts.find(name);
+                return policy.opening_healer_recruits.contains(name) && traits != pacts.end() &&
+                       std::ranges::none_of(traits->second, [&](const auto& pact) {
+                           return contains(policy.disabled_pacts, pact);
+                       });
+            });
+            if (refresh_price <= 1 && affordable_healer_in_pool) {
+                if (hold) {
+                    *hold =
+                        ShopUpgradeHold { "Search once for a healer before spending the opening budget on the shop" };
+                    (*hold)->reserved_refresh =
+                        PreparationChoice { PreparationAction::Refresh, "刷新", refresh_price, -1, (*hold)->reason, {},
+                                            refresh_price == 0 };
+                }
+                return false;
+            }
+        }
     }
     // A clean opening can still be too small for the next wave. Preserve at
     // least one immediately recruitable new body if the field and bench
@@ -1968,6 +2459,29 @@ bool asst::spa::promotion_reward_chain_observed(
            before != after;
 }
 
+bool asst::spa::beacon_reward_name_corroborated(
+    const std::string& name,
+    int expected_tier,
+    const std::set<std::string>& observed_pacts,
+    const std::map<std::string, std::vector<std::string>>& pacts)
+{
+    if (observed_pacts.size() < 2 || expected_tier < 1 || expected_tier > 6) {
+        return false;
+    }
+    const auto matches = [&](const auto& entry) {
+        if (entry.tier != expected_tier) {
+            return false;
+        }
+        const auto affiliation = pacts.find(std::string(entry.name));
+        return affiliation != pacts.end() && std::ranges::all_of(observed_pacts, [&](const auto& pact) {
+                   return std::ranges::find(affiliation->second, pact) != affiliation->second.end();
+               });
+    };
+    const auto candidate = std::ranges::find_if(OperatorCatalogue, matches);
+    return candidate != OperatorCatalogue.end() && candidate->name == name &&
+           std::none_of(std::next(candidate), OperatorCatalogue.end(), matches);
+}
+
 std::vector<asst::spa::PromotionRewardRank> asst::spa::rank_promotion_rewards(
     const PreparationPolicy& policy,
     const std::vector<std::string>& choices,
@@ -2047,6 +2561,64 @@ std::vector<asst::spa::PromotionRewardRank> asst::spa::rank_promotion_rewards(
     return ranking;
 }
 
+std::optional<asst::spa::PromotionRewardRank> asst::spa::choose_beacon_recipient(
+    const PreparationPolicy& policy,
+    const std::set<std::string>& unequipped_bench,
+    const std::map<std::string, std::vector<std::string>>& pacts,
+    std::string_view previously_unverified)
+{
+    if (!policy.dynamic_decision_mode || policy.primary_pact.empty() || policy.primary_pact == "auto") {
+        return std::nullopt;
+    }
+    std::optional<PromotionRewardRank> best;
+    for (const auto& name : unequipped_bench) {
+        const auto owned = policy.owned.find(name);
+        const auto facts = std::ranges::find(OperatorCatalogue, name, &OperatorCatalogueEntry::name);
+        const auto traits = pacts.find(name);
+        if (owned == policy.owned.end() || facts == OperatorCatalogue.end() || traits == pacts.end() ||
+            owned->second.deployed || owned_form_counts(owned->second) != OperatorFormCounts { 1, 0 } ||
+            facts->trait_mentions_bench || facts->sale_has_side_effect ||
+            contains(traits->second, policy.primary_pact) || is_strategy_core(policy.selected_strategy_id, name) ||
+            contains(policy.carries, name) || is_primary_growth_engine(name, policy.primary_pact) ||
+            is_primary_output_candidate(name, policy.primary_pact) ||
+            std::ranges::any_of(policy.support_pacts, [&](const auto& pact) {
+                return contains(traits->second, pact);
+            })) {
+            continue;
+        }
+        std::vector<std::string> pool;
+        for (const auto& card : OperatorCatalogue) {
+            const auto candidate = pacts.find(std::string(card.name));
+            if (card.tier == facts->tier && candidate != pacts.end() &&
+                std::ranges::none_of(candidate->second, [&](const auto& pact) {
+                    return contains(policy.disabled_pacts, pact);
+                })) {
+                pool.emplace_back(card.name);
+            }
+        }
+        auto after = policy;
+        after.owned.erase(name);
+        const auto retained = rank_promotion_rewards(after, { name }, pacts);
+        const auto choices = rank_promotion_rewards(after, pool, pacts);
+        if (retained.empty() || choices.size() < 2) {
+            continue;
+        }
+        // Compare the best card of every distinct same-tier pair with the
+        // sacrifice. Equal weighting is a valuation proxy, not shop odds.
+        int total = 0;
+        for (size_t index = 0; index < choices.size(); ++index) {
+            total += choices[index].score * static_cast<int>(choices.size() - index - 1);
+        }
+        const int pairs = static_cast<int>(choices.size() * (choices.size() - 1) / 2);
+        const int gain = total / pairs - retained.front().score;
+        if (gain > 0 && (!best || std::pair { name != previously_unverified, gain } >
+                                      std::pair { best->name != previously_unverified, best->score })) {
+            best = PromotionRewardRank { name, gain };
+        }
+    }
+    return best;
+}
+
 namespace asst::spa
 {
 struct ScoredShopPurchase
@@ -2056,6 +2628,17 @@ struct ScoredShopPurchase
     bool support = false;
     int growth_score = 0;
 };
+
+static int first_healer_offer_value(const PreparationPolicy& policy, const std::string& name, int copies)
+{
+    if (copies > 0 || policy.deployed_population != 8 ||
+        (policy.boss_preparation && !policy.primary_locked_after_activation) ||
+        !policy.first_healer_replacement_offers.contains(name)) {
+        return 0;
+    }
+    const auto fit = policy.full_field_offer_improvements.find(name);
+    return fit == policy.full_field_offer_improvements.end() ? 0 : std::max(0, fit->second);
+}
 
 static bool can_recruit_after_paid_refresh(
     const PreparationPolicy& policy,
@@ -2086,9 +2669,10 @@ static bool can_recruit_after_paid_refresh(
     });
 }
 
-static int additional_primary_layers_from_refresh(const PreparationPolicy& policy)
+static int
+    additional_primary_layers_from_refresh(const PreparationPolicy& policy, bool project_activation, bool at_ready)
 {
-    if (!policy.growth_primary_active_verified || !policy.ordinary_refreshes_this_round ||
+    if ((!policy.growth_primary_active_verified && !project_activation) || !policy.ordinary_refreshes_this_round ||
         *policy.ordinary_refreshes_this_round < 0 || contains(policy.disabled_pacts, policy.primary_pact)) {
         return 0;
     }
@@ -2102,11 +2686,10 @@ static int additional_primary_layers_from_refresh(const PreparationPolicy& polic
             continue;
         }
         const auto& profile = found->second;
-        // The form ledger counts field and bench bodies together. A
-        // field-only trait needs a uniquely attributed deployed body.
         if (profile.kind != GrowthKind::CappedConditional ||
-            (!profile.works_on_bench && (!owned.deployed || owned.copies != 1)) ||
-            !contains(profile.pacts, policy.primary_pact)) {
+            (project_activation && profile.phase != GrowthPhase::ShopRefresh) ||
+            (at_ready && (profile.phase != GrowthPhase::PreparationEnd || !profile.scales_with_round_refreshes)) ||
+            (!profile.works_on_bench && !owned.deployed) || !contains(profile.pacts, policy.primary_pact)) {
             continue;
         }
         const auto override = profile.pact_formulas.find(policy.primary_pact);
@@ -2120,16 +2703,45 @@ static int additional_primary_layers_from_refresh(const PreparationPolicy& polic
             }
             if (profile.scales_with_round_refreshes && gain > 0 && cap > 0) {
                 const int counted = std::clamp(preceding_refreshes, 0, cap / gain + 1);
+                if (at_ready) {
+                    return std::min(cap, counted * gain);
+                }
                 return std::min(cap, (counted + 1) * gain) - std::min(cap, counted * gain);
             }
             return 0;
         };
-        layers += forms->initial * per_copy(formula.normal_gain, formula.normal_cap) +
-                  forms->elite * per_copy(formula.elite_gain, formula.elite_cap);
+        const int initial_gain = per_copy(formula.normal_gain, formula.normal_cap);
+        const int elite_gain = per_copy(formula.elite_gain, formula.elite_cap);
+        if (profile.works_on_bench || owned.copies == 1) {
+            layers += forms->initial * initial_gain + forms->elite * elite_gain;
+            continue;
+        }
+        const auto field = policy.verified_field_copies.find(name);
+        if (field == policy.verified_field_copies.end() || field->second < 1 ||
+            field->second > forms->initial + forms->elite) {
+            continue;
+        }
+        // The registered field gives a body count. If forms are mixed,
+        // assign the lowest possible marginal gain to the fielded copies.
+        const int initial_on_field = initial_gain <= elite_gain ? std::min(forms->initial, field->second)
+                                                                : std::max(0, field->second - forms->elite);
+        layers += initial_on_field * initial_gain + (field->second - initial_on_field) * elite_gain;
     }
     const auto observed = policy.observed_pact_layers.find(policy.primary_pact);
     return observed == policy.observed_pact_layers.end() ? layers
                                                          : std::min(layers, 999 - std::clamp(observed->second, 0, 999));
+}
+
+int asst::spa::project_first_refresh_layers_after_activation(const PreparationPolicy& policy)
+{
+    return !policy.growth_primary_active_verified && policy.ordinary_refreshes_this_round == 0
+               ? additional_primary_layers_from_refresh(policy, true)
+               : 0;
+}
+
+int asst::spa::project_current_refresh_growth_at_ready(const PreparationPolicy& policy)
+{
+    return additional_primary_layers_from_refresh(policy, false, true);
 }
 
 static std::optional<PreparationChoice> choose_open_field_recruit(
@@ -2139,10 +2751,26 @@ static std::optional<PreparationChoice> choose_open_field_recruit(
     const std::map<std::string, std::vector<std::string>>& pacts)
 {
     const auto retention = round_balance_retention(policy.selected_strategy_id, funds);
-    // Existing bench stock has first claim on the visible field vacancies.
     if (funds <= 0 || !policy.dynamic_decision_mode || policy.boss_preparation || !retention || retention->carries ||
-        policy.deployed_population < 0 || policy.bench_occupied < 0 ||
-        policy.deployed_population + policy.bench_occupied >= 8) {
+        policy.deployed_population < 0 || policy.deployed_population >= 8 || policy.bench_occupied < 0) {
+        return std::nullopt;
+    }
+    // Prefer using the bench. When the current field and physical roster
+    // account for all its cards, count the distinct named deployment candidates.
+    // A spare copy may still be worth fielding, but it need not reserve a vacancy.
+    int available_bench = policy.bench_occupied;
+    const int known_field = std::accumulate(
+        policy.verified_field_copies.begin(),
+        policy.verified_field_copies.end(),
+        0,
+        [](int total, const auto& entry) { return total + entry.second; });
+    if (known_field == policy.deployed_population && !policy.tactical_elite_purchase_pending &&
+        bench_population_from_roster(policy.owned, policy.deployed_population) == policy.bench_occupied) {
+        available_bench = static_cast<int>(std::ranges::count_if(policy.owned, [&](const auto& entry) {
+            return bench_operator_can_deploy(policy, entry.first);
+        }));
+    }
+    if (policy.deployed_population + available_bench >= 8) {
         return std::nullopt;
     }
 
@@ -2223,9 +2851,32 @@ static const ScoredShopPurchase& prefer_spending_last_coin(
 }
 }
 
+bool asst::spa::is_promotion_reward_hand(const std::vector<ShopOffer>& offers)
+{
+    return offers.size() == 3 && std::ranges::all_of(std::array { 0, 1, 2 }, [&](int slot) {
+               return std::ranges::any_of(offers, [slot](const ShopOffer& offer) {
+                   return offer.right_slot == slot && offer.price == 0;
+               });
+           });
+}
+
 bool asst::spa::is_one_coin_bank_offer(const ShopOffer& offer)
 {
     return offer.price == 1 && (offer.name == "真理" || offer.name == "至简");
+}
+
+bool asst::spa::can_search_before_funds_expire(const PreparationPolicy& policy, int funds)
+{
+    if (funds != 1 || !policy.dynamic_decision_mode || !policy.allow_refresh || !policy.allow_freeze ||
+        policy.boss_preparation || policy.shop_frozen_this_round || policy.primary_locked_after_activation ||
+        policy.primary_pact.empty() || policy.primary_pact == "auto" || !policy.early_board_ready ||
+        policy.bench_occupied < 0 || policy.bench_occupied >= 9 || policy.free_refreshes != 0 ||
+        policy.ordinary_refreshes_this_round != 0 || policy.round < 3 || policy.round > policy.primary_deadline_round ||
+        policy.round + 1 >= policy.economy_scenario_horizon_round) {
+        return false;
+    }
+    const auto balance = round_balance_retention(policy.selected_strategy_id, funds);
+    return balance && !balance->carries;
 }
 
 asst::spa::PreparationChoice asst::spa::choose_preparation(
@@ -2247,12 +2898,32 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
         result.reason = "Bench capacity is full; deploy, swap or sell before recruiting";
         return result;
     }
+    if (const auto* reinforcement = urgent_field_reinforcement(policy, funds, offers, pacts)) {
+        // A live promotion and the best emergency recruit can share this
+        // wallet. Take the last copy before repeated emergency buys spend it.
+        if (const auto* promotion = affordable_field_growth_promotion(policy, funds, offers, *reinforcement)) {
+            return { PreparationAction::Buy,
+                     promotion->name,
+                     promotion->price,
+                     promotion->right_slot,
+                     "Complete deployed pact growth promotion while preserving the emergency recruit budget",
+                     policy.primary_pact };
+        }
+        return { PreparationAction::Buy,
+                 reinforcement->name,
+                 reinforcement->price,
+                 reinforcement->right_slot,
+                 "Take the affordable on-field improvement after recent durability loss",
+                 policy.primary_pact };
+    }
     if (const auto package = affordable_same_shop_promotion(policy, funds, offers, pacts)) {
         return { PreparationAction::Buy,
                  package->first->name,
                  package->first->price,
                  package->first->right_slot,
-                 "Start a main-pact promotion backed by the visible copies and current funds",
+                 package->main_pact
+                     ? "Start a main-pact promotion backed by the visible copies and current funds"
+                     : "Promote an opening field stacker with the visible copies and current funds",
                  policy.primary_pact };
     }
     if (const auto* anti_air = opening_anti_air_offer(policy, funds, offers, pacts)) {
@@ -2260,7 +2931,8 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
                  anti_air->name,
                  anti_air->price,
                  anti_air->right_slot,
-                 "Recruit the first basic anti-air operator while the opening field has room",
+                 policy.opening_anti_air_count == 0 ? "Recruit the first basic anti-air operator"
+                                                    : "Recruit a second basic anti-air operator for the drone wave",
                  {} };
     }
 
@@ -2335,7 +3007,10 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
                 continue;
             }
             const auto value = policy.early_board_scores.find(offer.name);
-            const int combat_value = value == policy.early_board_scores.end() ? 0 : value->second;
+            const int healer_score = first_healer_offer_value(policy, offer.name, copies);
+            const int combat_value = healer_score > 0 ? std::max(OpeningMissingRoleScore, healer_score)
+                                     : value == policy.early_board_scores.end() ? 0
+                                                                                : value->second;
             const bool egir_growth_recruit = build_egir_chain && copies == 0 &&
                                              contains(pacts.at(offer.name), policy.primary_pact) &&
                                              is_primary_growth_engine(offer.name, policy.primary_pact);
@@ -2373,12 +3048,50 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
             // growth member can use an open slot even without a role gap.
             int score = (egir_growth_recruit ? std::max(combat_value + 100, 1000) : combat_value) - offer.price * 20;
             if (copies > 0) {
-                score += copies + 1 >= required ? 1200 : 500;
+                if (completes_promotion || copies + 1 >= required) {
+                    score += 1200;
+                }
+                else if (policy.last_round_life_loss > 0 && policy.deployed_population < 8 &&
+                         !policy.growth_primary_active_verified && !policy.boss_preparation && owned->second.deployed) {
+                    // The board has already leaked and the matching unit is on the field.
+                    // Prefer an equally useful fresh recruit over holding an unfinished pair.
+                    --score;
+                }
+                else {
+                    score += 500;
+                }
             }
             early_purchases.push_back({ &offer, score });
             if (!best_early || score > best_early_score) {
                 best_early = &offer;
                 best_early_score = score;
+            }
+        }
+        if (!best_early && full_field_promotion && policy.bench_occupied >= 0 && policy.bench_occupied <= 8 &&
+            !policy.boss_preparation && !contains(policy.disabled_pacts, policy.primary_pact)) {
+            // Synthesis can put an elite on the bench and temporarily hide the
+            // verified full-field exchange. Secure the growth recruit first
+            // when the same wallet and bench can still complete the promotion.
+            const ShopOffer* growth_recruit = nullptr;
+            int best_exchange_gain = 0;
+            for (const auto& offer : offers) {
+                const auto fit = policy.full_field_offer_improvements.find(offer.name);
+                if (offer.right_slot < 0 || offer.right_slot > 5 || offer.price < 0 ||
+                    offer.price > funds - full_field_promotion->price || policy.owned.contains(offer.name) ||
+                    fit == policy.full_field_offer_improvements.end() || fit->second <= best_exchange_gain ||
+                    !is_primary_growth_engine(offer.name, policy.primary_pact)) {
+                    continue;
+                }
+                growth_recruit = &offer;
+                best_exchange_gain = fit->second;
+            }
+            if (growth_recruit) {
+                return { PreparationAction::Buy,
+                         growth_recruit->name,
+                         growth_recruit->price,
+                         growth_recruit->right_slot,
+                         "Secure the screened primary stacker before a fully funded promotion",
+                         policy.primary_pact };
             }
         }
         if (!best_early) {
@@ -2403,6 +3116,8 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
                      best_early->right_slot,
                      best_early == full_field_promotion
                          ? "Complete an offered promotion on the full field before refreshing"
+                     : first_healer_offer_value(policy, best_early->name, 0) > 0
+                         ? "Recruit the first healer for a screened position covering a route blocker"
                          : "Build the early combat board and take offered pairs before faction speculation",
                      {} };
         }
@@ -2482,6 +3197,16 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
         return rule.name == resolved.primary_pact;
     });
     const int growth_weight = preparation_growth_weight(resolved);
+    const bool seek_immediate_reinforcement =
+        resolved.dynamic_decision_mode && next_wave_may_be_lethal(resolved) && resolved.allow_refresh &&
+        !resolved.shop_frozen_this_round &&
+        (resolved.free_refreshes > 0 || can_recruit_after_paid_refresh(resolved, funds, pacts));
+    const int preparation_rounds_left = resolved.growth_scenario_horizon_round - resolved.round;
+    const int recent_loss = std::max(resolved.last_round_life_loss, resolved.earlier_round_life_loss);
+    const bool protect_late_reinforcement_budget =
+        resolved.dynamic_decision_mode && !resolved.boss_preparation && resolved.primary_locked_after_activation &&
+        resolved.round > 0 && preparation_rounds_left > 0 && preparation_rounds_left <= 3 &&
+        resolved.current_life > 0 && recent_loss >= 4 && resolved.current_life <= 2 * recent_loss;
     std::set<int> slots;
     const ShopOffer* best_unaffordable = nullptr;
     int best_unaffordable_score = 0;
@@ -2504,6 +3229,35 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
         if (copies < 0 ||
             (!completes_promotion && (copies >= required || (owned != resolved.owned.end() && owned->second.elite)))) {
             continue;
+        }
+        const auto fit = resolved.full_field_offer_improvements.find(offer.name);
+        const auto profile = growth_profiles().find(offer.name);
+        // A combat-only stacker provides no layers from the bench. A priced,
+        // complete promotion or a current-field improvement can still pay off.
+        const bool works_from_bench = profile != growth_profiles().end() && profile->second.works_on_bench;
+        const bool bench_stacker_at_boss = resolved.boss_preparation && profile != growth_profiles().end() &&
+                                           profile->second.phase == GrowthPhase::BattleEvent;
+        const bool idle_duplicate_before_lethal_wave = seek_immediate_reinforcement && copies > 0 && offer.price > 0;
+        const bool speculative_late_purchase = protect_late_reinforcement_budget && offer.price > 0;
+        const bool extra_bench_copy_at_boss =
+            resolved.boss_preparation && copies > 0 && !owned->second.deployed && offer.price > 0;
+        if ((extra_bench_copy_at_boss || bench_stacker_at_boss || idle_duplicate_before_lethal_wave ||
+             speculative_late_purchase) &&
+            resolved.deployed_population == 8 && !resolved.tactical_elite_purchase_pending && !completes_promotion &&
+            (extra_bench_copy_at_boss || (fit != resolved.full_field_offer_improvements.end() && fit->second <= 0)) &&
+            !works_from_bench && !acquired_effects(offer.name, false, resolved.shop_level)) {
+            const int missing = required - copies;
+            std::vector<int> same_shop_prices;
+            for (const auto& other : offers) {
+                if (other.name == offer.name && other.price >= 0 && other.price <= funds) {
+                    same_shop_prices.push_back(other.price);
+                }
+            }
+            std::ranges::sort(same_shop_prices);
+            if (missing > 10 - resolved.bench_occupied || missing > static_cast<int>(same_shop_prices.size()) ||
+                std::accumulate(same_shop_prices.begin(), same_shop_prices.begin() + missing, 0LL) > funds) {
+                continue;
+            }
         }
         if (offer.price > funds) {
             if (primary && !resolved.shop_frozen_this_round) {
@@ -2593,15 +3347,13 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
         }
         const int growth_support = primary_growth_support_value(offer.name, resolved, pacts);
         const auto exchange = resolved.full_field_offer_improvements.find(offer.name);
-        const bool adds_first_healer = resolved.primary_locked_after_activation && resolved.deployed_population == 8 &&
-                                       copies == 0 && resolved.first_healer_replacement_offers.contains(offer.name) &&
-                                       exchange != resolved.full_field_offer_improvements.end() && exchange->second > 0;
+        const int healer_score = first_healer_offer_value(resolved, offer.name, copies);
         const bool adds_boss_output = resolved.boss_preparation && resolved.primary_locked_after_activation &&
                                       resolved.deployed_population == 8 && copies == 0 &&
                                       resolved.boss_damage_replacement_offers.contains(offer.name) &&
                                       exchange != resolved.full_field_offer_improvements.end() && exchange->second > 0;
         const int boss_promotion_gain = boss_promotion_attack_gain(resolved, offer.name);
-        if (!primary && !completes_support && growth_support == 0 && !adds_first_healer && !adds_boss_output &&
+        if (!primary && !completes_support && growth_support == 0 && healer_score == 0 && !adds_boss_output &&
             boss_promotion_gain <= 0) {
             continue;
         }
@@ -2639,12 +3391,10 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
             first_fitting_growth_purchase(resolved, offer.name, acquisition_layers) ? 450 : 0;
         const bool enables_sale_growth =
             has_iberia_sale_engine && copies == 0 && has_iberia_sale_price_trait(offer.name);
-        const auto fit = resolved.full_field_offer_improvements.find(offer.name);
         const bool fieldable = (resolved.deployed_population >= 0 && resolved.deployed_population < 8) ||
                                (fit != resolved.full_field_offer_improvements.end() && fit->second > 0) ||
                                (owned != resolved.owned.end() && owned->second.deployed && completes_promotion);
-        const auto profile = growth_profiles().find(offer.name);
-        const bool can_contribute = fieldable || (profile != growth_profiles().end() && profile->second.works_on_bench);
+        const bool can_contribute = fieldable || works_from_bench;
         const bool completes_freeze_pair = fieldable && kjerag_recruit_completes_freeze_pair(resolved, offer.name);
         // Positional or enemy-event recipients still matter, but their
         // application is less certain than a self-contained layer source.
@@ -2661,14 +3411,14 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
                                                                                                                 : 0,
               first_growth_recruit_bonus > 0 ? 70 : 0 });
         const int growth_score = growth_weight * growth_relevance / 100;
-        const int healer_score = adds_first_healer ? exchange->second : 0;
         const int carry_score =
             carry ? (copies == 0 && (current_roles.output_owned == 0 || missing_terminal) ? 4000 : 500) : 0;
         const int engine_score = engine ? (copies == 0 && current_roles.growth_engine_owned == 0 ? 3000 : 1000) : 0;
         const int primary_lineup_score = carry_score + engine_score + (copies == 0 ? new_member_priority : 20);
         const int support_lineup_score =
             std::max({ growth_support, 1500 * completes_support, healer_score }) + (preferred_support ? 250 : 0);
-        const int lineup_score = primary ? std::max(primary_lineup_score, healer_score) : support_lineup_score;
+        const int lineup_score =
+            primary ? std::max({ primary_lineup_score, healer_score, growth_support }) : support_lineup_score;
         const int score = growth_score + promotion_bonus + std::min(acquisition_layers * 100, 1000) +
                           first_growth_recruit_bonus + (adds_boss_output ? exchange->second : 0) +
                           2 * std::min(boss_promotion_gain, 3000) + (enables_sale_growth ? 1250 : 0) +
@@ -2763,10 +3513,16 @@ asst::spa::PreparationChoice asst::spa::choose_preparation(
     }
     if (resolved.allow_refresh && !resolved.shop_frozen_this_round &&
         can_recruit_after_paid_refresh(resolved, funds, pacts)) {
+        const bool skipped_tier_only_quote =
+            has_urgent_field_reinforcement_window(resolved) && std::ranges::any_of(offers, [&](const auto& offer) {
+                return can_search_before_tier_only_reinforcement(resolved, funds, offer, pacts);
+            });
         return { .action = PreparationAction::Refresh,
                  .name = "刷新",
                  .price = 1,
-                 .reason = "Refresh while retaining a recruitment budget",
+                 .reason = skipped_tier_only_quote
+                               ? "Search once for a route improvement before paying for a tier-only exchange"
+                               : "Refresh while retaining a recruitment budget",
                  .selected_pact = resolved.primary_pact,
                  .expected_refresh_layers = additional_primary_layers_from_refresh(resolved) };
     }

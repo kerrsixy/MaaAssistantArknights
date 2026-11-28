@@ -1,6 +1,7 @@
 #include "SPAAcquisition.h"
 #include "SPAEquipmentCatalogue.h"
 #include "SPAFormation.h"
+#include "SPAOperatorCatalogue.h"
 #include "SPAPlanner.h"
 #include <algorithm>
 #include <map>
@@ -13,6 +14,64 @@ std::optional<asst::spa::OperatorFormCounts>
         return std::nullopt;
     }
     return OperatorFormCounts { total.initial - field.initial, total.elite - field.elite };
+}
+
+std::optional<asst::spa::BeaconRosterDelta> asst::spa::verify_beacon_roster_delta(
+    const std::map<std::string, OperatorFormCounts>& provisional,
+    const std::map<std::string, OperatorFormCounts>& observed,
+    const std::string& recipient,
+    bool expect_missing_initial)
+{
+    if (std::ranges::any_of(observed, [&](const auto& row) { return !provisional.contains(row.first); })) {
+        return std::nullopt;
+    }
+    BeaconRosterDelta result;
+    int physical_count = 0;
+    for (const auto& [name, before] : provisional) {
+        const auto seen = observed.find(name);
+        const auto after = seen == observed.end() ? OperatorFormCounts {} : seen->second;
+        if (before.initial < 0 || before.initial > 19 || after.initial < 0 || after.initial > 18 || after.elite < 0 ||
+            after.elite > 18 || before.elite != after.elite) {
+            return std::nullopt;
+        }
+        physical_count += after.initial + after.elite;
+        const int delta = after.initial - before.initial;
+        if (delta == -1 && result.consumed.empty() && (recipient.empty() || name == recipient)) {
+            result.consumed = name;
+        }
+        else if (
+            delta == 1 && expect_missing_initial && !recipient.empty() && name != recipient &&
+            result.recovered_initial.empty() && after.initial < promotion_copies_required(name)) {
+            result.recovered_initial = name;
+        }
+        else if (delta != 0) {
+            return std::nullopt;
+        }
+    }
+    if (physical_count > 18 || result.consumed.empty() || expect_missing_initial != !result.recovered_initial.empty()) {
+        return std::nullopt;
+    }
+    return result;
+}
+
+std::map<std::string, bool> asst::spa::new_tactical_recruitment_forms(
+    const ObservedOperatorInventory& before,
+    const std::string& pact,
+    int shop_level)
+{
+    std::map<std::string, bool> forms;
+    if (!before.complete || pact.empty() || shop_level < 1 || shop_level > 6) {
+        return forms;
+    }
+    const auto pacts = operator_pacts();
+    for (const auto& unit : OperatorCatalogue) {
+        const auto membership = pacts.find(std::string(unit.name));
+        if (unit.tier <= shop_level && membership != pacts.end() && !before.members.contains(membership->first) &&
+            std::ranges::find(membership->second, pact) != membership->second.end()) {
+            forms.emplace(membership->first, false);
+        }
+    }
+    return forms;
 }
 
 bool asst::spa::verify_strategy_copy_delta(

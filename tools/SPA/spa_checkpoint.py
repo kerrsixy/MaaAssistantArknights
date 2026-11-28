@@ -1,5 +1,8 @@
 """Merge committed receipts without discarding previously observed geometry."""
 
+import math
+from pathlib import Path
+
 
 def setup_pact_receipt(details: dict) -> dict:
     verified = details.get("selection_verified") is True
@@ -65,7 +68,23 @@ def setup_context_receipt(event_name: str, details: dict) -> dict:
             or details.get("joint_selection_committed") is True
         )
     ):
-        return {"selected_strategy_id": details["strategy_id"]}
+        return {
+            "selected_strategy_id": details["strategy_id"],
+            "active_instruction_id": "",
+            "active_instruction_round": -1,
+        }
+    if (
+        event_name == "SPAStrategyInstructionReconciled"
+        and details.get("preparation_verified") is True
+        and isinstance(details.get("active_instruction_id"), str)
+        and details["active_instruction_id"]
+        and type(details.get("round")) is int
+        and 1 <= details["round"] <= 20
+    ):
+        return {
+            "active_instruction_id": details["active_instruction_id"],
+            "active_instruction_round": details["round"],
+        }
     if (
         event_name == "SPAStrategyOccupiedObserved"
         and details.get("occupied_label_verified") is True
@@ -122,12 +141,89 @@ def checkpoint_roster(
     return roster, pending
 
 
+def checkpoint_boss_grid(state: dict) -> dict:
+    """Recover a same-round native Boss registration for live reprojection."""
+    grid = state.get("registered_grid")
+    round_number = state.get("round", state.get("resume_after_round"))
+    map_id = state.get("resume_verified_map_id")
+    if (
+        not isinstance(grid, dict)
+        or type(round_number) is not int
+        or not 2 <= round_number <= 20
+        or grid.get("round") != round_number
+        or not isinstance(map_id, str)
+        or not map_id
+        or grid.get("map_id") != map_id
+    ):
+        return {}
+    file = grid.get("reference_file")
+    projection = grid.get("projection")
+    if (
+        not isinstance(file, str)
+        or not Path(file).is_absolute()
+        or not Path(file).is_file()
+        or not isinstance(projection, list)
+        or len(projection) != 9
+        or any(type(value) not in (int, float) or not math.isfinite(value) for value in projection)
+    ):
+        return {}
+    return {"resume_verified_map_id": map_id, "registered_grid": grid}
+
+
+def checkpoint_field_context(state: dict, run_id: str) -> dict:
+    """Carry the independent-mode map hint and any verified geometry from this round."""
+    if (
+        not run_id
+        or state.get("run_id") != run_id
+        or state.get("mode", "independent") != "independent"
+    ):
+        return {}
+    round_number = state.get("round")
+    map_id = state.get("resume_verified_map_id")
+    if type(round_number) is not int or not 2 <= round_number <= 20 or not isinstance(map_id, str) or not map_id:
+        return {}
+    return {"resume_verified_map_id": map_id, **checkpoint_boss_grid(state)}
+
+
 def checkpoint_preparation_transactions(state: dict) -> dict:
     """Carry same-run preparation reservations into an observation-only resume."""
     result = {}
+    emotes_sent = state.get("joint_emotes_already_sent")
+    if state.get("mode") == "joint" and type(emotes_sent) is int and 0 <= emotes_sent <= 20:
+        result["joint_emotes_already_sent"] = emotes_sent
+    primary = state.get("resume_primary_pact")
+    round_number = state.get("round")
+    if (
+        state.get("mode") == "independent"
+        and type(round_number) is int
+        and 2 <= round_number <= 20
+        and isinstance(primary, str)
+        and primary.strip()
+        and primary != "auto"
+    ):
+        result["resume_primary_pact"] = primary
+    if type(state.get("beacon_recount_pending")) is bool:
+        result["beacon_recount_pending"] = state["beacon_recount_pending"]
+    attempted = state.get("beacon_attempted_round")
+    if type(attempted) is int and (attempted == -1 or 1 <= attempted <= 20):
+        result["beacon_attempted_round"] = attempted
+    if "beacon_use_pending" in state:
+        pending_beacon = state["beacon_use_pending"]
+        if pending_beacon is None or isinstance(pending_beacon, dict):
+            result["beacon_use_pending"] = pending_beacon
     strategy = state.get("selected_strategy_id")
     if isinstance(strategy, str) and strategy:
         result["selected_strategy_id"] = strategy
+        instruction = state.get("active_instruction_id")
+        instruction_round = state.get("active_instruction_round")
+        if (
+            isinstance(instruction, str)
+            and instruction
+            and type(instruction_round) is int
+            and 1 <= instruction_round <= 20
+        ):
+            result["active_instruction_id"] = instruction
+            result["active_instruction_round"] = instruction_round
 
     pact = state.get("tactical_recruitment_pending")
     round_number = state.get("tactical_recruitment_round")
@@ -158,6 +254,16 @@ def checkpoint_preparation_transactions(state: dict) -> dict:
             tactical_recruitment_round=round_number,
             strategy_recruitment_expected_funds=expected_funds,
         )
+
+    pending_confirmation = state.get("promotion_confirmation_pending")
+    if (
+        state.get("mode") == "independent"
+        and isinstance(pending_confirmation, dict)
+        and pending_confirmation.get("source") == state.get("promotion_pending")
+        and type(pending_confirmation.get("round")) is int
+        and pending_confirmation["round"] == state.get("round")
+    ):
+        result["promotion_confirmation_pending"] = pending_confirmation.copy()
 
     if "direct_promotion_pending" in state:
         pending = state["direct_promotion_pending"]

@@ -10,6 +10,11 @@ inline bool valid_run_count(int count)
     return count >= 1 && count <= 99'999;
 }
 
+inline bool joint_emotes_allowed_for_match(bool enabled, int settled_runs, int interval)
+{
+    return enabled && settled_runs >= 0 && valid_run_count(interval) && settled_runs % interval == 0;
+}
+
 // Only a verified settlement followed by a verified lobby return closes an
 // attempt. This counts games, never wins, badges or acceptance streaks.
 inline bool settled_run_returned(const json::value& receipt)
@@ -64,6 +69,8 @@ inline json::value fresh_run_parameters(const json::value& initial)
                              "dynamic_primary_pact",
                              "prefer_unclaimed_strategy",
                              "joint_emote_probe",
+                             "joint_emote_match_interval",
+                             "joint_emotes_per_match",
                              "joint_commend_teammates",
                              "schedule_strategy_badges",
                              "strategy_id",

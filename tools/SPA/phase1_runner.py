@@ -19,6 +19,7 @@ import time
 from pathlib import Path
 
 from spa_checkpoint import (
+    checkpoint_field_context,
     checkpoint_preparation_transactions,
     checkpoint_roster,
     verified_boss_context,
@@ -153,7 +154,6 @@ def main() -> int:
     # The combined chain still emits the same per-step receipts and guarded
     # recovery events, but avoids that repeated initialization.
     pact_dir = args.output / "pacts"
-    strategy_dir = args.output / "strategy"
     receipt_path = pact_dir / "setup-receipt.json"
     if initial.get("page") == "lobby":
         # Fresh runs used to launch one native process for each of
@@ -303,8 +303,16 @@ def main() -> int:
             **verified_boss_context(state),
             **checkpoint_preparation_transactions(state),
         }
+        previous_grid = policy.pop("registered_grid", None)
+        previous_map = policy.pop("resume_verified_map_id", None)
+        previous_primary = policy.pop("resume_primary_pact", None)
+        previous_promotion_confirmation = policy.pop("promotion_confirmation_pending", None)
+        resume_context.update(checkpoint_field_context(state, policy["run_id"]))
         policy.update(resume_context)
-        changed = bool(resume_context)
+        changed = bool(resume_context) or any(
+            value is not None
+            for value in (previous_grid, previous_map, previous_primary, previous_promotion_confirmation)
+        )
         if isinstance(state.get("roster"), list):
             roster, pending_promotion = checkpoint_roster(state, policy.get("promotion_pending", ""))
             policy["roster"] = roster
