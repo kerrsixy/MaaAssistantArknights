@@ -1593,3 +1593,5 @@ The decision selected 司霆惊蛰 for promotion and entered the tree, but inher
 The account scanner also gains a deadline check at every list-page entry. Previously, empty filtered pages skipped the per-operator deadline. Private current-object regression recorded 4 failures in 17 checks before the fix and 17 passes after it. Navigation and final identity verification are outside a strict total-time guarantee. R17 visited 16 distinct pages rather than looping on one page.
 
 The leave option in 血衣之下 grants +2 maximum goal life in the source table; it is neither zero reward nor proof of current-life healing. EW's highland in 焦土之家 is not ground-walkable, but adjacent and area attacks remain unresolved. Added blocker duties do not prove positional safety or a clear.
+
+The complete `03450f09e6` Debug build and DLL/resource loading succeeded. All 333 current product objects requalified scan deadlines at 17/0 and expedition forwarding at 15/0, totaling 32/0 without LNK4098. These zero-device-input checks do not prove live dispatch, a complete run, or stable N10. The targeted old-resource failure after removing the entrance is also preserved.
