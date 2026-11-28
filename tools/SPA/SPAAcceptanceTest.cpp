@@ -1,5 +1,6 @@
 #include "Task/MiniGame/SPA/SPAResultPolicy.h"
 #include <cassert>
+#include <initializer_list>
 #include <iostream>
 
 int main()
@@ -32,10 +33,12 @@ int main()
     result.strategy_report_id = "band_sarkazb";
     result.strategy_report_wins = 2;
     assert(!assess_result(result, 14, "band_sarkazb").medal_eligible);
-    result.strategy_report_wins = 4;
-    assert(!assess_result(result, 14, "band_sarkazb").medal_eligible);
-    result.strategy_report_wins = 3;
-    assert(assess_result(result, 14, "band_sarkazb").medal_eligible);
+    // A verified orange badge remains valid as the report win total increases.
+    for (const int verified_wins : { 3, 4, 6, 9 }) {
+        result.strategy_report_wins = verified_wins;
+        const auto awarded = assess_result(result, 14, "band_sarkazb");
+        assert(awarded.strategy_win_eligible && awarded.medal_eligible);
+    }
     result.strategy_report_identity_verified = false;
     assert(!assess_result(result, 14, "band_sarkazb").medal_eligible);
     result.strategy_report_identity_verified = true;
