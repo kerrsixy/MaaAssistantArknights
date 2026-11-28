@@ -2200,7 +2200,10 @@
     },
     "BlackFlow@Roguelike@ReserveRecruitmentVoucher": {
         "Doc": "Only a blue enabled stash button; capacity and post-click proof are checked by the recruitment plugin.",
-        "template": "BlackFlow@Roguelike@ReserveRecruitmentVoucher.png",
+        "template": [
+            "BlackFlow@Roguelike@ReserveRecruitmentVoucher.png",
+            "BlackFlow@Roguelike@ReserveRecruitmentVoucherBlue.png"
+        ],
         "method": "HSVCount",
         "roi": [930, 0, 260, 78],
         "colorScales": [

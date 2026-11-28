@@ -117,6 +117,38 @@ int wmain(int argc, wchar_t** argv)
         wrong.level = 50;
         check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "locked E0 skill rejects S2 support");
     }
+    const auto camera = RoguelikeCopilot.get_stage_data("取景胜地");
+    const battle::roguelike::DeployInfoWithRank* camera_support = nullptr;
+    if (camera) {
+        if (const auto group = camera->deploy_plan.find("群奶"); group != camera->deploy_plan.end()) {
+            for (const auto& plan : group->second) {
+                if (plan.location == Point(2, 4) && plan.required_selected_skill == 2 &&
+                    std::ranges::find(plan.operator_names, "凯尔希·思衡托") != plan.operator_names.end()) {
+                    camera_support = &plan;
+                }
+            }
+        }
+    }
+    check(camera_support != nullptr, "camera map admits independent current S2 support instead of dropping its healer");
+    if (camera_support) {
+        check(camera_support->minimum_elite == 1, "camera support cannot borrow locked E0 skill");
+        check(camera_support->allow_auto_skill, "camera support permits configured activation");
+        for (const std::string name : { "遥", "凯尔希·思衡托" }) {
+            for (const int elite : { 1, 2 }) {
+                auto range = BattleData.get_range(name, elite);
+                for (auto& point : range) {
+                    point = Point(point.y, -point.x);
+                }
+                check(
+                    std::ranges::all_of(
+                        camera_support->required_range_tiles,
+                        [&](const Point& tile) {
+                            return std::ranges::find(range, tile - camera_support->location) != range.end();
+                        }),
+                    "actual camera support E1/E2 range covers both upper outputs and the lower two patients");
+            }
+        }
+    }
     std::vector<RecruitmentDutyOffer> offers;
     std::vector<std::pair<std::string, int>> eligible;
     for (int page = 0; page < 2; ++page) {

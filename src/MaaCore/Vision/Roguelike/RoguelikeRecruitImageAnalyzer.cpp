@@ -1,8 +1,10 @@
 #include "RoguelikeRecruitImageAnalyzer.h"
+#include "BlackFlow/GrayRecruitmentFields.h"
 #include "RoguelikeParameterAnalyzer.h"
 #include "RoguelikeRecruitEvidence.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <tuple>
 
@@ -285,7 +287,57 @@ int asst::RoguelikeRecruitImageAnalyzer::match_level(const cv::Mat& image, const
     analyzer.set_bin_expansion(1);
 
     if (!analyzer.analyze()) {
-        return -1;
+        // Disabled cards retain readable gray level digits below the default 140
+        // threshold. Recover contrast from this anchored field, never an account.
+        const auto roi = raw_roi.move(Task.get("RoguelikeRecruitLevel")->rect_move);
+        const auto rect = make_rect<cv::Rect>(roi);
+        const cv::Rect bounds(0, 0, image.cols, image.rows);
+        if (roi.empty() || (rect & bounds) != rect) {
+            return -1;
+        }
+        cv::Mat gray;
+        cv::cvtColor(image(rect), gray, cv::COLOR_BGR2GRAY);
+        double minimum = 0.0, maximum = 0.0;
+        cv::minMaxLoc(gray, &minimum, &maximum);
+        if (maximum >= 140 || maximum - minimum < 20) {
+            return -1;
+        }
+        cv::Mat contrast;
+        cv::normalize(gray, contrast, 0, 255, cv::NORM_MINMAX, CV_8U);
+        cv::Mat ink;
+        cv::threshold(contrast, ink, 140, 255, cv::THRESH_BINARY);
+        const auto box = cv::boundingRect(ink);
+        if (box.empty() || box.width < 3 || box.height < 7) {
+            return -1;
+        }
+        cv::Mat adjusted = image.clone();
+        cv::Mat ink3;
+        cv::merge(std::array { contrast, contrast, contrast }, ink3);
+        ink3.copyTo(adjusted(rect));
+        RegionOCRer fallback(adjusted);
+        fallback.set_roi(roi);
+        fallback.set_use_char_model(true);
+        fallback.set_bin_threshold(140);
+        fallback.set_bin_expansion(1);
+        const auto result = fallback.analyze();
+        if (!result || result->score < 0.95 || result->text.empty() || result->text.size() > 3 ||
+            !std::ranges::all_of(result->text, [](unsigned char c) { return c >= '0' && c <= '9'; })) {
+            return -1;
+        }
+        RegionOCRer word(adjusted);
+        word.set_roi(roi);
+        word.set_bin_threshold(140);
+        word.set_bin_expansion(1);
+        const auto corroborated = word.analyze();
+        if (!corroborated || corroborated->text != result->text || corroborated->score < 0.95) {
+            return -1;
+        }
+        const int value = std::stoi(result->text);
+        if (value < 1 || value > 100) {
+            return -1;
+        }
+        LogTrace << __FUNCTION__ << "Anchored disabled-card level recovered" << value << result->score;
+        return value;
     }
 
     const std::string& level = analyzer.get_result().text;
@@ -333,12 +385,24 @@ asst::RoguelikeRecruitHopeCostEvidence asst::RoguelikeRecruitImageAnalyzer::anal
         return evidence;
     }
     cv::Mat price_ink;
-    const double price_threshold = cv::threshold(price_gray, price_ink, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
-    const auto ink = cv::boundingRect(price_ink);
-    if (ink.empty() || ink.x < 2 || ink.y < 1 || ink.br().x > price_ink.cols - 2 || ink.br().y > price_ink.rows - 1 ||
+    double price_threshold = cv::threshold(price_gray, price_ink, 0, 255, cv::THRESH_BINARY | cv::THRESH_OTSU);
+    auto ink = cv::boundingRect(price_ink);
+    cv::Mat price_image = image;
+    if (blackflow::has_red_recruitment_price_ink(image(make_rect<cv::Rect>(evidence.price_roi))) || ink.empty() ||
+        ink.x < 2 || ink.y < 1 || ink.br().x > price_ink.cols - 2 || ink.br().y > price_ink.rows - 1 ||
         ink.width > 45 || ink.height < 7 || ink.height > 20) {
-        evidence.reason = "clipped_or_ambiguous_price_ink";
-        return evidence;
+        const auto red = blackflow::isolated_red_recruitment_price(image(make_rect<cv::Rect>(evidence.price_roi)));
+        if (!red) {
+            evidence.reason = "clipped_or_ambiguous_price_ink";
+            return evidence;
+        }
+        price_ink = *red;
+        ink = cv::boundingRect(price_ink);
+        price_image = image.clone();
+        cv::Mat red3;
+        cv::merge(std::array { price_ink, price_ink, price_ink }, red3);
+        red3.copyTo(price_image(make_rect<cv::Rect>(evidence.price_roi)));
+        price_threshold = 140;
     }
     evidence.digits_rect = { evidence.price_roi.x + ink.x, evidence.price_roi.y + ink.y, ink.width, ink.height };
 
@@ -359,7 +423,7 @@ asst::RoguelikeRecruitHopeCostEvidence asst::RoguelikeRecruitImageAnalyzer::anal
         return evidence;
     }
 
-    RegionOCRer price(image, evidence.price_roi);
+    RegionOCRer price(price_image, evidence.price_roi);
     price.set_use_char_model(true);
     price.set_bin_threshold(static_cast<int>(price_threshold) + 1);
     price.set_bin_expansion(1);
