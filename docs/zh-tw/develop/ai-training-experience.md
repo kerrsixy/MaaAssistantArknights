@@ -1491,3 +1491,5 @@ B 服複測在 307 秒後正向返回同帳號首頁並重載快取：35 次詳�
 最終補證：選人/出發/既有收尾模板/非選人編隊陰性共20項Debug通過。手動診斷於第三層見靈知歸隊，真編隊由原生PreparationAnalyzer讀到E2/90（elite score0.961098），未借帳號練度。原圖與原生觀察保留；只證事件機制和辨識，非新腳本自動送訓或無人N10勝利。仍須完整產品構建及固定核心實機。
 
 完整 Debug 產品檢查：2ced2b9aa4 發行核心編譯安裝成功，Debug 發現模板尾端不可達碼及戰鬥控制器 COFF 節數上限。以 constexpr else 維持返回語義，大型控制器使用 MSVC /bigobj，保留失敗記錄後重建。遙精二浮泡破碎治療可觸發二技治療法傷，非無治療輔助；第二次開技前不可視作永續，庇護浮泡並非定額護盾，不虛構 HPS。第三層續跑含手動診斷，不算無人通關。
+
+產品補證：4ad95ee635 的 RelWithDebInfo 和完整 Debug 均編譯連結成功；Debug 全資源載入成功（輸入0）。首次 Debug 目錄誤取 installed/debug/bin 舊 OCR DLL，缺兩個入口，已依 maadeps_install 使用 runtime/maa-x64-windows/msvc-debug 並記錄 SHA，未改發行目錄或混用發行 OCR。B服三層輔助續跑 b_decision_debug_continue_10 已現場核驗帳號並明確標註 assisted；僅匯入實圖且通過既有帳號上限檢查的3名已選幹員，其餘須新準備觀察，未用帳號補本局練度。非無人 N10 通關。
