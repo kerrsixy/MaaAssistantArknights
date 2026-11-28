@@ -147,7 +147,9 @@ bool asst::RoguelikeFormationTaskPlugin::_run()
     }
     const auto frame = ctrler()->get_image();
     RoguelikeFormationImageAnalyzer formation_analyzer(frame);
-    if (!formation_analyzer.analyze()) {
+    if (!formation_analyzer.analyze(
+            m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
+                                                               : "RoguelikeFormationOcr")) {
         return false;
     }
 
@@ -188,7 +190,9 @@ bool asst::RoguelikeFormationTaskPlugin::_run()
         sleep(Task.get("RoguelikeQuickFormationDelay")->post_delay);
         formation_analyzer.set_image(ctrler()->get_image());
 
-        if (!formation_analyzer.analyze()) {
+        if (!formation_analyzer.analyze(
+                m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
+                                                                   : "RoguelikeFormationOcr")) {
             Log.warn("RoguelikeFormationImageAnalyzer re analyze failed");
             return true;
         }
@@ -443,7 +447,9 @@ bool asst::RoguelikeFormationTaskPlugin::analyze(bool read_training)
 
     const auto frame = ctrler()->get_image();
     RoguelikeFormationImageAnalyzer formation_analyzer(frame);
-    if (!formation_analyzer.analyze()) {
+    if (!formation_analyzer.analyze(
+            m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
+                                                               : "RoguelikeFormationOcr")) {
         m_scan_failed = true;
         return false;
     }
@@ -498,7 +504,9 @@ bool asst::RoguelikeFormationTaskPlugin::select(RoguelikeFormationImageAnalyzer:
     Log.info(__FUNCTION__, "select oper", oper.name, "on page", cur_page);
     if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
         RoguelikeFormationImageAnalyzer current(ctrler()->get_image());
-        if (!current.analyze()) {
+        if (!current.analyze(
+                m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
+                                                                   : "RoguelikeFormationOcr")) {
             return false;
         }
         const auto& cards = current.get_result();

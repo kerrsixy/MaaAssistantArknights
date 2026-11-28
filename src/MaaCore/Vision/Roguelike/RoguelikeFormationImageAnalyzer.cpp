@@ -9,13 +9,18 @@
 
 bool asst::RoguelikeFormationImageAnalyzer::analyze()
 {
+    return analyze("RoguelikeFormationOcr");
+}
+
+bool asst::RoguelikeFormationImageAnalyzer::analyze(const std::string& ocr_task_name)
+{
     m_result.clear();
 
     TemplDetOCRer analyzer(m_image);
-    analyzer.set_task_info("RoguelikeFormationOper", "RoguelikeFormationOcr");
+    analyzer.set_task_info("RoguelikeFormationOper", ocr_task_name);
     auto replace_task = Task.get<OcrTaskInfo>("CharsNameOcrReplace");
     analyzer.set_replace(replace_task->replace_map, replace_task->replace_full);
-    analyzer.set_bin_threshold(Task.get("RoguelikeFormationOcr")->special_params[0]);
+    analyzer.set_bin_threshold(Task.get(ocr_task_name)->special_params[0]);
 
     auto result_opt = analyzer.analyze();
     if (!result_opt) {

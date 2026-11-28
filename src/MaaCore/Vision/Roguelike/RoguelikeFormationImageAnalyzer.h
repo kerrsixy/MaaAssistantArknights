@@ -20,6 +20,7 @@ public:
     virtual ~RoguelikeFormationImageAnalyzer() override = default;
 
     bool analyze();
+    bool analyze(const std::string& ocr_task_name);
 
     const std::vector<FormationOper>& get_result() const noexcept;
 

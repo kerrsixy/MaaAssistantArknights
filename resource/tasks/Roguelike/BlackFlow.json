@@ -1,15 +1,39 @@
 {
-    "BlackFlowExpeditionContent": { "algorithm": "OcrDetect", "text": [], "roi": [0, 65, 1280, 580] },
-    "BlackFlowExpeditionTitle": { "algorithm": "OcrDetect", "text": ["先行一步"], "roi": [160, 110, 360, 90] },
-    "BlackFlowExpeditionTitleText": { "algorithm": "OcrDetect", "text": ["先行一步"], "roi": [256, 128, 130, 48] },
-    "BlackFlowExpeditionList": { "algorithm": "OcrDetect", "text": ["干员列表"], "roi": [880, 105, 180, 55] },
+    "BlackFlowExpeditionContent": {
+        "algorithm": "OcrDetect",
+        "text": [],
+        "roi": [0, 65, 1280, 580]
+    },
+    "BlackFlowExpeditionTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["先行一步"],
+        "roi": [160, 110, 360, 90]
+    },
+    "BlackFlowExpeditionTitleText": {
+        "algorithm": "OcrDetect",
+        "text": ["先行一步"],
+        "roi": [256, 128, 130, 48]
+    },
+    "BlackFlowExpeditionList": {
+        "algorithm": "OcrDetect",
+        "text": ["干员列表"],
+        "roi": [880, 105, 180, 55]
+    },
     "BlackFlowExpeditionAvailable": {
         "algorithm": "OcrDetect",
         "text": ["以上干员可被调遣"],
         "roi": [865, 510, 250, 50]
     },
-    "BlackFlowExpeditionBack": { "algorithm": "OcrDetect", "text": ["上一步"], "roi": [660, 555, 190, 70] },
-    "BlackFlowExpeditionConfirm": { "algorithm": "OcrDetect", "text": ["另辟蹊径"], "roi": [975, 560, 270, 65] },
+    "BlackFlowExpeditionBack": {
+        "algorithm": "OcrDetect",
+        "text": ["上一步"],
+        "roi": [660, 555, 190, 70]
+    },
+    "BlackFlowExpeditionConfirm": {
+        "algorithm": "OcrDetect",
+        "text": ["另辟蹊径"],
+        "roi": [975, 560, 270, 65]
+    },
     "BlackFlowExpeditionSelected": {
         "algorithm": "OcrDetect",
         "text": ["将会在本区域探索结束后归来"],
@@ -4389,5 +4413,53 @@
         "Doc": "Only an arrow AND the exact success page permit another continue click in the empty right-hand area. No battle/result callback is re-emitted. Three extra clicks per normal success entry; persistent success after the cap reports PageTransitionFailed.",
         "template": "Roguelike@ExitThenAbandon.png",
         "requiredPage": "BlackFlow@Roguelike@BattleSuccessPage"
+    },
+    "BlackFlow@Roguelike@SavedShopFormationShopAnchor": {
+        "baseTask": "BlackFlow@Roguelike@StageTraderLeave",
+        "template": "Roguelike@StageTraderLeave.png",
+        "requiredPage": "BlackFlow@Roguelike@TraderRandomShopping",
+        "action": "DoNothing",
+        "next": []
+    },
+    "BlackFlow@Roguelike@SavedShopOpenFormation": {
+        "algorithm": "OcrDetect",
+        "text": ["编队"],
+        "fullMatch": true,
+        "roi": [1060, 640, 88, 80],
+        "requiredPage": "BlackFlow@Roguelike@SavedShopFormationShopAnchor",
+        "action": "ClickSelf",
+        "postDelay": 500,
+        "maxTimes": 1,
+        "exceededNext": [],
+        "next": ["BlackFlow@Roguelike@QuickFormation"]
+    },
+    "BlackFlow@Roguelike@SavedShopFormationBack": {
+        "baseTask": "BlackFlow@Roguelike@ReturnToMap",
+        "template": "Return.png",
+        "requiredPage": "BlackFlow@Roguelike@QuickFormation",
+        "next": ["BlackFlow@Roguelike@SavedShopReady"],
+        "maxTimes": 2,
+        "exceededNext": []
+    },
+    "BlackFlow@Roguelike@SavedShopPartyObserve": {
+        "Doc": "The saved-shop plugin independently rereads the complete real card list and explicit anchored current training before confirmation. This leaf itself grants no roster evidence.",
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "maxTimes": 1,
+        "exceededNext": [],
+        "next": ["BlackFlow@Roguelike@FormationConfirm"]
+    },
+    "BlackFlow@RoguelikeFormationOcr": {
+        "baseTask": "RoguelikeFormationOcr",
+        "roi": [205, 83, 140, 23],
+        "Doc": "BlackFlow uses the complete actual card-name band. Other themes retain the generic 100-pixel task. Full identity is freshly read; truncated names are never completed by guessing."
+    },
+    "BlackFlow@Roguelike@SavedShopContinueMap": {
+        "Doc": "Only a completed saved-shop MapAck may restore this same native task and then enter the ordinary real-map recognition/lifecycle contract. This leaf itself establishes no run identity.",
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "maxTimes": 1,
+        "exceededNext": [],
+        "next": ["BlackFlow@Roguelike@ResumeSavedMap"]
     }
 }

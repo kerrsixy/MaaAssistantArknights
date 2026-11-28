@@ -151,6 +151,12 @@ bool asst::ProcessTask::remove_override_next(std::string_view name)
     return true;
 }
 
+std::optional<TaskList> asst::ProcessTask::get_next_override(std::string_view name) const
+{
+    const auto found = m_next_override.find(std::string(name));
+    return found == m_next_override.end() ? std::nullopt : std::optional<TaskList>(found->second);
+}
+
 bool ProcessTask::run()
 {
     LogTraceFunction;

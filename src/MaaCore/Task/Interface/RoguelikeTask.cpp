@@ -274,6 +274,13 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
         Log.warn(__FUNCTION__, "RoguelikeTask is running, cannot set params");
         return false;
     }
+#ifdef ASST_DEBUG
+    if (const auto service = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowSavedShopTaskPlugin>();
+        service && !service->restore_service_scope(*m_roguelike_task_ptr)) {
+        m_roguelike_task_ptr->set_tasks({ "Stop" });
+        return false;
+    }
+#endif
     if (!m_config_ptr->verify_and_load_params(params)) {
         m_roguelike_task_ptr->set_tasks({ "Stop" });
         return false;
@@ -282,16 +289,24 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
     const auto& theme = m_config_ptr->get_theme();
     const auto& mode = m_config_ptr->get_mode();
 #ifdef ASST_DEBUG
-    const bool saved_shop_only = params.get("blackflow_saved_shop_service_only", false);
+    const bool saved_shop_only = params.get("blackflow_saved_shop_service_only", false) ||
+                                 !params.get("blackflow_saved_shop_mode", std::string {}).empty();
+    bool saved_shop_continue = false;
+    std::vector<std::pair<std::string, std::optional<TaskList>>> saved_shop_previous_next;
+    std::vector<std::pair<TaskPluginPtr, bool>> saved_shop_previous_enable;
     if (saved_shop_only) {
         std::string error;
-        if (!blackflow::parse_saved_shop_service_request(params, &error)) {
+        const auto service = blackflow::parse_saved_shop_service_request(params, &error);
+        if (!service) {
             LogError << __FUNCTION__ << error;
+            m_roguelike_task_ptr->set_tasks({ "Stop" });
             return false;
         }
+        saved_shop_continue = service->continue_exploration;
     }
 #else
-    if (params.get("blackflow_saved_shop_service_only", false)) {
+    if (params.get("blackflow_saved_shop_service_only", false) ||
+        !params.get("blackflow_saved_shop_mode", std::string {}).empty()) {
         return false;
     }
 #endif
@@ -325,6 +340,11 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
         // Verify the live UID before importing a debug roster. Resuming the
         // saved exploration must recognize its floor before any routing cycle.
         m_roguelike_task_ptr->set_tasks({ "BlackFlow@Roguelike@AccountBegin" });
+        if (saved_shop_only) {
+            saved_shop_previous_next.emplace_back(
+                "BlackFlow@Roguelike@Begin",
+                m_roguelike_task_ptr->get_next_override("BlackFlow@Roguelike@Begin"));
+        }
         m_roguelike_task_ptr->override_next(
             "BlackFlow@Roguelike@Begin",
             { "BlackFlow@Roguelike@ResumeSavedExploration" });
@@ -333,26 +353,52 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
         // The existing assisted account bootstrap remains first. Service cannot
         // adopt a shop until AccountRead completed with the same verified UID.
         m_roguelike_task_ptr->set_tasks({ "BlackFlow@Roguelike@AccountBegin" });
-        m_roguelike_task_ptr->override_next("BlackFlow@Roguelike@Begin", { "BlackFlow@Roguelike@SavedShopRoot" });
-        m_roguelike_task_ptr->override_next(
-            "BlackFlow@Roguelike@StageTraderLeaveConfirmCompleted",
-            { "BlackFlow@Roguelike@SavedShopMapAck" });
-        m_roguelike_task_ptr->override_next("BlackFlow@Roguelike@Stages", { "BlackFlow@Roguelike@SavedShopMapAck" });
-        m_roguelike_task_ptr->override_next("BlackFlow@Roguelike@NextLevel", { "BlackFlow@Roguelike@SavedShopMapAck" });
+        bool service_overrides_valid = true;
+        const auto service_next = [&](const std::string& name, TaskList next) {
+            if (std::ranges::none_of(saved_shop_previous_next, [&](const auto& old) { return old.first == name; })) {
+                saved_shop_previous_next.emplace_back(name, m_roguelike_task_ptr->get_next_override(name));
+            }
+            const bool applied = m_roguelike_task_ptr->override_next(name, std::move(next));
+            service_overrides_valid = service_overrides_valid && applied;
+            return applied;
+        };
+        service_next("BlackFlow@Roguelike@Begin", { "BlackFlow@Roguelike@SavedShopRoot" });
+        if (params.get("blackflow_saved_shop_reobserve_party", false)) {
+            service_next("BlackFlow@Roguelike@QuickFormation", { "BlackFlow@Roguelike@SavedShopPartyObserve" });
+            service_next(
+                "BlackFlow@Roguelike@SavedShopRoot",
+                { "BlackFlow@Roguelike@SavedShopContinue", "BlackFlow@Roguelike@SavedShopOpenFormation" });
+            service_next("BlackFlow@Roguelike@SavedShopContinue", { "BlackFlow@Roguelike@SavedShopOpenFormation" });
+            service_next("BlackFlow@Roguelike@FormationConfirm", { "BlackFlow@Roguelike@SavedShopFormationBack" });
+        }
+        service_next("BlackFlow@Roguelike@StageTraderLeaveConfirmCompleted", { "BlackFlow@Roguelike@SavedShopMapAck" });
+        service_next("BlackFlow@Roguelike@Stages", { "BlackFlow@Roguelike@SavedShopMapAck" });
+        service_next("BlackFlow@Roguelike@NextLevel", { "BlackFlow@Roguelike@SavedShopMapAck" });
         // The normal investment cancel's exceededNext abandons an exploration;
         // this diagnostic uses its bounded, non-abandoning leaf instead.
-        m_roguelike_task_ptr->override_next(
+        service_next(
             "BlackFlow@Roguelike@StageTraderInvestSystemEnter",
             { "BlackFlow@Roguelike@StageTraderInvestSystemError",
               "BlackFlow@Roguelike@StageTraderInvestConfirm",
               "BlackFlow@Roguelike@SavedShopInvestCancel",
-              "#self" });
-        m_roguelike_task_ptr->override_next(
+              "BlackFlow@Roguelike@StageTraderInvestSystemEnter" });
+        service_next(
             "BlackFlow@Roguelike@StageTraderInvestConfirm",
             { "BlackFlow@Roguelike@StageTraderInvestSystemError", "BlackFlow@Roguelike@SavedShopInvestCancel" });
-        m_roguelike_task_ptr->override_next(
+        service_next(
             "BlackFlow@Roguelike@StageTraderInvestSystemError",
             { "BlackFlow@Roguelike@SavedShopInvestCancel" });
+        if (saved_shop_continue) {
+            service_next("BlackFlow@Roguelike@SavedShopMapAck", { "BlackFlow@Roguelike@SavedShopContinueMap" });
+        }
+        if (!service_overrides_valid) {
+            if (const auto service = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowSavedShopTaskPlugin>()) {
+                service->set_service_scope(std::move(saved_shop_previous_next), {});
+                service->restore_service_scope(*m_roguelike_task_ptr);
+            }
+            m_roguelike_task_ptr->set_tasks({ "Stop" });
+            return false;
+        }
     }
     if (!params.get("battle_resume_stage", std::string()).empty()) {
         if (theme != RoguelikeTheme::BlackFlow) {
@@ -507,8 +553,11 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
                     std::dynamic_pointer_cast<RoguelikeShoppingTaskPlugin>(plugin) ||
                     std::dynamic_pointer_cast<RoguelikeInvestTaskPlugin>(plugin) ||
                     std::dynamic_pointer_cast<RoguelikeRecruitTaskPlugin>(plugin) ||
+                    (params.get("blackflow_saved_shop_reobserve_party", false) &&
+                     std::dynamic_pointer_cast<RoguelikeFormationTaskPlugin>(plugin)) ||
                     std::dynamic_pointer_cast<RoguelikeControlTaskPlugin>(plugin);
                 if (!service_plugin) {
+                    saved_shop_previous_enable.emplace_back(plugin, p_ptr->get_enable());
                     p_ptr->set_enable(false);
                 }
             }
@@ -516,5 +565,14 @@ bool asst::RoguelikeTask::set_params(const json::value& params)
         }
     }
 
+#ifdef ASST_DEBUG
+    if (saved_shop_only) {
+        const auto service = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowSavedShopTaskPlugin>();
+        if (!service) {
+            return false;
+        }
+        service->set_service_scope(std::move(saved_shop_previous_next), std::move(saved_shop_previous_enable));
+    }
+#endif
     return true;
 }
