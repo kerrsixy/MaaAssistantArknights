@@ -7,12 +7,15 @@
 #include "RoguelikeOperEvidence.h"
 #include "Vision/Roguelike/RoguelikeParameterAnalyzer.h"
 
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <limits>
 #include <utility>
 
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "MaaUtils/ImageIo.h"
 #include "MaaUtils/Time.hpp"
 #include "Task/ProcessTask.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowModifierEvidenceProducer.h"
@@ -165,6 +168,7 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
 
 bool asst::RoguelikeRecruitTaskPlugin::load_params(const json::value& params)
 {
+    m_stash_diagnostics_full = params.get("blackflow_diagnostics", std::string("normal")) == "full";
     m_blackflow_strategy = params.get("blackflow_strategy", std::string());
     const auto cache_file = params.get("account_cache_file", std::string());
     m_quote_store_path = cache_file.empty() ? std::filesystem::path {} : utils::path(cache_file);
@@ -979,6 +983,12 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             context.storage_observed = true;
             context.can_store = before.can_store();
             opportunity = blackflow::choose_voucher_opportunity(context, selected, deferred_preferences);
+            record_voucher_stash_observation(
+                before_image,
+                before,
+                "voucher_opportunity",
+                opportunity.reason,
+                context.hope);
         }
         auto receipt = basic_info_with_what("BlackFlowVoucherOpportunityDecision");
         receipt["details"] = json::object {
@@ -1462,7 +1472,84 @@ std::pair<asst::blackflow::TerminalHopeReservationDecision, asst::blackflow::Vou
         selected,
         page,
         observation);
+    record_voucher_stash_observation(
+        fresh_image,
+        observation,
+        "terminal_hope_reservation",
+        decision.reason,
+        context.hope);
     return { std::move(decision), observation };
+}
+
+void asst::RoguelikeRecruitTaskPlugin::record_voucher_stash_observation(
+    const cv::Mat& image,
+    const blackflow::VoucherStashObservation& observation,
+    std::string_view source,
+    std::string_view reason,
+    int hope)
+{
+    if (!m_stash_diagnostics_full || m_config->get_theme() != RoguelikeTheme::BlackFlow) {
+        return;
+    }
+    // Evidence only: persist the exact already-read Mat, without another capture,
+    // recognition, retry, or any input. Failures cannot alter the stash decision.
+    const auto started = std::chrono::steady_clock::now();
+    static std::atomic<unsigned long long> sequence { 0 };
+    const auto id = MAA_NS::format_now_for_filename() + "_" + std::to_string(++sequence);
+    const auto relative = utils::path("debug/blackflow/recruitment_stash") / utils::path("stash_" + id + ".png");
+    bool saved = false;
+    std::string error;
+    if (UserDir.empty() || image.empty()) {
+        error = "user_directory_unconfigured_or_frame_empty";
+    }
+    else {
+        std::error_code directory_error;
+        std::filesystem::create_directories((UserDir.get() / relative).parent_path(), directory_error);
+        if (directory_error) {
+            error = "evidence_directory_unavailable";
+        }
+        else {
+            try {
+                saved = MAA_NS::imwrite(UserDir.get() / relative, image);
+                if (!saved) {
+                    error = "evidence_frame_write_failed";
+                }
+            }
+            catch (const cv::Exception&) {
+                error = "evidence_frame_encoder_failed";
+            }
+            catch (const std::exception&) {
+                error = "evidence_frame_write_exception";
+            }
+        }
+    }
+    const double elapsed =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count();
+    auto info = basic_info_with_what("BlackFlowVoucherStashObservation");
+    info["details"] = json::object {
+        { "observation_id", id },
+        { "source", std::string(source) },
+        { "decision_reason", std::string(reason) },
+        { "recruitment_page", observation.recruitment_page },
+        { "enabled_button", observation.enabled_button },
+        { "stored", observation.count ? observation.count->used : -1 },
+        { "capacity", observation.count ? observation.count->capacity : -1 },
+        { "can_store", observation.can_store() },
+        { "hope", hope },
+        { "frame_saved", saved },
+        { "frame_path_relative", saved ? json::value(utils::path_to_utf8_string(relative)) : json::value(nullptr) },
+        { "frame_error", error },
+        { "frame_width", image.cols },
+        { "frame_height", image.rows },
+        { "frame_is_observer_input", true },
+        { "additional_captures", 0 },
+        { "additional_recognitions", 0 },
+        { "added_persist_elapsed_ms", elapsed },
+    };
+    callback(AsstMsg::SubTaskExtraInfo, info);
+    if (!saved) {
+        LogWarn << __FUNCTION__ << "Voucher stash frame evidence unavailable" << error;
+    }
 }
 
 bool asst::RoguelikeRecruitTaskPlugin::finish_without_recruitment()
@@ -1474,6 +1561,12 @@ bool asst::RoguelikeRecruitTaskPlugin::finish_without_recruitment()
 
     const auto before_image = ctrler()->get_image();
     const auto before = blackflow::BlackFlowVoucherStash(before_image).observe();
+    record_voucher_stash_observation(
+        before_image,
+        before,
+        "no_suitable_candidate",
+        before.can_store() ? "no_suitable_candidate_request_stash" : "no_verified_storage_capacity_or_enabled_control",
+        -1);
     if (!before.can_store()) {
         auto info = basic_info_with_what("BlackFlowVoucherStashDecision");
         info["details"] = json::object {

@@ -190,10 +190,6 @@ std::optional<bool> admits(
          (props->role == battle::Role::Medic && props->sub_role != battle::SubRole::Medic_IncantationMedic))) {
         return false;
     }
-    auto range = BattleData.get_range(props->role, body.name, body.elite);
-    if (range == BattleDataConfig::EmptyRange) {
-        return std::nullopt;
-    }
     auto direction = plan.direction;
     if (const auto force = stage.force_deploy_direction.find(plan.location);
         force != stage.force_deploy_direction.end() && force->second.applies_to(props->role, body.name)) {
@@ -202,24 +198,38 @@ std::optional<bool> admits(
     if (direction == battle::DeployDirection::None) {
         return std::nullopt;
     }
-    for (const auto d : { battle::DeployDirection::Right,
-                          battle::DeployDirection::Up,
-                          battle::DeployDirection::Left,
-                          battle::DeployDirection::Down }) {
-        if (d == direction) {
-            break;
+    if (!plan.required_attack_tiles.empty() || !plan.required_range_tiles.empty()) {
+        const auto phase = static_cast<std::size_t>(body.elite);
+        if (phase >= props->ranges.size() || props->ranges[phase].empty()) {
+            return std::nullopt;
         }
-        for (auto& p : range) {
-            p = Point(p.y, -p.x);
+        // The legacy API returns a reference to its sentinel for missing data.
+        // A real 0-1 entry has the same offsets but is a different table object.
+        // Check the exact phase above: never inherit the legacy phase-0 fallback.
+        const auto& known_range = BattleData.get_range(props->role, body.name, phase);
+        if (&known_range == &BattleDataConfig::EmptyRange || known_range.empty()) {
+            return std::nullopt;
         }
-    }
-    const auto covers = [&](const auto& targets) {
-        return std::ranges::all_of(targets, [&](Point p) {
-            return std::ranges::find(range, p - plan.location) != range.end();
-        });
-    };
-    if (!covers(plan.required_attack_tiles) || !covers(plan.required_range_tiles)) {
-        return false;
+        auto range = known_range;
+        for (const auto d : { battle::DeployDirection::Right,
+                              battle::DeployDirection::Up,
+                              battle::DeployDirection::Left,
+                              battle::DeployDirection::Down }) {
+            if (d == direction) {
+                break;
+            }
+            for (auto& p : range) {
+                p = Point(p.y, -p.x);
+            }
+        }
+        const auto covers = [&](const auto& targets) {
+            return std::ranges::all_of(targets, [&](Point p) {
+                return std::ranges::find(range, p - plan.location) != range.end();
+            });
+        };
+        if (!covers(plan.required_attack_tiles) || !covers(plan.required_range_tiles)) {
+            return false;
+        }
     }
     const auto normalized =
         normalize_displayed_skill_level_for_run(body.name, body.skill, body.elite, body.level, body.rank);

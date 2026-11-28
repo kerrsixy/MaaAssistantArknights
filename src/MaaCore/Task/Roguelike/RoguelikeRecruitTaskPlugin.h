@@ -53,6 +53,12 @@ private:
         blackflow::RecruitmentQuoteEligibility quote_eligibility;
     };
 
+    void record_voucher_stash_observation(
+        const cv::Mat& image,
+        const blackflow::VoucherStashObservation& observation,
+        std::string_view source,
+        std::string_view reason,
+        int hope);
     void refresh_recruitment_team_flags();
     [[nodiscard]] CandidateAssessment assess_recruitment_candidate(
         const RoguelikeRecruitImageAnalyzer& analyzer,
@@ -162,6 +168,7 @@ private:
     std::unordered_set<battle::Role> m_opening_roles;
     // 指定的黑流策略；刷等级为空时 Core 推断为会飞三层的 burn 系策略
     std::string m_blackflow_strategy;
+    bool m_stash_diagnostics_full = false;
     blackflow::VoucherStashAttempt m_voucher_stash;
     mutable std::string m_stash_resume_source;
 };

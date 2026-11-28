@@ -1,11 +1,11 @@
 {
     "stage_name": "焦土之家",
     "doc": [
-        "私有完整两箱候选211：采用3,3和6,1两箱、主挡5,3朝下、EW6,2朝下、医疗4,2朝右；首轮两箱→主挡→EW，优先挡住较早到来的左首怪。单独保留EW-first财政对照，不强认越早输出越安全。",
-        "DOWN配套必须由两格当前已确认的无人机障碍物身份满足deployment_prerequisite；缺失、部分、未确认、隔离或错误身份走互补UP/5,1/4,1退路。尝试次数不冒充确认。",
-        "两箱各最大一次且无朝向；5,1仍是唯一入门邻格，绝不封死。正常路径先EW以提前S3充能，但EW优先可能延后首个阻挡，实际首轮伤害和到达时间仍须受控实测。",
-        "两箱→主挡→EW使主挡较早落地，但EW首S3仍有启动窗口；右路延长不等于已证开技能前击杀吞噬者。所有具体到达时间和伤害须实机验证。",
-        "白色吞噬者可吞主挡；两箱只延长路径，不等于解除吞噬锁卡或自动解决高台承伤。原104单箱几何85/0不构成单箱优越证据。"
+        "两箱3,3与6,1均由实际障碍物占格确认后，主挡5,3朝下、EW6,2朝下、医疗4,2朝右；缺箱时保留互补的主挡5,1朝右、EW朝上及原医疗退路。",
+        "先保留具有延伸攻击能力的持久主挡岗位，再在同格提供独立的真实基础3挡重装退路；短射程重装不再因无法攻击相邻格而整局闲置。",
+        "两箱→主挡→EW，补充原作业缺失的持久阻挡；对角路径擦边能否实际拦截仍须实测，退路不声称等同机械师输出，也不保证低等级重装存活。",
+        "原两箱条件、费用保留、医疗覆盖与吞噬风险不变。吞噬者可吞首个阻挡，仍需足够输出在后续循环前解救，不能把补上盾等同稳定通关。",
+        "R15c实录两箱均确认，EW/思衡托/卡达落地后仍漏门；古米因原主挡相邻攻击要求无候选。本候选仅补职责资格，不将几何或原生测试当作战斗胜利证据。"
     ],
     "deploy_plan_only": true,
     "reserve_deploy_cost": true,
@@ -45,7 +45,32 @@
                     }
                 ],
                 "matches": true
-            }
+            },
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["重装", "铁卫", "奶盾"],
+            "location": [5, 3],
+            "direction": "down",
+            "minimum_elite": 1,
+            "require_persistent_blocking": true,
+            "deployment_prerequisite": {
+                "all_of": [
+                    {
+                        "location": [3, 3],
+                        "role": "无人机",
+                        "operator_names": ["障碍物"]
+                    },
+                    {
+                        "location": [6, 1],
+                        "role": "无人机",
+                        "operator_names": ["障碍物"]
+                    }
+                ],
+                "matches": true
+            },
+            "prefer_group_order": true,
+            "minimum_base_block_count": 3
         },
         {
             "groups": ["益达"],
@@ -150,7 +175,32 @@
                     }
                 ],
                 "matches": false
-            }
+            },
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["重装", "铁卫", "奶盾"],
+            "location": [5, 1],
+            "direction": "right",
+            "minimum_elite": 1,
+            "require_persistent_blocking": true,
+            "deployment_prerequisite": {
+                "all_of": [
+                    {
+                        "location": [3, 3],
+                        "role": "无人机",
+                        "operator_names": ["障碍物"]
+                    },
+                    {
+                        "location": [6, 1],
+                        "role": "无人机",
+                        "operator_names": ["障碍物"]
+                    }
+                ],
+                "matches": false
+            },
+            "prefer_group_order": true,
+            "minimum_base_block_count": 3
         },
         {
             "groups": ["益达"],

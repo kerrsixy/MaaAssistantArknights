@@ -373,7 +373,17 @@
         "baseTask": "Home",
         "template": ["SwitchTheme@ToggleSettingsMenu.png", "SwitchTheme@ToggleSettingsMenu-v2.png"],
         "action": "DoNothing",
-        "next": ["BlackFlow@Roguelike@AccountRead"]
+        "next": [
+            "BlackFlow@Roguelike@AccountDailySupply",
+            "BlackFlow@Roguelike@AccountMonthlySignInClose",
+            "BlackFlow@Roguelike@AccountAnnouncementClose",
+            "BlackFlow@Roguelike@AccountRead"
+        ],
+        "excludedPages": [
+            "BlackFlow@Roguelike@AccountDailySupplyPage",
+            "BlackFlow@Roguelike@AccountMonthlySignInPage",
+            "BlackFlow@Roguelike@AnnouncementHeader"
+        ]
     },
     "BlackFlow@Roguelike@AccountRead": {
         "algorithm": "JustReturn",
@@ -384,13 +394,30 @@
             "BlackFlow@Roguelike@AccountAnnouncementClose",
             "BlackFlow@Roguelike@CurrentHomeEntry",
             "BlackFlow@Roguelike"
-        ]
+        ],
+        "requiredPage": "BlackFlow@Roguelike@AccountHomeTerminal",
+        "excludedPages": [
+            "BlackFlow@Roguelike@AccountDailySupplyPage",
+            "BlackFlow@Roguelike@AccountMonthlySignInPage",
+            "BlackFlow@Roguelike@AnnouncementHeader"
+        ],
+        "Doc": "Recheck a real home terminal entry and known modal absence on a fresh frame before the AccountRead SubTaskStart plugin reads UID. UID must still be obtained by the unchanged native account reader."
     },
     "BlackFlow@Roguelike@AccountHomeCurrent": {
         "Doc": "Current home layout: require both the operator entry and terminal title in the same frame; preserve the original theme matcher separately.",
         "baseTask": "BlackFlow@Roguelike@AccountHomeOperator",
         "requiredPage": "BlackFlow@Roguelike@AccountHomeTerminal",
-        "next": ["BlackFlow@Roguelike@AccountRead"]
+        "next": [
+            "BlackFlow@Roguelike@AccountDailySupply",
+            "BlackFlow@Roguelike@AccountMonthlySignInClose",
+            "BlackFlow@Roguelike@AccountAnnouncementClose",
+            "BlackFlow@Roguelike@AccountRead"
+        ],
+        "excludedPages": [
+            "BlackFlow@Roguelike@AccountDailySupplyPage",
+            "BlackFlow@Roguelike@AccountMonthlySignInPage",
+            "BlackFlow@Roguelike@AnnouncementHeader"
+        ]
     },
     "BlackFlow@Roguelike@AccountHomeOperator": {
         "algorithm": "OcrDetect",
@@ -4469,5 +4496,13 @@
         "action": "DoNothing",
         "next": [],
         "Doc": "Pure formation-grid page recognizer. Unlike the canonical QuickFormation action task this leaf never clicks or invokes formation selection."
+    },
+    "BlackFlow@Roguelike@AccountDailySupplyPage": {
+        "algorithm": "OcrDetect",
+        "text": ["今日配给"],
+        "roi": [500, 50, 300, 150],
+        "action": "DoNothing",
+        "next": [],
+        "Doc": "Pure read-only daily-supply page evidence, using the existing handler title and ROI. It authorizes no input."
     }
 }
