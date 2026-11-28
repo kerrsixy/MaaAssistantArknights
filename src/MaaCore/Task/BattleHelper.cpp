@@ -578,16 +578,62 @@ bool asst::BattleHelper::deploy_oper(
         swipe_oper_task_ptr->special_params.at(2) / 10.0,
         swipe_oper_task_ptr->special_params.at(3) / 10.0);
 
-#ifdef ASST_DEBUG
     if (inspect_ordinary && input_accepted) {
-        // Post-action images cannot prove whether the held first gesture
-        // entered deployment selection on the requested tile.
-        utils::save_debug_image(
-            m_inst_helper.ctrler()->get_image(),
+        // BlackFlow ordinary inspection is the only current opt-in. This is
+        // diagnostic capture, not proof of camera pose or placement. Capturing
+        // and saving here changes the time before the optional facing gesture.
+        const auto clock_ms = [] {
+            return static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                                 std::chrono::steady_clock::now().time_since_epoch())
+                                                 .count());
+        };
+        const auto requested_ms = clock_ms();
+        const auto sample_id = std::to_string(requested_ms);
+        const auto image = m_inst_helper.ctrler()->get_image();
+        const auto returned_ms = clock_ms();
+        const auto normal = m_normal_tile_info.find(loc);
+        const bool saved = utils::save_debug_image(
+            image,
             utils::path("debug/blackflow_deployment_drag"),
-            true);
+            false,
+            "BlackFlow first-drag diagnostic",
+            sample_id);
+        const auto ids = BattleData.get_ids(oper.role, oper_name);
+        LogInfo << __FUNCTION__ << "BlackFlowFirstDragDiagnostic"
+                << json::value(
+                       json::object {
+                           { "sample_id", sample_id },
+                           { "stage", m_stage_name },
+                           { "operator", oper_name },
+                           { "expected_id", ids.size() == 1 ? ids.front() : std::string() },
+                           { "planned_tile", json::array { loc.x, loc.y } },
+                           { "normal_point",
+                             normal == m_normal_tile_info.end()
+                                 ? json::value(nullptr)
+                                 : json::value(json::array { normal->second.pos.x, normal->second.pos.y }) },
+                           { "side_point", json::array { target_point.x, target_point.y } },
+                           { "hand_point", json::array { oper_point.x, oper_point.y } },
+                           { "duration_ms", duration },
+                           { "slope_in", swipe_oper_task_ptr->special_params.at(2) / 10.0 },
+                           { "slope_out", swipe_oper_task_ptr->special_params.at(3) / 10.0 },
+                           { "swipe_with_pause_argument", false },
+                           { "support_features", m_inst_helper.ctrler()->support_features() },
+                           { "helper_pause_requested", deploy_with_pause },
+                           { "camera_count", m_camera_count },
+                           { "camera_shift", json::array { m_camera_shift.first, m_camera_shift.second } },
+                           { "screen", json::array { image.cols, image.rows } },
+                           { "capture_requested_ms", requested_ms },
+                           { "capture_returned_ms", returned_ms },
+                           { "recorded_ms", clock_ms() },
+                           { "image_saved", saved },
+                           { "phase", "after_first_swipe_before_optional_facing" },
+                           { "engine_frame_clock_verified", false },
+                           { "camera_pose_confirmed", false },
+                           { "placement_confirmed", false },
+                           { "adds_capture_and_save_delay", true },
+                       })
+                       .to_string();
     }
-#endif
 
     // 拖动干员朝向
     if (deployment_direction != DeployDirection::None && input_accepted) {
