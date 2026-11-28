@@ -2316,7 +2316,11 @@ Right-clicking other options will check/uncheck this option simultaneously</syst
     <system:String x:Key="TaskQueue.StrongholdProtocol.Difficulty.JointTitle">Co-op difficulty</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Difficulty.Max">Max (20)</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.JointCommendation">Commend at settlement</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval">Match interval</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval.Tip">Starting with the first match of this task, allow emotes every N matches.</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotes">Send emotes</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesPerMatch">Emotes per match</system:String>
+    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesReset">Restore defaults</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Mode.Independent">独立模拟 (independent solo)</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Mode.Joint">联合模拟 (co-op)</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Mode.Quick">极速模拟 (quick solo)</system:String>
@@ -2330,10 +2334,6 @@ Right-clicking other options will check/uncheck this option simultaneously</syst
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Specific">Specific strategy</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Title">Strategy selection</system:String>
     <system:String x:Key="TaskQueue.StrongholdProtocol.Strategy.Unclaimed">Prioritize unclaimed strategy badges</system:String>
-    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval">Match interval</system:String>
-    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmoteMatchInterval.Tip">Starting with the first match of this task, allow emotes every N matches.</system:String>
-    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesPerMatch">Emotes per match</system:String>
-    <system:String x:Key="TaskQueue.StrongholdProtocol.JointEmotesReset">Restore defaults</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Add">Add Theme</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.AlreadySet">Target theme is already in use: {0}</system:String>
     <system:String x:Key="TaskQueue.SwitchTheme.Locked">Theme not unlocked, cannot switch: {0}</system:String>
@@ -2570,9 +2570,9 @@ Task flow: Use the Gold from Strategy Business Management to unlock areas, and u
     <system:String x:Key="Toolbox.MiniGame.SPA">Stronghold Protocol</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.Defeat">Battle lost</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.Difficulty">Regulation level</system:String>
+    <system:String x:Key="Toolbox.MiniGame.SPA.JointTakeoverLog">Stronghold Protocol multiplayer automation has stopped. Switch back to the game and take over the current match to avoid removal for inactivity.</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.PlanningTip">Dynamic planning is always enabled. Uses bans, actual offers and the roster to plan purchases, shop upgrades, refreshes and deployment. Still under validation.</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RecoveryLog">Stronghold Protocol: recovering login and reconnecting the current run</system:String>
-    <system:String x:Key="Toolbox.MiniGame.SPA.JointTakeoverLog">Stronghold Protocol multiplayer automation has stopped. Switch back to the game and take over the current match to avoid removal for inactivity.</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.ResultLog">Stronghold Protocol: {0}, {1} rounds cleared, returned to the lobby</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.RoundLog">Stronghold Protocol: round {0}, deployed operators: {1}</system:String>
     <system:String x:Key="Toolbox.MiniGame.SPA.StrategyLog">Stronghold Protocol: strategy {0}</system:String>
