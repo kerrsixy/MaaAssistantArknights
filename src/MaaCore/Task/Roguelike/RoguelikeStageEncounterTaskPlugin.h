@@ -12,6 +12,7 @@ namespace asst::blackflow
 {
 class BlackFlowSession;
 struct EncounterRule;
+struct ExpeditionDecision;
 }
 
 namespace asst
@@ -26,6 +27,8 @@ public:
     virtual ~RoguelikeStageEncounterTaskPlugin() override = default;
 
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
+    void reset_in_run_variables() override;
+    void observe_blackflow_expedition_returns();
 
     void set_blackflow_session(std::shared_ptr<blackflow::BlackFlowSession> session)
     {
@@ -74,6 +77,24 @@ private:
     void set_blackflow_result(std::string_view base_task);
     void reset_option_list_and_view_data();
     void report_analyzed_options();
+    blackflow::ExpeditionDecision assess_blackflow_expedition(bool promotion_option_verified);
+    bool select_blackflow_expedition_member();
+
+    struct PendingExpeditionReturn
+    {
+        std::string run_id;
+        std::string name;
+        int floor = 0;
+        int dispatch_sequence = 0;
+        RoguelikeOper before;
+    };
+
+    std::vector<PendingExpeditionReturn> m_expedition_returns;
+    std::string m_expedition_candidate;
+    std::string m_expedition_run;
+    mutable bool m_expedition_ui_pending = false;
+    mutable bool m_expedition_restore_next = false;
+    bool m_expedition_force_rest = false;
 
     // 黑流各选项条带相似，以得分最高的一项为锚点推算其余位置；界园仍逐项独立匹配。
     [[nodiscard]] static bool anchored_view_enabled(std::string_view theme) noexcept

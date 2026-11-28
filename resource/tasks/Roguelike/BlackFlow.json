@@ -1,4 +1,41 @@
 {
+    "BlackFlowExpeditionContent": { "algorithm": "OcrDetect", "text": [], "roi": [0, 65, 1280, 580] },
+    "BlackFlowExpeditionTitle": { "algorithm": "OcrDetect", "text": ["先行一步"], "roi": [160, 110, 360, 90] },
+    "BlackFlowExpeditionTitleText": { "algorithm": "OcrDetect", "text": ["先行一步"], "roi": [256, 128, 130, 48] },
+    "BlackFlowExpeditionList": { "algorithm": "OcrDetect", "text": ["干员列表"], "roi": [880, 105, 180, 55] },
+    "BlackFlowExpeditionAvailable": {
+        "algorithm": "OcrDetect",
+        "text": ["以上干员可被调遣"],
+        "roi": [865, 510, 250, 50]
+    },
+    "BlackFlowExpeditionBack": { "algorithm": "OcrDetect", "text": ["上一步"], "roi": [660, 555, 190, 70] },
+    "BlackFlowExpeditionConfirm": { "algorithm": "OcrDetect", "text": ["另辟蹊径"], "roi": [975, 560, 270, 65] },
+    "BlackFlowExpeditionSelected": {
+        "algorithm": "OcrDetect",
+        "text": ["将会在本区域探索结束后归来"],
+        "roi": [100, 560, 540, 60]
+    },
+    "BlackFlowExpeditionDepartureTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["未涉足之树"],
+        "roi": [280, 480, 300, 55]
+    },
+    "BlackFlowExpeditionDepartureReceipt": {
+        "algorithm": "OcrDetect",
+        "text": ["你的同伴出发了"],
+        "roi": [300, 525, 820, 80]
+    },
+    "BlackFlowExpeditionPortraitGrid": {
+        "Doc": "Known selector layout only; the chosen identity must be freshly read from the complete return sentence before dispatch.",
+        "algorithm": "JustReturn",
+        "specialParams": [675, 175, 104, 104, 5, 3, 113, 113]
+    },
+    "BlackFlow@Roguelike@ExpeditionSelect": {
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "next": ["BlackFlow@Roguelike@StageEncounterReward"],
+        "onErrorNext": ["BlackFlow@Roguelike@RecoveryFailed"]
+    },
     "BlackFlowRecruitScanMaxPageObservations": {
         "Doc": "Safety ceiling only: raw card and price geometry still stops unchanged pages early. Five observations can stop before the unaffordable cards sorted after payable operators.",
         "algorithm": "JustReturn",

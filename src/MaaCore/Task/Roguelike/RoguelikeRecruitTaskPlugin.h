@@ -33,6 +33,9 @@ public:
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
     virtual bool load_params(const json::value& params) override;
 
+    [[nodiscard]] std::optional<bool> current_run_temporary(const std::string& name) const;
+    bool confirm_expedition_return(const std::string& name, const RoguelikeOper& before, std::uint64_t sequence);
+
 protected:
     virtual bool _run() override;
     virtual void reset_in_run_variables() override;

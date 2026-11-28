@@ -1,6 +1,7 @@
 #include "RoguelikeSkillSelectionTaskPlugin.h"
 #include "RoguelikeBattleTaskPlugin.h"
 #include "RoguelikePreparationTask.h"
+#include "RoguelikeStageEncounterTaskPlugin.h"
 
 #include "Config/GeneralConfig.h"
 #include <chrono>
@@ -138,6 +139,9 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::run_blackflow_preparation()
         auto receipt = basic_info_with_what("BlackFlowPreparationObserved");
         receipt["details"] =
             commit_preparation_observations(m_config->status(), frame, observations, PreparationPage::Skills);
+        if (const auto encounter = m_task_ptr->find_plugin<RoguelikeStageEncounterTaskPlugin>()) {
+            encounter->observe_blackflow_expedition_returns();
+        }
         callback(AsstMsg::SubTaskExtraInfo, receipt);
         return observations;
     };

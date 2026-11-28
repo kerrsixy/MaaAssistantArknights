@@ -1,0 +1,26 @@
+{
+    "topic": 6,
+    "mode": 0,
+    "primary_source": {
+        "sha256": "74d7b046f1f36f44d6dfd896817a35aa8f0144838dfb8e4386774adff4976353",
+        "path": "/details/rogue_6/detailConst/charUpgradeTable",
+        "revision": "08ba2aea0e8dba88eff0ec0d2c87e24b4db626f8"
+    },
+    "phase_training": [
+        {
+            "elite": 1,
+            "base_skill_level": 7,
+            "specialization": 0
+        },
+        {
+            "elite": 2,
+            "base_skill_level": 7,
+            "specialization": 3
+        }
+    ],
+    "user_declared": {
+        "promotion_system_max_level": true,
+        "all_modules_available": true
+    },
+    "scope": "Positive temporary current-run recruitment only. Resolve only an actually unlocked skill. No account inheritance. Availability of every module does not prove which module is equipped; current equipment stays unknown."
+}

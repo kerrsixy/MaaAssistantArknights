@@ -11,6 +11,7 @@
 #include "MaaUtils/ImageIo.h"
 #include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
+#include "Task/Roguelike/BlackFlow/BlackFlowExpeditionPolicy.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowSession.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowStashedRecruitPolicy.h"
 #include "Task/Roguelike/Map/RoguelikeBoskyPassageMap.h"
@@ -53,6 +54,16 @@ bool asst::RoguelikeStageEncounterTaskPlugin::verify(AsstMsg msg, const json::va
     }
     const std::string roguelike_name = m_config->get_theme() + "@";
     const std::string& task = details.get("details", "task", "");
+    if (m_expedition_restore_next && task != "BlackFlow@Roguelike@ExpeditionSelect") {
+        if (auto process = dynamic_cast<ProcessTask*>(m_task_ptr)) {
+            process->remove_override_next("BlackFlow@Roguelike@ExpeditionSelect");
+        }
+        m_expedition_restore_next = false;
+    }
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow && task == "BlackFlow@Roguelike@ExpeditionSelect") {
+        m_expedition_ui_pending = true;
+        return true;
+    }
     if (m_config->get_theme() == RoguelikeTheme::BlackFlow &&
         task == "BlackFlow@Roguelike@StashedRecruitEventContinue") {
         m_resume_after_stashed_recruit = true;
@@ -73,6 +84,14 @@ bool asst::RoguelikeStageEncounterTaskPlugin::verify(AsstMsg msg, const json::va
 bool asst::RoguelikeStageEncounterTaskPlugin::_run()
 {
     LogTraceFunction;
+
+    if (std::exchange(m_expedition_ui_pending, false)) {
+        // A dispatch confirmation is a single input transaction. Never replay
+        // it through the generic plugin retry loop after an uncertain result.
+        set_retry_times(0);
+        return select_blackflow_expedition_member();
+    }
+    set_retry_times(RetryTimesDefault);
 
     const std::string& theme = m_config->get_theme();
     std::vector<std::string> event_names = RoguelikeStageEncounter.get_event_names(theme);
@@ -525,6 +544,20 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::select_black
     const blackflow::EncounterRule* rule = context->rule.has_value() ? &*context->rule : nullptr;
     SelectionPlan plan = rule != nullptr ? plan_from_rule(*rule) : plan_from_event(event, choose_option);
     plan.continue_single_option = event.continue_single_option;
+    if (event.name == "未涉足之树" && m_blackflow_session->profile() == "ending1" && rule == nullptr) {
+        const bool promotion_available =
+            std::ranges::find(available_options, "尝试探索树的内部") != available_options.end();
+        const bool selection_failed = std::exchange(m_expedition_force_rest, false);
+        const auto decision =
+            selection_failed ? blackflow::ExpeditionDecision {} : assess_blackflow_expedition(promotion_available);
+        const bool train = decision.action == blackflow::ExpeditionAction::TrainForPromotion && decision.candidate_id;
+        plan.option_text = { train ? "尝试探索树的内部" : "休息" };
+        plan.choose = 0;
+        plan.fallback_choices.clear();
+        plan.allow_fallback = false;
+        m_expedition_candidate = train ? *decision.candidate_id : std::string {};
+        m_expedition_run = train ? m_config->status().run_id : std::string {};
+    }
     const bool returning_from_service = std::exchange(m_resume_after_stashed_recruit, false);
     if (returning_from_service) {
         plan.option_text = blackflow::after_stashed_recruit_options(plan.option_text, available_options);
@@ -576,6 +609,11 @@ std::optional<std::string> asst::RoguelikeStageEncounterTaskPlugin::select_black
         return std::nullopt;
     }
     report_selected_option(event, *selected, rule);
+
+    if (event.name == "未涉足之树" && selected_text == "尝试探索树的内部" && !m_expedition_candidate.empty()) {
+        set_blackflow_result("BlackFlow@Roguelike@ExpeditionSelect");
+        return std::nullopt;
+    }
 
     if (m_blackflow_session->terminated()) {
         set_blackflow_result(BlackFlowTerminatedTask);

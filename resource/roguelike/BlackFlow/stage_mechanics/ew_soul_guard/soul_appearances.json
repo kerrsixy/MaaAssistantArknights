@@ -1,0 +1,23 @@
+{
+    "schema_version": 1,
+    "profiles": [
+        {
+            "id": "white_default",
+            "image": "soul.png",
+            "mask": "soul_mask.png",
+            "anchor": [31, 51]
+        },
+        {
+            "id": "red_outfit",
+            "image": "soul_red.png",
+            "mask": "soul_red_mask.png",
+            "anchor": [35, 51]
+        },
+        {
+            "id": "red_outfit_idle_side",
+            "image": "soul_red_side.png",
+            "mask": "soul_red_side_mask.png",
+            "anchor": [34, 55]
+        }
+    ]
+}

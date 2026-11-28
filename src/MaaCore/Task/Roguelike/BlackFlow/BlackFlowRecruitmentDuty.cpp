@@ -689,6 +689,43 @@ bool RecruitmentOriginLedger::confirm(
     return true;
 }
 
+bool RecruitmentOriginLedger::confirm_expedition_return(
+    const std::string& client,
+    const std::string& uid,
+    const std::string& run_id,
+    const std::string& id,
+    const RoguelikeOper& before,
+    const RoguelikeOper& after,
+    std::uint64_t preparation_sequence)
+{
+    const auto prior = find(client, uid, run_id, id, before);
+    if (!prior || (!prior->ordinary && prior->temporary != true) || before.elite != 1 || after.elite != 2 ||
+        after.level <= 0 || preparation_sequence == 0 || after.preparation.operator_id != id ||
+        after.preparation.training_sequence != preparation_sequence ||
+        preparation_sequence <= before.preparation.training_sequence) {
+        return false;
+    }
+    const auto cap = RoguelikeTraining.maximum_level(prior->name, after.elite);
+    if (!cap || after.level > *cap) {
+        return false;
+    }
+    auto next = *prior;
+    next.elite = after.elite;
+    next.level = after.level;
+    next.previous_receipt_id = prior->receipt_id;
+    next.receipt_id = prior->receipt_id + "/expedition_return/preparation" + std::to_string(preparation_sequence);
+    next.operation = "expedition_return";
+    next.observed_at = "preparation_sequence:" + std::to_string(preparation_sequence);
+    next.analysis_id = 0;
+    next.observation_index = 0;
+    next.price_index = 0;
+    next.page_index = -1;
+    next.hope_cost = -1;
+    next.binding = prior->ordinary ? "confirmed_current_run_non_temporary" : "confirmed_current_run_temporary";
+    m_receipts.insert_or_assign(id, std::move(next));
+    return true;
+}
+
 json::value recruitment_origin_to_json(const RecruitmentOriginReceipt& x)
 {
     return json::object { { "client", x.client },
@@ -773,6 +810,18 @@ bool BlackFlowRecruitmentDutyCatalog::configure(const json::value& f, const json
                 return false;
             }
         }
+        if (fact.contains("conditional_healing_presence")) {
+            const auto proofs = fact.find<json::array>("conditional_healing_presence");
+            if (!proofs) {
+                return false;
+            }
+            for (const auto& proof : *proofs) {
+                if (proof.get("source_character_sha256", "") != f.get("public_character_sha256", "") ||
+                    proof.get("source_skill_sha256", "") != f.get("public_skill_sha256", "")) {
+                    return false;
+                }
+            }
+        }
         verified[id] = fact;
     }
     m_operators = std::move(verified);
@@ -811,6 +860,38 @@ std::array<DutyBound, 2> BlackFlowRecruitmentDutyCatalog::body(const std::string
         result[0] = *count > 0 ? DutyBound { 1, 1 } : DutyBound { 0, 0 };
     }
     return result;
+}
+
+DutyBound
+    BlackFlowRecruitmentDutyCatalog::healing_presence(const std::string& name, int elite, int level, int planned_skill)
+        const
+{
+    const auto normal = body(name, elite, level)[1];
+    if (normal.lower > 0) {
+        return normal;
+    }
+    const auto id = RoguelikeTraining.unique_identity(name);
+    if (!m_valid || id.empty() || !m_operators.contains(id) || level <= 0 || planned_skill < 1 || planned_skill > 3 ||
+        RoguelikeTraining.skill_availability(name, planned_skill, elite, level) != SkillAvailability::Available) {
+        return normal;
+    }
+    const auto& fact = m_operators.at(id);
+    const auto evidence = fact.find<json::array>("conditional_healing_presence");
+    const auto slots = fact.find<json::array>("slots");
+    if (!evidence || !slots || slots->size() < static_cast<std::size_t>(planned_skill)) {
+        return normal;
+    }
+    for (const auto& proof : *evidence) {
+        if (proof.get("skill_slot", -1) == planned_skill && proof.get("rank_min", -1) == 1 &&
+            proof.get("rank_max", -1) == 10 && proof.get("trait_healing_scale", 0.0) > 0 &&
+            proof.get("requires_skill_active", false) && proof.get("permanent_after_activation", 0) > 0 &&
+            proof.get("source_character_sha256", "").size() == 64 &&
+            proof.get("source_skill_sha256", "").size() == 64 &&
+            proof.get("skill_id", "") == slots->at(static_cast<std::size_t>(planned_skill - 1)).get("skill_id", "")) {
+            return { 1, 1 };
+        }
+    }
+    return normal;
 }
 
 json::value BlackFlowRecruitmentDutyCatalog::skill(const std::string& id, int slot, int rank) const
@@ -1125,6 +1206,21 @@ void evaluate_recruitment_duties(
     const std::unordered_map<std::string, RoguelikeOper>& roster)
 {
     offer.capability = catalog.body(offer.name, offer.elite, offer.level);
+    const auto roster_body = [&](const std::string& name, const RoguelikeOper& oper) {
+        auto duties = catalog.body(name, oper.elite, oper.level);
+        const auto& configured = RoguelikeRecruit.get_oper_info("BlackFlow", name);
+        std::array<SkillAvailability, 3> availability;
+        for (int slot = 1; slot <= 3; ++slot) {
+            availability[slot - 1] = RoguelikeTraining.skill_availability(name, slot, oper.elite, oper.level);
+        }
+        const auto plan = resolve_recruitment_skill_plan(configured.skill, configured.alternate_skill, availability);
+        duties[1] = catalog.healing_presence(name, oper.elite, oper.level, plan.selected);
+        return duties;
+    };
+    offer.capability[1] = catalog.healing_presence(offer.name, offer.elite, offer.level, offer.planned_skill);
+    if (offer.capability[1].lower > 0 && catalog.body(offer.name, offer.elite, offer.level)[1].lower == 0) {
+        offer.reasons.emplace_back("source_healing_function_requires_skill_startup_not_instant_or_HPS");
+    }
     const auto old = roster.find(offer.name);
     const bool promotion = offer.operation == "进阶";
     const bool recruit = offer.operation == "招募";
@@ -1132,11 +1228,11 @@ void evaluate_recruitment_duties(
     std::vector<std::array<DutyBound, 2>> others;
     for (const auto& [name, oper] : roster) {
         if (!promotion || name != offer.name) {
-            others.push_back(catalog.body(name, oper.elite, oper.level));
+            others.push_back(roster_body(name, oper));
         }
     }
     const auto old_body = promotion && old != roster.end()
-                              ? catalog.body(offer.name, old->second.elite, old->second.level)
+                              ? roster_body(offer.name, old->second)
                               : std::array<DutyBound, 2> { DutyBound { 0, 0 }, DutyBound { 0, 0 } };
     for (std::size_t task = 0; task < 2; ++task) {
         offer.marginal[task] = recruitment_duty_detail::replacement_marginal(
@@ -1575,7 +1671,8 @@ json::value recruitment_duty_to_json(const RecruitmentDutyOffer& x)
         { "full_DPS", nullptr },
         { "HPS", nullptr },
         { "task_scope",
-          "current_roster_persistent_base_blocker_presence,direct_normal_medical_presence;not_future_lifetime_or_"
+          "current_roster_persistent_base_blocker_presence,normal_or_source_conditional_healing_presence;not_future_"
+          "lifetime_or_"
           "battle_survival" }
     };
 }

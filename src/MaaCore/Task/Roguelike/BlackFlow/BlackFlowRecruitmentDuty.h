@@ -210,6 +210,14 @@ public:
         const std::optional<RoguelikeOper>& before,
         bool confirmed,
         int recruit_index);
+    bool confirm_expedition_return(
+        const std::string& client,
+        const std::string& uid,
+        const std::string& run_id,
+        const std::string& id,
+        const RoguelikeOper& before,
+        const RoguelikeOper& after,
+        std::uint64_t preparation_sequence);
     [[nodiscard]] std::optional<RecruitmentOriginReceipt> find(
         const std::string& client,
         const std::string& uid,
@@ -243,6 +251,9 @@ public:
         const std::filesystem::path& training,
         const std::filesystem::path& battle);
     [[nodiscard]] std::array<DutyBound, 2> body(const std::string& name, int elite, int level) const;
+    // Source-proved healing function, possibly conditional on skill startup.
+    // This is neither immediate healing nor an HPS/survival estimate.
+    [[nodiscard]] DutyBound healing_presence(const std::string& name, int elite, int level, int planned_skill) const;
     [[nodiscard]] json::value skill(const std::string& id, int slot, int rank) const;
     [[nodiscard]] json::value heal_packet(const std::string& name, int elite, int level, int slot, int rank) const;
     [[nodiscard]] ProjectedOutputEstimate projected_output(

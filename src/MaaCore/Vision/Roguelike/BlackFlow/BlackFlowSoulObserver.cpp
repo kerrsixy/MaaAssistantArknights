@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cctype>
 #include <cmath>
+#include <meojson/json.hpp>
+#include <set>
 #include <utility>
 
 #include "Config/TaskData.h"
 #include "MaaUtils/ImageIo.h"
 #include "MaaUtils/NoWarningCV.hpp"
+#include "Utils/Platform.hpp"
 #include "Vision/Matcher.h"
 #include "Vision/OCRer.h"
 
@@ -24,9 +27,10 @@ bool BlackFlowSoulObserver::load(const std::filesystem::path& directory, std::st
     m_soul.clear();
     const auto load_profile =
         [&](const char* image_name, const char* mask_name, cv::Point2d anchor, std::vector<Profile>& profiles) {
-            const auto image = MAA_NS::imread(directory / image_name, cv::IMREAD_GRAYSCALE);
-            const auto mask = MAA_NS::imread(directory / mask_name, cv::IMREAD_GRAYSCALE);
-            if (image.empty() || mask.empty() || image.size() != mask.size() || cv::countNonZero(mask) == 0) {
+            const auto image = MAA_NS::imread(directory / asst::utils::path(image_name), cv::IMREAD_GRAYSCALE);
+            const auto mask = MAA_NS::imread(directory / asst::utils::path(mask_name), cv::IMREAD_GRAYSCALE);
+            if (image.empty() || mask.empty() || image.size() != mask.size() || cv::countNonZero(mask) == 0 ||
+                anchor.x < 0 || anchor.y < 0 || anchor.x >= image.cols || anchor.y >= image.rows) {
                 return false;
             }
             for (const double scale : { 0.85, 1.0, 1.15 }) {
@@ -42,12 +46,52 @@ bool BlackFlowSoulObserver::load(const std::filesystem::path& directory, std::st
             return true;
         };
     if (!load_profile("boss.png", "boss_mask.png", { 54, 112 }, m_boss) ||
-        !load_profile("selected_boss.png", "selected_boss_mask.png", { 65, 114 }, m_selected_boss) ||
-        !load_profile("soul.png", "soul_mask.png", { 31, 51 }, m_soul)) {
+        !load_profile("selected_boss.png", "selected_boss_mask.png", { 65, 114 }, m_selected_boss)) {
         if (error != nullptr) {
             *error = "soul observer templates are missing or inconsistent";
         }
         return false;
+    }
+    const auto reject_appearance = [&](const std::string& detail) {
+        m_soul.clear();
+        if (error) {
+            *error = "invalid soul appearance set: " + detail;
+        }
+        return false;
+    };
+    const auto appearances = json::open(directory / asst::utils::path("soul_appearances.json"));
+    if (!appearances || appearances->find<int>("schema_version") != 1) {
+        return reject_appearance("missing or unsupported schema");
+    }
+    const auto profiles = appearances->find<json::array>("profiles");
+    if (!profiles || profiles->empty() || profiles->size() > 16) {
+        return reject_appearance("profiles must contain 1 to 16 entries");
+    }
+    const auto simple_file = [](const std::string& name) {
+        return !name.empty() && name.size() <= 128 && name.ends_with(".png") && name.find("..") == std::string::npos &&
+               std::ranges::all_of(name, [](unsigned char c) {
+                   return std::isalnum(c) || c == '_' || c == '-' || c == '.';
+               });
+    };
+    std::set<std::string> ids;
+    std::set<std::pair<std::string, std::string>> pairs;
+    for (const auto& profile : *profiles) {
+        const auto id = profile.find<std::string>("id");
+        const auto image = profile.find<std::string>("image");
+        const auto mask = profile.find<std::string>("mask");
+        const auto anchor = profile.find<std::vector<int>>("anchor");
+        if (!id || id->empty() || id->size() > 64 || !image || !mask || !simple_file(*image) || !simple_file(*mask) ||
+            !anchor || anchor->size() != 2 || (*anchor)[0] < 0 || (*anchor)[1] < 0 || !ids.insert(*id).second ||
+            !pairs.emplace(*image, *mask).second) {
+            return reject_appearance("malformed or duplicate profile");
+        }
+        if (!load_profile(
+                image->c_str(),
+                mask->c_str(),
+                { static_cast<double>((*anchor)[0]), static_cast<double>((*anchor)[1]) },
+                m_soul)) {
+            return reject_appearance("unavailable image/mask or invalid anchor for " + *id);
+        }
     }
     m_ready = true;
     m_pause_mask = MAA_NS::imread(directory / "pause_mask.png", cv::IMREAD_GRAYSCALE);

@@ -37,6 +37,12 @@ struct ExpeditionCandidate
     // Ordinal policy inputs, not DPS or a predicted victory probability.
     std::optional<int> promote_priority;
     int e2_skill_unlock_priority = 0;
+    // Current combat assessment supplied by the caller, independent of role
+    // counts or names. This unit still contributes duties while retained.
+    bool must_retain_until_return = false;
+    // Explicit caller-verified system E1 -> E2 contract for an ordinary
+    // temporary recruit. Never infer this from a one-use emergency loan.
+    bool temporary_e2_verified = false;
 };
 
 struct ExpeditionRequirements
@@ -94,9 +100,9 @@ struct ExpeditionDecision
     std::string reason;
 };
 
-// E1 -> account-unlocked E2 proposal only. UI identity/selection, removal and
-// next-floor promotion receipts remain the caller's responsibility. E0 return
-// phases and ending-three beacon actions are outside this contract.
+// E1 -> account-unlocked or explicitly verified temporary-system E2 proposal
+// only. UI identity/selection, removal and next-floor promotion receipts remain
+// the caller's responsibility. No E0 return phase or ending-three beacon action.
 [[nodiscard]] ExpeditionDecision
     choose_expedition_candidate(const ExpeditionContext& context, const std::vector<ExpeditionCandidate>& candidates);
 }

@@ -71355,6 +71355,22 @@
                         }
                     ]
                 }
+            ],
+            "conditional_healing_presence": [
+                {
+                    "skill_slot": 2,
+                    "skill_id": "skchr_haruka_2",
+                    "rank_min": 1,
+                    "rank_max": 10,
+                    "trait_healing_scale": 0.75,
+                    "requires_skill_active": true,
+                    "permanent_after_activation": 2,
+                    "source_character_sha256": "6a61f54802ee194dbb21968976eb99e2a4050e38928bd24bd2b770479076cea1",
+                    "source_character_path": "/char_4202_haruka/description",
+                    "source_skill_sha256": "492900f6b957233296c9736c86bb4e5f3ab4b4d7f5055a0f973c5acec3d174b1",
+                    "source_skill_path": "/skchr_haruka_2/levels/0..9/description",
+                    "scope": "Conditional healing function after startup. No exact skill rank, instantaneous healing, HPS, incoming-damage survival, shield-break DPS or immediate patient coverage is inferred."
+                }
             ]
         },
         "char_2023_ling": {

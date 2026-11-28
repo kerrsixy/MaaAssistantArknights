@@ -1,5 +1,6 @@
 #include "Task/Roguelike/RoguelikeRecruitTaskPlugin.h"
 #include "BlackFlow/BlackFlowRecruitmentTerminalDuty.h"
+#include "BlackFlow/BlackFlowTemporaryRecruitmentOpportunity.h"
 #include "BlackFlow/BlackFlowVoucherOpportunity.h"
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/Roguelike/BlackFlow/BlackFlowAccountProfile.h"
@@ -25,6 +26,62 @@
 #include "Vision/RegionOCRer.h"
 #include "Vision/Roguelike/RoguelikeRecruitImageAnalyzer.h"
 #include "Vision/Roguelike/RoguelikeRecruitSupportAnalyzer.h"
+
+namespace asst::blackflow
+{
+TemporaryTrainingContract load_temporary_training_contract()
+{
+    TemporaryTrainingContract result;
+    const auto data = json::open(ResDir.get() / utils::path("roguelike/BlackFlow/temporary_training.json"));
+    if (!data || data->get("topic", -1) != 6 || data->get("mode", -1) != 0) {
+        return result;
+    }
+    const auto rows = data->find<json::array>("phase_training");
+    result.primary_source_sha256 = data->get("primary_source", "sha256", std::string());
+    if (!rows || result.primary_source_sha256.size() != 64) {
+        return {};
+    }
+    for (const auto& row : *rows) {
+        const int elite = row.get("elite", -1);
+        const int base = row.get("base_skill_level", -1);
+        const int mastery = row.get("specialization", -1);
+        if (elite < 0 || elite > 2 || base < 1 || base > 7 || mastery < 0 || mastery > 3) {
+            return {};
+        }
+        result.effective_rank[static_cast<std::size_t>(elite)] = base + mastery;
+    }
+    result.promotion_system_max_level_user_declared = data->get("user_declared", "promotion_system_max_level", false);
+    result.all_modules_available_user_declared = data->get("user_declared", "all_modules_available", false);
+    return result;
+}
+
+static void apply_temporary_training(
+    std::vector<RecruitmentDutyOffer>& offers,
+    const BlackFlowRecruitmentDutyCatalog& catalog,
+    const TemporaryTrainingContract& contract)
+{
+    for (auto& offer : offers) {
+        const bool confirmed_temporary =
+            offer.positive_temporary ||
+            (!offer.inherited_origin_receipt.empty() && offer.training_binding == "confirmed_current_run_temporary");
+        const auto rank = temporary_skill_rank(
+            contract,
+            confirmed_temporary,
+            offer.elite,
+            offer.skill_availability == SkillAvailability::Available);
+        if (!rank) {
+            continue;
+        }
+        offer.effective_rank = *rank;
+        offer.account_training_used = false;
+        offer.training_binding = "source_conditioned_topic6_temporary_system_training";
+        offer.skill_facts = catalog.skill(offer.id, offer.planned_skill, *rank);
+        offer.healing_component = catalog.heal_packet(offer.name, offer.elite, offer.level, offer.planned_skill, *rank);
+        offer.reasons.emplace_back("temporary_system_skill_source:" + contract.primary_source_sha256);
+        offer.reasons.emplace_back("all_module_availability_is_not_current_equipment_evidence");
+    }
+}
+}
 
 using namespace asst::battle::roguelike;
 
@@ -368,6 +425,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             ResDir.get() / "battle_data.json");
     }
 
+    const auto temporary_training = theme == RoguelikeTheme::BlackFlow ? blackflow::load_temporary_training_contract()
+                                                                       : blackflow::TemporaryTrainingContract {};
     // 翻页找出所有候选干员
     for (; i != SwipeTimes; ++i) {
         if (need_exit()) {
@@ -469,6 +528,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 chars_map,
                 context,
                 &m_origin_ledger);
+            blackflow::apply_temporary_training(page_offers, duty_catalog, temporary_training);
             auto page_quotes =
                 blackflow::RecruitmentQuoteLedger::capture(analyzer, page_offers, quote_page_receipt, quote_scope);
             observed_quotes.insert(
@@ -659,6 +719,64 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     if (selected_oper == recruit_list.cend()) {
         Log.trace(__FUNCTION__, "| No opers in recruit list.");
         return false;
+    }
+
+    std::optional<blackflow::RecruitmentDutyOffer> temporary_intent;
+    if (theme == RoguelikeTheme::BlackFlow && mode == RoguelikeMode::Exp) {
+        const int output_group = RoguelikeRecruit.get_group_id_from_name(theme, "高台输出");
+        const auto project = [&](const RoguelikeRecruitInfo& candidate) {
+            blackflow::TemporaryOutputOption option;
+            option.name = candidate.name;
+            option.page = candidate.page_index;
+            option.tier = candidate.tier;
+            option.score = oper_score(candidate);
+            option.rarity = BattleData.get_rarity(battle::Role::Unknown, candidate.name);
+            option.promotion = chars_map.contains(candidate.name);
+            const auto groups = RoguelikeRecruit.get_group_ids_of_oper(theme, candidate.name);
+            option.output_group = output_group >= 0 && std::ranges::find(groups, output_group) != groups.end();
+            const auto matches = [&](const auto& offer) {
+                return offer.name == candidate.name && offer.page_index == candidate.page_index;
+            };
+            const auto offer = std::ranges::find_if(duty_offers, matches);
+            if (offer != duty_offers.end() && std::ranges::count_if(duty_offers, matches) == 1) {
+                option.verified = offer->feasible && offer->analysis_id != 0 && offer->price_index.has_value();
+                option.hope_cost = offer->hope_cost;
+                option.elite = offer->elite;
+                option.level = offer->level;
+                option.positive_temporary = offer->positive_temporary;
+                option.skill_available = offer->skill_availability == SkillAvailability::Available;
+                option.immediate_duty_gain = offer->marginal[0].lower > 0 || offer->marginal[1].lower > 0;
+            }
+            return option;
+        };
+        const auto legacy = project(*selected_oper);
+        std::vector<blackflow::TemporaryOutputOption> options;
+        for (const auto& candidate : recruit_list) {
+            options.push_back(project(candidate));
+        }
+        const auto opportunity = blackflow::choose_free_temporary_output(m_initail_recruit, legacy, options);
+        if (opportunity.selected) {
+            const auto& selected = options[*opportunity.selected];
+            selected_oper = std::ranges::find_if(recruit_list, [&](const auto& candidate) {
+                return candidate.name == selected.name && candidate.page_index == selected.page;
+            });
+            const auto offer = std::ranges::find_if(duty_offers, [&](const auto& candidate) {
+                return candidate.name == selected.name && candidate.page_index == selected.page;
+            });
+            temporary_intent = *offer;
+        }
+        auto receipt = basic_info_with_what("BlackFlowTemporaryRecruitmentOpportunity");
+        receipt["details"] = json::object {
+            { "legacy", legacy.name },
+            { "selected", selected_oper->name },
+            { "reason", opportunity.reason },
+            { "adjusted", temporary_intent.has_value() },
+            { "current_offer_phase_only", true },
+            { "account_training_or_module_assumed", false },
+            { "full_DPS", nullptr },
+            { "click_attempted", false },
+        };
+        callback(AsstMsg::SubTaskExtraInfo, receipt);
     }
 
     std::optional<blackflow::RecruitmentDutyOffer> duty_intent;
@@ -920,6 +1038,11 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
     }
 
+    // Reuse the existing same-card refind contract for a temporary opportunity;
+    // a later hard-duty choice can still replace it before any recruitment click.
+    if (!duty_intent && temporary_intent && temporary_intent->name == char_name) {
+        duty_intent = temporary_intent;
+    }
     const bool recruited = recruit_appointed_char(
         char_name,
         is_rtl,
@@ -986,6 +1109,7 @@ asst::RoguelikeRecruitTaskPlugin::CandidateAssessment asst::RoguelikeRecruitTask
         return out;
     }
     const auto& oper_info = analyzer.get_result()[usable_index];
+    const bool system_temporary = oper_info.temporary || current_run_temporary(oper_info.name) == true;
     const auto& theme = m_config->get_theme();
     const auto& chars_map = m_config->status().opers;
     const auto& owned_collection = m_config->status().collections;
@@ -1144,7 +1268,8 @@ asst::RoguelikeRecruitTaskPlugin::CandidateAssessment asst::RoguelikeRecruitTask
         }
     }
 
-    if (theme == RoguelikeTheme::BlackFlow && recruit_info.account_module && !recruit_info.is_alternate) {
+    if (theme == RoguelikeTheme::BlackFlow && recruit_info.account_module && !recruit_info.is_alternate &&
+        blackflow::use_account_module_gate(system_temporary)) {
         const auto& policy = *recruit_info.account_module;
         const auto& account = m_config->account_profile();
         const auto evidence = account ? account->module_evidence(oper_info.name, policy.module_id) : std::nullopt;
@@ -1179,8 +1304,20 @@ asst::RoguelikeRecruitTaskPlugin::CandidateAssessment asst::RoguelikeRecruitTask
         const auto& account = m_config->account_profile();
         const auto owned = account ? account->find_operator(oper_info.name) : std::nullopt;
         const auto training = owned && owned->get().training ? &*owned->get().training : nullptr;
+        const auto temporary_training =
+            system_temporary ? blackflow::load_temporary_training_contract() : blackflow::TemporaryTrainingContract {};
         const auto effective_level = [&](int skill) {
-            if (!account || oper_info.temporary) {
+            if (system_temporary) {
+                const auto available =
+                    RoguelikeTraining.skill_availability(oper_info.name, skill, oper_info.elite, oper_info.level);
+                return blackflow::temporary_skill_rank(
+                           temporary_training,
+                           true,
+                           oper_info.elite,
+                           available == SkillAvailability::Available)
+                    .value_or(-1);
+            }
+            if (!account) {
                 return -1;
             }
             return account->skill_level_for_run(oper_info.name, skill, oper_info.elite, oper_info.level).value_or(-1);
@@ -1191,6 +1328,7 @@ asst::RoguelikeRecruitTaskPlugin::CandidateAssessment asst::RoguelikeRecruitTask
             { "uid", m_config->account_uid() },
             { "operator", oper_info.name },
             { "temporary_offer", oper_info.temporary },
+            { "confirmed_system_temporary", system_temporary },
             { "observed_offer_elite", oper_info.elite },
             { "observed_offer_level", oper_info.level },
             { "account_training_known", training != nullptr },
@@ -1200,6 +1338,11 @@ asst::RoguelikeRecruitTaskPlugin::CandidateAssessment asst::RoguelikeRecruitTask
             { "alternate_skill", recruit_info.alternate_skill },
             { "alternate_skill_effective_level", effective_level(recruit_info.alternate_skill) },
             { "temporary_offer_uses_account_training", false },
+            { "temporary_system_skill_source", temporary_training.primary_source_sha256 },
+            { "temporary_promotion_system_max_level_user_declared",
+              temporary_training.promotion_system_max_level_user_declared },
+            { "temporary_all_modules_available_user_declared", temporary_training.all_modules_available_user_declared },
+            { "temporary_current_module_equipped", nullptr },
             { "priority_adjusted", false },
             { "unknown_is_not_maximum_training", true },
         };
@@ -1615,13 +1758,17 @@ bool asst::RoguelikeRecruitTaskPlugin::recruit_appointed_char(
                         .initial = m_initail_recruit,
                         .output_evidence = &output_evidence,
                     };
-                    const auto actual = blackflow::observe_recruitment_duties(
+                    auto actual = blackflow::observe_recruitment_duties(
                         analyzer,
                         *catalog,
                         m_config->account_profile() ? &*m_config->account_profile() : nullptr,
                         m_config->status().opers,
                         context,
                         &m_origin_ledger);
+                    blackflow::apply_temporary_training(
+                        actual,
+                        *catalog,
+                        blackflow::load_temporary_training_contract());
                     const auto final = blackflow::resolve_recruitment_final_offer(
                         analyzer,
                         actual,
@@ -2141,4 +2288,43 @@ void asst::RoguelikeRecruitTaskPlugin::slowly_swipe(bool to_left, int swipe_dist
         (swipe_task->special_params.size() < 3) ? 1 : swipe_task->special_params.at(2) / 10.0,
         (swipe_task->special_params.size() < 4) ? 1 : swipe_task->special_params.at(3) / 10.0);
     sleep(swipe_task->post_delay);
+}
+
+std::optional<bool> asst::RoguelikeRecruitTaskPlugin::current_run_temporary(const std::string& name) const
+{
+    const auto& status = m_config->status();
+    const auto current = status.opers.find(name);
+    if (current == status.opers.end()) {
+        return std::nullopt;
+    }
+    const auto origin = m_origin_ledger.find(
+        m_config->account_client(),
+        m_config->account_uid(),
+        status.run_id,
+        RoguelikeTraining.unique_identity(name),
+        current->second);
+    if (!origin) {
+        return std::nullopt;
+    }
+    return origin->ordinary ? std::optional<bool>(false) : origin->temporary;
+}
+
+bool asst::RoguelikeRecruitTaskPlugin::confirm_expedition_return(
+    const std::string& name,
+    const RoguelikeOper& before,
+    std::uint64_t sequence)
+{
+    const auto& status = m_config->status();
+    const auto current = status.opers.find(name);
+    if (current == status.opers.end()) {
+        return false;
+    }
+    return m_origin_ledger.confirm_expedition_return(
+        m_config->account_client(),
+        m_config->account_uid(),
+        status.run_id,
+        RoguelikeTraining.unique_identity(name),
+        before,
+        current->second,
+        sequence);
 }

@@ -91,10 +91,13 @@ std::string promotion_denial(
     if (*observed.phase != 1) {
         return "current_phase_not_supported_for_e2_training";
     }
-    if (observed.temporary != false) {
+    if (!observed.temporary.has_value()) {
         return "ordinary_current_origin_unverified";
     }
-    if (!candidate.account_phase_verified || candidate.account_phase != 2) {
+    if (*observed.temporary && !candidate.temporary_e2_verified) {
+        return "temporary_system_e2_contract_unverified";
+    }
+    if (!*observed.temporary && (!candidate.account_phase_verified || candidate.account_phase != 2)) {
         return "account_e2_unlock_unverified";
     }
     if (candidate.e2_skill_unlock_priority < 0 || (candidate.promote_priority && *candidate.promote_priority < 0)) {
@@ -153,7 +156,8 @@ asst::blackflow::ExpeditionDecision asst::blackflow::choose_expedition_candidate
     decision.missing = expedition_detail::missing(required, decision.remaining);
 
     std::optional<std::size_t> chosen;
-    // A fulfilled-duty proposal ranks ahead of a route-dependent proposal.
+    // A proposal without a required battle-avoidance route ranks ahead of a
+    // route-dependent one, including caller-protected current main operators.
     // Within that tier, skill unlock and configured promotion priority are
     // ordinal preferences. Equal values retain the observed candidate order.
     std::tuple<bool, int, int> best_rank;
@@ -169,14 +173,22 @@ asst::blackflow::ExpeditionDecision asst::blackflow::choose_expedition_candidate
         assessment.eligible = assessment.reason.empty();
         if (assessment.eligible) {
             const bool duties_met = expedition_detail::complete(assessment.missing);
-            assessment.requires_battle_avoidance = !duties_met;
-            assessment.dispatch_allowed =
-                duties_met || context.route == ExpeditionRoute::VerifiedAvoidBattlesUntilReturn;
-            assessment.reason = duties_met                    ? "required_remaining_duties_retained"
-                                : assessment.dispatch_allowed ? "requires_verified_avoidance_until_return"
-                                                              : "required_remaining_duties_missing_route_not_safe";
-            const auto rank =
-                std::make_tuple(duties_met, candidate.e2_skill_unlock_priority, candidate.promote_priority.value_or(0));
+            assessment.requires_battle_avoidance = !duties_met || candidate.must_retain_until_return;
+            assessment.dispatch_allowed = !assessment.requires_battle_avoidance ||
+                                          context.route == ExpeditionRoute::VerifiedAvoidBattlesUntilReturn;
+            if (candidate.must_retain_until_return) {
+                assessment.reason = assessment.dispatch_allowed ? "must_retain_departure_requires_verified_avoidance"
+                                                                : "must_retain_until_return_route_not_verified";
+            }
+            else {
+                assessment.reason = duties_met                    ? "required_remaining_duties_retained"
+                                    : assessment.dispatch_allowed ? "requires_verified_avoidance_until_return"
+                                                                  : "required_remaining_duties_missing_route_not_safe";
+            }
+            const auto rank = std::make_tuple(
+                !assessment.requires_battle_avoidance,
+                candidate.e2_skill_unlock_priority,
+                candidate.promote_priority.value_or(0));
             if (assessment.dispatch_allowed && (!chosen || rank > best_rank)) {
                 chosen = index;
                 best_rank = rank;

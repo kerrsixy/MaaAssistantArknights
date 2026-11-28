@@ -1,5 +1,5 @@
 {
-    "status": "offline qualified candidate; live retreat not yet demonstrated",
+    "status": "Multi-appearance offline Debug43/0 qualified; live selected-name/Boss/refreshed retreat remains unproven.",
     "construction": {
         "normal_boss": "run40 Devotion f11",
         "normal_soul": "run40 Devotion f7",
@@ -26,6 +26,83 @@
         "selected_boss.png": "27b5d2fc24b4792c970d9ce9c1d801b5abef69c9b7870726897928e2b479a7f2",
         "selected_boss_mask.png": "21e6848c0d4ab5564497e9af3bf81c45ab4d6c332daf52db2bd1b13361d372ae",
         "soul.png": "c2f9168ce6acc2cf4bd4ebeb41178e6703d823b2d9f4400d419a37af61bfd6b4",
-        "soul_mask.png": "c5fbbed21bb48d44d6c0f4ddac7ef4f0d8a03772bb4867d644d4daf6e3bda428"
+        "soul_mask.png": "c5fbbed21bb48d44d6c0f4ddac7ef4f0d8a03772bb4867d644d4daf6e3bda428",
+        "soul_red.png": "b31a95dc67194eac243bf2ddcec2c81188714812d66e49c9238dbc30cef167d2",
+        "soul_red_mask.png": "7527892a611580256451d826217d8b667797075fbded457580a855a7dd1aa59c",
+        "soul_red_side.png": "759ea7c0493bcc3207eab9396d1ebbc2f3b3a82c6baef1d4dd18a2c1e147a4c8",
+        "soul_red_side_mask.png": "5fe4f554abeb7265d747cea9a173766c5ccb2b5329356ebeeff4cf6ec8c63c65"
+    },
+    "appearance_set": {
+        "schema_version": 1,
+        "configuration": "soul_appearances.json",
+        "configuration_sha256": "798cfe4088b253d52f21efb2510586c99fb87d7952f914dfb846a0b8e0eafd30",
+        "preserved_threshold": 0.65,
+        "preserved_scales": [0.85, 1.0, 1.15],
+        "source_frame": "b_release_full_08/BlackFlowEvidence/soul_guard_diagnostics/40673818-4-normal_no_soul_candidates.png",
+        "source_frame_sha256": "417b4a1875ca1843ff8fefef5e82f3f46491ef582003eead2ce0b843e4bd4c5e",
+        "stage": "狂热敬虔",
+        "profiles": [
+            {
+                "id": "red_outfit",
+                "image": "soul_red.png",
+                "mask": "soul_red_mask.png",
+                "source_roi": [650, 294, 70, 70],
+                "native_tile": [6, 4],
+                "anchor": [35, 51],
+                "mask_polygon": [
+                    [1, 45],
+                    [13, 41],
+                    [5, 9],
+                    [14, 18],
+                    [27, 29],
+                    [34, 18],
+                    [41, 28],
+                    [43, 35],
+                    [56, 26],
+                    [48, 43],
+                    [66, 37],
+                    [60, 52],
+                    [54, 68],
+                    [22, 69],
+                    [8, 59]
+                ]
+            },
+            {
+                "id": "red_outfit_idle_side",
+                "image": "soul_red_side.png",
+                "mask": "soul_red_side_mask.png",
+                "source_roi": [744, 387, 70, 70],
+                "native_tile": [7, 5],
+                "anchor": [34, 55],
+                "mask_polygon": [
+                    [0, 48],
+                    [14, 46],
+                    [1, 18],
+                    [16, 31],
+                    [12, 15],
+                    [27, 34],
+                    [36, 26],
+                    [43, 39],
+                    [64, 27],
+                    [52, 48],
+                    [68, 41],
+                    [58, 59],
+                    [45, 67],
+                    [17, 67],
+                    [5, 57]
+                ]
+            }
+        ],
+        "qualification": {
+            "native_checks": 43,
+            "failures": 0,
+            "actual_red_frames": 6,
+            "red_heldout_frames": 5,
+            "white_frames": 1,
+            "invalid_config_cases": 15,
+            "device_inputs": 0,
+            "selected_name_guard_modified": false,
+            "boss_freshness_guard_modified": false
+        }
     }
 }

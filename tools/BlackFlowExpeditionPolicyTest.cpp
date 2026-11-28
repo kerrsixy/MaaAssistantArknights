@@ -257,6 +257,103 @@ int main()
         choose_expedition_candidate(context, {}).action == ExpeditionAction::RestTwoHope,
         "empty roster cannot use account inventory");
 
+    auto essential_e1 = target;
+    essential_e1.id = "caller_assessed_only_viable_main";
+    essential_e1.e2_skill_unlock_priority = 10;
+    essential_e1.must_retain_until_return = true;
+    auto lower_e1_output = candidate("lower_output_e1", 1, 100, true, false);
+    lower_e1_output.account_phase = 1;
+    auto held_blocker = only_block;
+    held_blocker.account_phase = 1;
+    const std::vector<ExpeditionCandidate> misleading_output_counts { essential_e1, lower_e1_output, held_blocker };
+    const auto essential_unknown = choose_expedition_candidate(context, misleading_output_counts);
+    expect(
+        essential_unknown.action == ExpeditionAction::RestTwoHope,
+        "other E1 output count cannot authorize sending the caller-protected main with unknown route");
+    expect(
+        essential_unknown.remaining.output == 2,
+        "retained protected main still contributes to the current roster output count");
+    expect(
+        essential_unknown.assessments.front().requires_battle_avoidance &&
+            !essential_unknown.assessments.front().dispatch_allowed,
+        "protected-main denial exposes its independent avoidance requirement");
+    c = context;
+    c.route = ExpeditionRoute::BattlesRequired;
+    expect(
+        choose_expedition_candidate(c, misleading_output_counts).action == ExpeditionAction::RestTwoHope,
+        "unavoidable combat forbids protected-main departure even with sufficient role counts");
+    c.route = ExpeditionRoute::VerifiedAvoidBattlesUntilReturn;
+    const auto essential_avoided = choose_expedition_candidate(c, misleading_output_counts);
+    expect(
+        essential_avoided.candidate_id == essential_e1.id && essential_avoided.requires_battle_avoidance,
+        "verified avoidance can permit protected-main departure and must carry the route restriction");
+    expect(
+        essential_avoided.missing.output == 0 && essential_avoided.missing.persistent_blocking == 0,
+        "protected-main risk is independent of numeric duty shortages");
+    auto trainable_spare = spare1;
+    trainable_spare.duties.output = false;
+    expect(
+        choose_expedition_candidate(c, { essential_e1, lower_e1_output, held_blocker, trainable_spare }).candidate_id ==
+            trainable_spare.id,
+        "unrestricted candidate outranks a higher-benefit protected main even when avoidance is possible");
+    expect(
+        choose_expedition_candidate(context, { essential_e1, held_blocker, trainable_spare }).candidate_id ==
+            trainable_spare.id,
+        "protected main supplies retained output so a low-benefit spare can still train");
+    essential_e1.must_retain_until_return = false;
+    expect(
+        choose_expedition_candidate(context, { essential_e1, lower_e1_output, held_blocker }).candidate_id ==
+            essential_e1.id,
+        "policy does not invent a protected-main label from identity or phase");
+
+    auto system_temporary = target;
+    system_temporary.id = "system_temporary_e1_aoe_output";
+    system_temporary.roster.temporary = true;
+    system_temporary.account_phase.reset();
+    system_temporary.account_phase_verified = false;
+    system_temporary.temporary_e2_verified = true;
+    const auto temporary_choice = choose_expedition_candidate(context, { core, blocker, system_temporary });
+    expect(
+        temporary_choice.candidate_id == system_temporary.id && temporary_choice.expected_return_phase == 2,
+        "verified ordinary temporary system contract permits E1-to-E2 without account ownership");
+    system_temporary.temporary_e2_verified = false;
+    expect(
+        choose_expedition_candidate(context, { core, blocker, system_temporary }).action ==
+            ExpeditionAction::RestTwoHope,
+        "unverified temporary contract or emergency loan cannot bypass account evidence");
+    system_temporary.temporary_e2_verified = true;
+    system_temporary.roster.temporary.reset();
+    expect(
+        choose_expedition_candidate(context, { core, blocker, system_temporary }).action ==
+            ExpeditionAction::RestTwoHope,
+        "system contract does not invent positive temporary origin");
+    system_temporary.roster.temporary = false;
+    expect(
+        choose_expedition_candidate(context, { core, blocker, system_temporary }).action ==
+            ExpeditionAction::RestTwoHope,
+        "ordinary non-temporary recruitment still needs account E2 despite temporary-contract flag");
+    system_temporary.roster.temporary = true;
+    system_temporary.must_retain_until_return = true;
+    expect(
+        choose_expedition_candidate(context, { core, blocker, system_temporary }).action ==
+            ExpeditionAction::RestTwoHope,
+        "verified temporary promotion does not bypass retained-main restriction");
+    c = context;
+    c.route = ExpeditionRoute::VerifiedAvoidBattlesUntilReturn;
+    const auto temporary_avoided = choose_expedition_candidate(c, { core, blocker, system_temporary });
+    expect(
+        temporary_avoided.candidate_id == system_temporary.id && temporary_avoided.requires_battle_avoidance,
+        "verified route can permit protected temporary departure with explicit avoidance advice");
+    system_temporary.must_retain_until_return = false;
+    expect(
+        choose_expedition_candidate(context, { only_block, system_temporary }).action == ExpeditionAction::RestTwoHope,
+        "temporary-system promotion retains ordinary remaining-output requirements");
+    system_temporary.roster.fresh = false;
+    expect(
+        choose_expedition_candidate(context, { core, blocker, system_temporary }).action ==
+            ExpeditionAction::RestTwoHope,
+        "system contract cannot make stale current recruitment available");
+
     std::cout << "EXPEDITION_POLICY checks=" << checks << " failures=" << failures
               << " connections=0 inputs=0 live_training=false victory_proven=false\n";
     return failures == 0 ? 0 : 1;
