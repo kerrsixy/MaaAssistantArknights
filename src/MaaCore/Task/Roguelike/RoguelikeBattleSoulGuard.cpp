@@ -418,11 +418,13 @@ bool
             observation.received_ms - observation.observed_ms > 500 && diagnostic_boss &&
             diagnostic_boss_sequence == observation.sequence) {
             // Expired Alive evidence grants no permission. It only proposes a
-            // bounded search rectangle in one genuinely recaptured frame. All
-            // body/HP and Soul evidence below belongs to the new observation.
+            // bounded search rectangle in one genuinely recaptured frame. The
+            // old Soul sites remain inspection proposals, not fresh presence
+            // evidence. Exact identity and ownership are checked after Select.
             constexpr int Padding = 48;
             const auto body = diagnostic_boss->body;
             const Rect search(body.x - Padding, body.y - Padding, body.width + 2 * Padding, body.height + 2 * Padding);
+            auto inspection_proposals = observation.candidates;
             diagnostic_local_retry = json::object {
                 { "source_sequence", observation.sequence },
                 { "source_observed_ms", observation.observed_ms },
@@ -431,12 +433,17 @@ bool
                 { "proposal_body", json::array { body.x, body.y, body.width, body.height } },
                 { "search_roi", json::array { search.x, search.y, search.width, search.height } },
                 { "source_alive_authorizes_input", false },
+                { "proposals_saved_not_fresh_soul_presence", true },
+                { "soul_template_rescan", false },
                 { "additional_get_image_calls", 1 },
             };
             local_retry_used = true;
             captured = timestamp();
             frame = ctrler()->get_image();
-            observation = observe(frame, captured, false, false, &sites, search);
+            observation = observe(frame, captured, false, false, nullptr, search);
+            if (observation.boss == BossVitalState::ConfirmedAlive) {
+                observation.candidates = std::move(inspection_proposals);
+            }
             diagnostic_local_retry["new_sequence"] = observation.sequence;
             diagnostic_local_retry["new_observed_ms"] = observation.observed_ms;
             diagnostic_local_retry["new_received_ms"] = observation.received_ms;

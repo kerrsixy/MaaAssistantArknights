@@ -4,6 +4,8 @@
 #include <iostream>
 
 #include "AsstCaller.h"
+#include "Config/Miscellaneous/BattleDataConfig.h"
+#include "Config/Roguelike/RoguelikeCopilotConfig.h"
 #include "MaaUtils/Encoding.h"
 #include "MaaUtils/ImageIo.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowRecruitmentDuty.h"
@@ -59,6 +61,62 @@ int wmain(int argc, wchar_t** argv)
     check(catalog.healing_presence("遥", 1, 80, 3).lower == 0, "E1 locked S3 not borrowed");
     check(catalog.healing_presence("遥", -1, 80, 2).lower == 0, "unknown phase not substituted");
     check(catalog.healing_presence("灵知", 1, 80, 1).lower == 0, "control is not healing");
+    const auto devotion = RoguelikeCopilot.get_stage_data("狂热敬虔");
+    const battle::roguelike::DeployInfoWithRank* conditional_support = nullptr;
+    if (devotion) {
+        if (const auto support = devotion->deploy_plan.find("群奶"); support != devotion->deploy_plan.end()) {
+            for (const auto& task : support->second) {
+                if (task.location == Point(8, 3) && task.required_selected_skill == 2 &&
+                    std::ranges::find(task.operator_names, "凯尔希·思衡托") != task.operator_names.end()) {
+                    conditional_support = &task;
+                }
+            }
+        }
+    }
+    check(conditional_support != nullptr, "native copilot parser exposes independent S2 support task");
+    if (conditional_support) {
+        check(conditional_support->allow_auto_skill, "support task permits configured automatic skill startup");
+        for (const std::string name : { "遥", "凯尔希·思衡托" }) {
+            for (const int elite : { 1, 2 }) {
+                auto range = BattleData.get_range(name, elite);
+                for (auto& point : range) {
+                    point = Point(-point.y, point.x);
+                }
+                check(
+                    std::ranges::all_of(
+                        conditional_support->required_range_tiles,
+                        [&](const Point& tile) {
+                            return std::ranges::find(range, tile - conditional_support->location) != range.end();
+                        }),
+                    "actual E1/E2 base range covers three support patients without borrowing a module");
+            }
+        }
+        RoguelikeOper thinking { .elite = 1, .level = 80 };
+        thinking.preparation.operator_id = RoguelikeTraining.unique_identity("凯尔希·思衡托");
+        thinking.preparation.displayed_skill_levels = { 7, 7, -1 };
+        thinking.preparation.selected_skill = 2;
+        thinking.preparation.training_sequence = 5;
+        thinking.preparation.selection_sequence = 6;
+        check(
+            current_roster_preparation_rank("凯尔希·思衡托", thinking, 2) == 7,
+            "real run10 E1L80 S2L7 preparation facts admit the support selection lease");
+        auto wrong = thinking;
+        wrong.preparation.selected_skill = 1;
+        check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "wrong selected skill rejects S2 support");
+        wrong = thinking;
+        wrong.preparation.selection_sequence = 4;
+        check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "stale selection rejects S2 support");
+        wrong = thinking;
+        wrong.preparation.operator_id = "other_operator";
+        check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "wrong identity rejects S2 support");
+        wrong = thinking;
+        wrong.preparation.displayed_skill_levels[1] = -1;
+        check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "unknown skill rank is not account-filled");
+        wrong = thinking;
+        wrong.elite = 0;
+        wrong.level = 50;
+        check(!current_roster_preparation_rank("凯尔希·思衡托", wrong, 2), "locked E0 skill rejects S2 support");
+    }
     std::vector<RecruitmentDutyOffer> offers;
     std::vector<std::pair<std::string, int>> eligible;
     for (int page = 0; page < 2; ++page) {
