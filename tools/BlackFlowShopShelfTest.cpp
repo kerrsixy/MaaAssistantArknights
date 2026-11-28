@@ -10,6 +10,110 @@
 #include "Utils/Platform.hpp"
 #include "Vision/Roguelike/BlackFlow/BlackFlowShopShelf.h"
 
+namespace asst::blackflow::shop_shelf_detail
+{
+bool is_head_title(const TextRect& title, int image_width, int viewport_bottom);
+}
+
+namespace asst::test::shop_shelf
+{
+// Controlled title/viewport cases. Actual investment-title OCR is separately
+// covered by private original-frame qualification; no user account fixture here.
+void head_contracts(const std::function<void(bool, const char*)>& expect)
+{
+    using namespace blackflow;
+    TextRect title { { 434, 186, 145, 25 }, 0.99, "前瞻性投资系统" };
+    expect(shop_shelf_detail::is_head_title(title, 1280, 630), "exact complete top-left title proves head");
+    for (int variant = 0; variant < 8; ++variant) {
+        auto bad = title;
+        switch (variant) {
+        case 0:
+            bad.rect.x = 626;
+            break;
+        case 1:
+            bad.rect.y = 390;
+            break;
+        case 2:
+            bad.rect.y = 610;
+            break;
+        case 3:
+            bad.text = "瞻性投资系统";
+            break;
+        case 4:
+            bad.text = "前瞻性投资系統";
+            break;
+        case 5:
+            bad.score = 0.89;
+            break;
+        case 6:
+            bad.rect.width = 200;
+            break;
+        case 7:
+            bad.rect.height = 17;
+            break;
+        }
+        expect(
+            !shop_shelf_detail::is_head_title(bad, 1280, 630),
+            "wrong column/row, partial, approximate, weak or clipped marker is rejected");
+    }
+    ShopShelfPage page;
+    page.offers = { { "upper", 4, { 419, 186, 100, 25 } }, { "lower", 6, { 626, 396, 100, 25 } } };
+    page.head_verified = true;
+    page.clipped_content = true;
+    int reads = 0, ups = 0, downs = 0;
+    const auto scroll = [&](bool down) {
+        down ? ++downs : ++ups;
+        return true;
+    };
+    const auto head = BlackFlowShopShelf::rewind(
+        [&]() {
+            ++reads;
+            return std::optional(page);
+        },
+        scroll);
+    expect(head && reads == 1 && ups == 0 && downs == 0, "verified head skips redundant upward scrolling");
+    auto jitter = page;
+    jitter.clipped_content = false;
+    expect(!BlackFlowShopShelf::same_view(page, jitter), "clipped-content stability contract remains unchanged");
+    reads = ups = downs = 0;
+    const auto observed_head =
+        BlackFlowShopShelf::rewind([&]() { return std::optional(++reads % 2 ? page : jitter); }, scroll);
+    expect(
+        observed_head && reads == 1 && ups == 0,
+        "partial bottom-row jitter cannot defeat independent head evidence");
+    page.head_verified = false;
+    jitter.head_verified = false;
+    reads = ups = downs = 0;
+    expect(
+        !BlackFlowShopShelf::rewind([&]() { return std::optional(++reads % 2 ? page : jitter); }, scroll) && ups == 8,
+        "without head evidence alternating clipping remains bounded and unverified");
+    page.clipped_content = false;
+    reads = ups = downs = 0;
+    expect(
+        BlackFlowShopShelf::rewind(
+            [&]() {
+                ++reads;
+                return std::optional(page);
+            },
+            scroll)
+                .has_value() &&
+            reads == 3 && ups == 2,
+        "ordinary no-investment shelf retains original stable-viewport fallback");
+    page.head_verified = true;
+    page.clipped_content = true;
+    reads = ups = downs = 0;
+    expect(
+        !BlackFlowShopShelf::scan(
+            [&]() {
+                ++reads;
+                return std::optional(page);
+            },
+            scroll) &&
+            ups == 0 && downs == 2,
+        "verified head never permits a clipped tail to count as complete inventory");
+}
+}
+
 int wmain(int argc, wchar_t** argv)
 {
     if (argc != 4 && argc != 5) {
@@ -32,6 +136,7 @@ int wmain(int argc, wchar_t** argv)
             std::cerr << "FAIL " << label << '\n';
         }
     };
+    asst::test::shop_shelf::head_contracts(expect);
     std::vector<std::filesystem::path> files;
     for (const auto& file : std::filesystem::directory_iterator(fixtures)) {
         if (file.path().extension() == L".png") {

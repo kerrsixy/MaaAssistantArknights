@@ -22,6 +22,9 @@ struct ShopShelfPage
     std::vector<ShopShelfOffer> offers;
     // A visible product title whose price row extends under the fixed footer.
     bool clipped_content = false;
+    // Exact investment-system title fully visible in the first card/top row.
+    // This proves only the head, never tail completeness or a product price.
+    bool head_verified = false;
 };
 
 struct ShopShelfInventory

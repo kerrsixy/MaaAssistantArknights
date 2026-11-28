@@ -12,6 +12,17 @@
 #include "Vision/OCRer.h"
 #include "Vision/RegionOCRer.h"
 
+namespace asst::blackflow::shop_shelf_detail
+{
+bool is_head_title(const TextRect& title, int image_width, int viewport_bottom)
+{
+    const auto& rect = title.rect;
+    return title.text == "前瞻性投资系统" && title.score >= 0.90 && rect.x >= 410 && rect.x <= 442 && rect.y >= 160 &&
+           rect.y <= 210 && rect.width >= 100 && rect.height >= 18 && rect.height <= 40 &&
+           rect.x + rect.width <= std::min(605, image_width) && rect.y + rect.height <= viewport_bottom;
+}
+}
+
 std::optional<asst::blackflow::ShopShelfPage> asst::blackflow::BlackFlowShopShelf::recognize(const cv::Mat& image)
 {
     if (image.empty()) {
@@ -36,6 +47,9 @@ std::optional<asst::blackflow::ShopShelfPage> asst::blackflow::BlackFlowShopShel
     const int viewport_bottom = std::min(630, image.rows);
     const Rect leave = anchor.get_result().rect;
     for (const auto& name : *result) {
+        if (shop_shelf_detail::is_head_title(name, image.cols, viewport_bottom)) {
+            page.head_verified = true;
+        }
         // Product titles start at the left edge of one of the four cards. This excludes price labels,
         // investment balances, and the fixed shop controls from clipped-product evidence.
         const int column = (name.rect.x - 410 + 20) / 207;
@@ -168,6 +182,9 @@ std::optional<asst::blackflow::ShopShelfPage>
     if (!previous) {
         return std::nullopt;
     }
+    if (limit > 0 && previous->head_verified) {
+        return previous;
+    }
     int stable = 0;
     for (int i = 0; i < limit; ++i) {
         if (!scroll(false)) {
@@ -176,6 +193,9 @@ std::optional<asst::blackflow::ShopShelfPage>
         auto current = observe();
         if (!current) {
             return std::nullopt;
+        }
+        if (current->head_verified) {
+            return current;
         }
         stable = same_view(*previous, *current) ? stable + 1 : 0;
         previous = std::move(current);
