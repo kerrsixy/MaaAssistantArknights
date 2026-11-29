@@ -905,14 +905,14 @@
                 },
                 {
                     "id": "ending1_late_combat",
-                    "description": "第三至第五层普通作战与狭路相逢均有成长收益；需与完整路线消耗比较",
+                    "description": "第三至第五层可执行作战有成长收益；狭路相逢当前默认回避，不计未执行的战斗成长，仍与完整路线消耗比较",
                     "kind": "preferred",
                     "floor_window": [3, 5],
                     "rank": 0,
                     "count": 99,
                     "weight": 3,
                     "selector": {
-                        "node_types": ["hide_battle", "battle_normal", "battle_elite", "duel"]
+                        "node_types": ["hide_battle", "battle_normal", "battle_elite"]
                     }
                 },
                 {
@@ -2209,7 +2209,6 @@
                             "battle_elite",
                             "battle_normal",
                             "battle_savage",
-                            "duel",
                             "expedition",
                             "hide_battle",
                             "hide_invisible",
@@ -2244,7 +2243,6 @@
                             "battle_elite",
                             "battle_normal",
                             "battle_savage",
-                            "duel",
                             "expedition",
                             "hide_battle",
                             "hide_invisible",
