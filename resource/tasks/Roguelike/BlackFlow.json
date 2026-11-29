@@ -516,7 +516,7 @@
         "specificRect": [750, 220, 20, 20],
         "rectMove": [750, 540, 20, 20],
         "specialParams": [400],
-        "postDelay": 300
+        "postDelay": 1000
     },
     "BlackFlow@Roguelike@ShopShelfDown": {
         "algorithm": "JustReturn",
@@ -524,7 +524,7 @@
         "specificRect": [750, 540, 20, 20],
         "rectMove": [750, 220, 20, 20],
         "specialParams": [400],
-        "postDelay": 300
+        "postDelay": 1000
     },
     "BlackFlow@Roguelike@CancelNodeSelection": {
         "algorithm": "JustReturn",
