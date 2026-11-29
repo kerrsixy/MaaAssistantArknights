@@ -102,5 +102,6 @@
             "operator_names": [],
             "minimum_elite": 0
         }
-    ]
+    ],
+    "reserve_deploy_cost": true
 }
