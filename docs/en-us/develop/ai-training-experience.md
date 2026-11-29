@@ -1647,3 +1647,11 @@ The independent candidate passed 37 native checks of parsing, real terrain, hard
 The old 32-case fixture is a fixed-layout compatibility regression, not new product-layout validation. The footer product completed full builds, load checks and 155/0. This new resource still needs actual-owner verification, a frozen build and live testing. No stable release was published.
 
 The same 37 checks also passed against the actual owner autopilot directory, with a separately recorded resource SHA and no private layout override.
+
+## 2026-11-29: Consumer tests expose two empty rectangles
+
+Assisted R18j on frozen 62 completed Survival 22/22 and Pioneer 23/23; only the first fight changed the combined goal counter 13 to 12. Fresh preparation observed Thinking returning at E2/90, not an automatic-dispatch acceptance claim. Floor-three dispatch of SinTing again failed before confirmation and ended in StrategyTerminated. Zero error callbacks still do not mean a complete run.
+
+Portrait Rect::move incorrectly replaced its dimensions with zero. Native inputs landed exactly on portrait corners, never selecting a footer. Preserve the actual 104 by 104 size. A recording-only controller now consumes real ControlScaleProxy coordinates and checks portrait interiors, including a real six-member, two-row screen. The old full cohort fails 10 of 70 checks, exposing what the earlier 55 OCR checks missed. Full current build, consumer regression and live dispatch remain pending.
+
+ClickSelf likewise ignores an empty rectMove: the old (0,100,0,0) never applied its intended shift. Use a nonempty 80 by 36 area inside the card without changing global executor semantics or the modal guard. An added nonempty contract makes the old resource fail one of 11 checks. The old hand-calculated target and a successful entry are not cross-skin execution proof; further consumer and live evidence is required.

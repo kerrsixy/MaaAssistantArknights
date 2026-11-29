@@ -1,4 +1,6 @@
 #include "AsstCaller.h"
+#include "BlackFlowRecordingController.h"
+#include "Controller/ControlScaleProxy.h"
 #include "MaaUtils/Encoding.h"
 #include "MaaUtils/ImageIo.h"
 #include "Utils/Platform.hpp"
@@ -44,9 +46,22 @@ int wmain(int argc, wchar_t** argv)
         const auto name = row.at("selected").as_string();
         const auto actual = asst::blackflow::observe_expedition_selector(image, members);
         check(actual.selector_verified && actual.back.has_value(), "selector_can_cancel");
-        check(actual.selected_name == name && actual.confirm.has_value(), "exact_current_member_can_confirm");
+        check(
+            name.empty() ? !actual.selected_name && !actual.confirm
+                         : actual.selected_name == name && actual.confirm.has_value(),
+            "only_exact_current_member_can_confirm");
         check(!actual.departure_verified, "preview_is_not_departure");
         check(actual.portrait_sites.size() == members.size(), "actual_party_grid_size");
+        auto recorder = std::make_shared<asst::test::RecordingController>();
+        asst::ControlScaleProxy consumer(recorder, asst::ControllerType::Adb, nullptr);
+        bool interior = actual.portrait_sites.size() == members.size();
+        for (const auto& site : actual.portrait_sites) {
+            const bool clicked = consumer.click(site.center_zoom(0.5));
+            const auto point = recorder->clicks.back();
+            interior = interior && clicked && site.width > 2 && site.height > 2 && point.x > site.x &&
+                       point.x < site.x + site.width && point.y > site.y && point.y < site.y + site.height;
+        }
+        check(interior, "real_scaled_click_consumer_reaches_portrait_interior");
         if (row.get("negative_cases", false)) {
             const auto unknown = asst::blackflow::observe_expedition_selector(image, { "not-a-run-member" });
             check(unknown.selector_verified && unknown.back.has_value(), "unknown_member_can_cancel");

@@ -96,7 +96,10 @@ asst::blackflow::ExpeditionSelectorObservation asst::blackflow::observe_expediti
     }
     for (std::size_t index = 0; index < current_run_members.size(); ++index) {
         const auto site = first.move(
-            { static_cast<int>(index) % columns * x_stride, static_cast<int>(index) / columns * y_stride, 0, 0 });
+            { static_cast<int>(index) % columns * x_stride,
+              static_cast<int>(index) / columns * y_stride,
+              first.width,
+              first.height });
         if (site.x < 0 || site.y < 0 || site.x + site.width > image.cols || site.y + site.height > image.rows) {
             observation.portrait_sites.clear();
             return observation;

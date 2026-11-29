@@ -43,6 +43,9 @@ int wmain(int argc, wchar_t** argv)
     if (!task) {
         return 4;
     }
+    check(
+        !task->rect_move.empty() && task->rect_move.width > 0 && task->rect_move.height > 0,
+        "ClickSelf consumer receives a nonempty terminal-card click area");
     const auto home = MAA_NS::imread(fixtures / "home.png");
     const auto exchange = MAA_NS::imread(fixtures / "exchange.png");
     const auto shop = MAA_NS::imread(fixtures / "shop.png");

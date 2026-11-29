@@ -455,7 +455,7 @@
         "requiredPage": "BlackFlow@Roguelike@AccountHomeOperator",
         "excludedPages": ["BlackFlow@Roguelike@HomeCurrencyExchangeModal"],
         "action": "ClickSelf",
-        "rectMove": [0, 100, 0, 0],
+        "rectMove": [0, 100, 80, 36],
         "postDelay": 1500,
         "next": []
     },
