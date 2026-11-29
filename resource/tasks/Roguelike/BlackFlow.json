@@ -35,9 +35,10 @@
         "roi": [975, 560, 270, 65]
     },
     "BlackFlowExpeditionSelected": {
+        "Doc": "Keep the complete return sentence for long operator names; confirmation still requires an exact, unique current-run member on the same frame.",
         "algorithm": "OcrDetect",
         "text": ["将会在本区域探索结束后归来"],
-        "roi": [100, 560, 540, 60]
+        "roi": [70, 560, 570, 60]
     },
     "BlackFlowExpeditionDepartureTitle": {
         "algorithm": "OcrDetect",
