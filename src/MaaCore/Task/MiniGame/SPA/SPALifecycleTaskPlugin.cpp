@@ -307,6 +307,7 @@ bool asst::spa::LifecycleTaskPlugin::_run()
             { "page", page.page },
             { "reason",
               page.page == "joint_idle_removal" ? "Game displayed the idle removal prompt. No confirmation was issued."
+              : page.page == "joint_restricted" ? "Game restricted access to joint simulation"
               : reconnecting_result_timeout     ? "Solo result is visible but the reconnect overlay still blocks it"
               : result_return_timeout           ? "Verified settlement was not followed by the protocol lobby"
               : formation_transition_timeout    ? "Formation was committed without a verified destination after loading"
@@ -320,9 +321,12 @@ bool asst::spa::LifecycleTaskPlugin::_run()
             { "return_home_verified", false },
             { "new_run_started", false },
             { "input_issued", false },
-            { "resumable", true },
+            { "resumable", page.page != "joint_restricted" },
             { "run_abandoned", false }
         };
+        if (page.page == "joint_restricted") {
+            receipt["details"]["restriction_duration_seconds"] = nullptr;
+        }
         callback(AsstMsg::SubTaskExtraInfo, receipt);
         return true;
     }

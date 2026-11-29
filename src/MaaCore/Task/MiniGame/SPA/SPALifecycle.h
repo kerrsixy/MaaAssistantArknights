@@ -146,7 +146,7 @@ private:
 // An empty name requests recovery without input; it must not start a new run.
 inline std::string lifecycle_next(const LifecyclePage& state)
 {
-    if (state.page == "joint_idle_removal") {
+    if (state.page == "joint_idle_removal" || state.page == "joint_restricted") {
         return {};
     }
     if (state.loading_verified || state.page == "joint_team_waiting" || state.page == "reconnecting") {

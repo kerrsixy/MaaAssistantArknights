@@ -1936,8 +1936,9 @@ bool asst::StrongholdProtocolTask::handle_direct_promotion_equipment(const json:
         !state.get("funds_known", false) || !state.get("remaining_deployment_known", false) ||
         state.get("page", std::string()) != "preparation" || !m_equipment_candidates.contains("博士投影") ||
         m_direct_promotion_attempted_rounds.contains(round) ||
-        (m_mode == "joint" && state.get("preparation_seconds_remaining_known", false) &&
-         state.get("preparation_seconds_remaining", 0) <= 25)) {
+        (m_mode == "joint" &&
+         !spa::joint_direct_promotion_fits(
+             m_joint_preparation_deadline.observe(round, std::nullopt, spa::PreparationDeadline::Clock::now())))) {
         return false;
     }
     const auto recipient = direct_promotion_recipient();
@@ -2151,6 +2152,18 @@ bool asst::StrongholdProtocolTask::handle_persistent_equipment(const json::value
                                                            spa::bench_operator_can_deploy(m_policy, entry.first);
                                                 });
         if (!bench_deployment_exhausted) {
+            return false;
+        }
+    }
+    if (m_mode == "joint" && m_auto_run) {
+        const auto remaining = m_joint_preparation_deadline.observe(
+            round, std::nullopt, spa::PreparationDeadline::Clock::now());
+        if (!spa::joint_equipment_assignment_fits(remaining)) {
+            auto deferred = basic_info_with_what("SPAJointEquipmentAssignmentDeferred");
+            deferred["details"] = json::object { { "round", round },
+                                                 { "seconds_remaining", remaining.value_or(-1) },
+                                                 { "new_transaction_issued", false } };
+            callback(AsstMsg::SubTaskExtraInfo, deferred);
             return false;
         }
     }

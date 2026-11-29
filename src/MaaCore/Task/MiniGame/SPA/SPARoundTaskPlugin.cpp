@@ -315,16 +315,18 @@ bool asst::spa::RoundTaskPlugin::_run()
             last_recognized = std::chrono::steady_clock::now();
             continue;
         }
-        if (page.page == Page::AuthenticationExpired || page.page == Page::JointIdleRemoval) {
+        if (page.page == Page::AuthenticationExpired || page.page == Page::JointIdleRemoval ||
+            page.page == Page::JointRestricted) {
             m_session_interrupted = true;
             auto info = basic_info_with_what("SPASessionRecoveryRequired");
             info["details"] = json::object { { "round", m_round },
                                              { "battle_seen", battle_seen },
-                                             { "phase", page.page == Page::JointIdleRemoval
-                                                            ? "joint_idle_removal"
-                                                            : "authentication_expired" },
+                                             { "phase",
+                                               page.page == Page::JointIdleRemoval  ? "joint_idle_removal"
+                                               : page.page == Page::JointRestricted ? "joint_restricted"
+                                                                                    : "authentication_expired" },
                                              { "combat_result", "unverified" },
-                                             { "resumable", true },
+                                             { "resumable", page.page != Page::JointRestricted },
                                              { "run_victory_verified", false } };
             callback(AsstMsg::SubTaskExtraInfo, info);
             return true;

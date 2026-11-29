@@ -226,6 +226,17 @@ int main()
     assert(!independent_wave_before_boss("independent", 2, 14, true));
     assert(!independent_wave_before_boss("joint", 2, 14, false));
     assert(!independent_wave_before_boss("quick", 2, 9, false));
+    // Official Risk round 3 reported one early right bar, then two clear frames.
+    JointEarlyBossBar early_joint_bar;
+    assert(!early_joint_bar.observe(3, 14, false, true, false));
+    assert(!early_joint_bar.observe(3, 14, false, false, false));
+    assert(!early_joint_bar.observe(3, 14, false, false, false));
+    assert(!early_joint_bar.observe(3, 14, false, true, false));
+    assert(!early_joint_bar.observe(3, 14, false, true, true));
+    assert(!early_joint_bar.observe(4, 14, false, true, true));
+    assert(early_joint_bar.observe(4, 14, false, true, true));
+    assert(early_joint_bar.observe(14, 14, false, true, false));
+    assert(early_joint_bar.observe(15, 14, true, true, true));
     const auto solo_normal =
         independent_boss_variant_for_preparation("independent", 14, 14, 14, false, "numeric_badge");
     const auto solo_hidden =

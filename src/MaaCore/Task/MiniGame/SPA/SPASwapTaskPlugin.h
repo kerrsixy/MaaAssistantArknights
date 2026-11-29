@@ -11,6 +11,7 @@
 #include "SPAProjection.h"
 #include "SPASelectedPanelEvidence.h"
 #include "Task/AbstractTaskPlugin.h"
+#include <chrono>
 #include <functional>
 #include <map>
 #include <optional>
@@ -66,6 +67,8 @@ public:
 
     void set_spatial_hold_guard(std::function<bool()> guard) { m_spatial_hold_guard = std::move(guard); }
 
+    void set_funding_sale_guard(std::function<bool(int)> guard) { m_funding_sale_guard = std::move(guard); }
+
     void set_initial_deployment_model(std::function<std::optional<DeploymentUnit>(const GridPlacementMember&)> model)
     {
         m_initial_deployment_model = std::move(model);
@@ -110,6 +113,7 @@ public:
         int remaining,
         const std::function<void(const std::string&)>& before_contact,
         const std::string& fallback_recipient = {});
+
     bool beacon_source_anchor_unverified() const { return m_beacon_source_anchor_unverified; }
 
     const std::string& unverified_beacon_recipient() const { return m_unverified_beacon_recipient; }
@@ -121,6 +125,7 @@ public:
     void set_temporary_elite_description_verified(bool verified) { m_temporary_elite_description_verified = verified; }
 
     bool temporary_elite_description_verified() const { return m_temporary_elite_description_verified; }
+
     void set_revival_description_verified(bool verified) { m_revival_description_verified = verified; }
 
     bool revival_description_verified() const { return m_revival_description_verified; }
@@ -184,6 +189,9 @@ public:
         int funds,
         int remaining,
         std::optional<std::size_t> unchecked_member = std::nullopt);
+
+    std::vector<std::pair<PlacementMember, bool>>
+        inspect_field_lineup(int round, int funds, int remaining, std::chrono::steady_clock::time_point stop_at);
 
     // Observe a held field operator, then cancel the hold. No deployment,
     // sale or direction is committed, including after a cold resume.
@@ -320,7 +328,11 @@ private:
         const std::string& equipment_owner = {},
         const cv::Mat& initial_frame = {});
     bool selected_identity(const Point& point, const std::string& name, cv::Mat* verified_panel = nullptr);
-    bool selected_field_identity(const Point& point, const std::string& name, cv::Mat& verified_panel);
+    bool selected_field_identity(
+        const Point& point,
+        const std::string& name,
+        cv::Mat& verified_panel,
+        cv::Point* verified_retreat_center = nullptr);
     std::optional<std::string> bench_identity(
         const Point& point,
         bool allow_sale_head_retry = false,
@@ -375,6 +387,7 @@ private:
     std::optional<cv::Point> m_reorientation_destination;
     std::function<void(const Point&)> m_spatial_target_callback;
     std::function<bool()> m_spatial_hold_guard;
+    std::function<bool(int)> m_funding_sale_guard;
     std::function<std::optional<DeploymentUnit>(const GridPlacementMember&)> m_initial_deployment_model;
     bool m_spatial_hold_deferred = false;
     std::vector<PlacementMember> m_reoriented_field_members;

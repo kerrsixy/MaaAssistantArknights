@@ -466,6 +466,7 @@ def main():
             "SPAAutomationPurchaseReconciled",
             "SPAAutomationDeploymentReconciled",
             "SPAPromotionReconciled",
+            "SPAPromotionCapacityReconciled",
             "SPAPromotionConfirmationIssued",
             "SPABeaconUsePending",
             "SPABeaconUseUnchanged",

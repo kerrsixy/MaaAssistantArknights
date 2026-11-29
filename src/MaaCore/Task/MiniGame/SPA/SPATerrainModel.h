@@ -9,6 +9,55 @@
 
 namespace asst::spa
 {
+// Keep columns increasing to the right in both player views. Ranges,
+// routes and swipe directions can then share the same coordinate convention.
+template <size_t Size>
+constexpr auto mirrored_terrain_storage(const std::array<BoardTerrain, Size>& catalogue)
+{
+    struct Storage
+    {
+        std::array<char, 10> id {};
+        std::array<std::array<char, 11>, 5> rows {};
+    };
+
+    std::array<Storage, Size> result {};
+    for (size_t board = 0; board < Size; ++board) {
+        const auto& source = catalogue[board];
+        std::ranges::copy(source.id, result[board].id.begin());
+        std::ranges::copy(std::string_view("-mirror"), result[board].id.begin() + 3);
+        for (size_t row = 0; row < source.rows.size(); ++row) {
+            std::ranges::reverse_copy(source.rows[row], result[board].rows[row].begin());
+        }
+    }
+    return result;
+}
+
+template <typename Storage, size_t Size>
+constexpr auto terrain_views(const std::array<Storage, Size>& storage)
+{
+    std::array<BoardTerrain, Size> result {};
+    for (size_t board = 0; board < Size; ++board) {
+        result[board].id = { storage[board].id.data(), storage[board].id.size() };
+        for (size_t row = 0; row < result[board].rows.size(); ++row) {
+            result[board].rows[row] = { storage[board].rows[row].data(), storage[board].rows[row].size() };
+        }
+    }
+    return result;
+}
+
+inline constexpr auto MirroredBoardStorage = mirrored_terrain_storage(BoardTerrains);
+inline constexpr auto MirroredBossBoardStorage = mirrored_terrain_storage(BossBoardTerrains);
+inline constexpr auto MirroredBoardTerrains = terrain_views(MirroredBoardStorage);
+inline constexpr auto MirroredBossBoardTerrains = terrain_views(MirroredBossBoardStorage);
+
+inline const auto& terrain_catalogue(bool boss, bool mirrored)
+{
+    if (mirrored) {
+        return boss ? MirroredBossBoardTerrains : MirroredBoardTerrains;
+    }
+    return boss ? BossBoardTerrains : BoardTerrains;
+}
+
 struct TerrainLayoutModel
 {
     std::vector<BoardCell> buildable;
@@ -22,7 +71,7 @@ inline bool terrain_has_blocking_device_below(std::string_view map_id, BoardCell
     if (col < 0 || col > 10 || row < 0 || row >= 4) {
         return false;
     }
-    const auto& catalogue = boss_phase ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(boss_phase, map_id.ends_with("-mirror"));
     const auto board =
         std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& item) { return item.id == map_id; });
     return board != catalogue.end() && board->rows[row + 1][col] == 'X';
@@ -33,7 +82,7 @@ inline bool terrain_allows_deployment(const std::string& id, BoardCell cell, boo
     if (cell.first < 0 || cell.first > 10 || cell.second < 0 || cell.second > 4) {
         return false;
     }
-    const auto& catalogue = boss_phase ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(boss_phase, id.ends_with("-mirror"));
     const auto board = std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& row) { return row.id == id; });
     if (board == catalogue.end()) {
         return false;
@@ -71,7 +120,7 @@ inline std::vector<DeploymentLane> active_preparation_lanes(const TerrainLayoutM
 // responsible for the actual map identity, green tile and occupied target.
 inline std::optional<TerrainLayoutModel> terrain_layout_model(const std::string& id, bool boss_phase = false)
 {
-    const auto& catalogue = boss_phase ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(boss_phase, id.ends_with("-mirror"));
     const auto terrain =
         std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& item) { return item.id == id; });
     if (terrain == catalogue.end()) {
@@ -96,9 +145,11 @@ inline std::optional<TerrainLayoutModel> terrain_layout_model(const std::string&
         // Until the actual preview ingress is available, preserve normal
         // ingress anchors as a conservative route prediction. Buildability
         // below always comes from the separately anchored boss field.
-        const auto normal =
-            std::find_if(BoardTerrains.begin(), BoardTerrains.end(), [&](const auto& row) { return row.id == id; });
-        if (normal != BoardTerrains.end()) {
+        const auto& normal_catalogue = terrain_catalogue(false, id.ends_with("-mirror"));
+        const auto normal = std::find_if(normal_catalogue.begin(), normal_catalogue.end(), [&](const auto& row) {
+            return row.id == id;
+        });
+        if (normal != normal_catalogue.end()) {
             for (int index = 0; index < 55; ++index) {
                 if (normal->rows[index / 11][index % 11] == 'S') {
                     spawns.push_back(index);

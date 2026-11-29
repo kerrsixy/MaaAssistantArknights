@@ -28,18 +28,66 @@ int main()
         assert(spatial_action_fits_preparation(std::nullopt, action, Phase::Cleanup));
     }
 
+    // Official Risk R9: the 35-second quote fit, but the next refresh at
+    // 16 seconds consumed the rest of preparation before Ready.
+    assert(joint_shop_refresh_fits(35));
+    assert(joint_shop_refresh_fits(28));
+    assert(!joint_shop_refresh_fits(27));
+    assert(!joint_shop_refresh_fits(16));
+    assert(joint_shop_refresh_fits(std::nullopt));
+
+    // Official Risk R13 sold a unit at 33 seconds and reached Ready with
+    // the sale proceeds still in the wallet. Budget the whole transaction.
+    assert(!joint_funded_purchase_fits(33, 1, false));
+    assert(!joint_funded_purchase_fits(44, 1, false));
+    assert(joint_funded_purchase_fits(45, 1, false));
+    assert(!joint_funded_purchase_fits(59, 2, false));
+    assert(joint_funded_purchase_fits(60, 2, false));
+    assert(!joint_funded_purchase_fits(29, 0, false));
+    assert(joint_funded_purchase_fits(30, 0, false));
+    assert(!joint_funded_purchase_fits(70, 1, true));
+    assert(joint_funded_purchase_fits(71, 1, true));
+    assert(!joint_funded_purchase_fits(std::nullopt, 1, false));
+
+    assert(!joint_grid_scan_fits(32));
+    assert(!joint_grid_scan_fits(44));
+    assert(!joint_grid_scan_fits(47));
+    assert(!joint_grid_scan_fits(55));
+    assert(joint_grid_scan_fits(56));
+    assert(!joint_grid_scan_fits(std::nullopt));
+    assert(!joint_field_replacement_fits(28));
+    assert(!joint_field_replacement_fits(39));
+    assert(joint_field_replacement_fits(40));
+    assert(!joint_field_replacement_fits(std::nullopt));
+    assert(!joint_direct_promotion_fits(32));
+    assert(!joint_direct_promotion_fits(41));
+    assert(joint_direct_promotion_fits(42));
+    assert(!joint_direct_promotion_fits(std::nullopt));
+
     assert(joint_ready_reserves_remaining_time(8, 7));
     assert(joint_ready_reserves_remaining_time(8, 0));
     // Official risk R2 still had 5 gold and 23 seconds after deploying.
     assert(!joint_ready_reserves_remaining_time(23, 6));
-    assert(!joint_ready_reserves_remaining_time(9, 7));
+    assert(joint_ready_reserves_remaining_time(9, 7));
+    // Official Risk R3 retained 11 seconds after deployment but a shop upgrade consumed the next read.
+    assert(joint_ready_reserves_remaining_time(11, 6));
+    assert(joint_ready_reserves_remaining_time(14, 0));
+    assert(!joint_ready_reserves_remaining_time(15, 7));
+    assert(!joint_promotion_purchase_fits(25));
+    assert(!joint_promotion_purchase_fits(47));
+    assert(joint_promotion_purchase_fits(48));
+    assert(!joint_equipment_assignment_fits(28));
+    assert(!joint_equipment_assignment_fits(39));
+    assert(joint_equipment_assignment_fits(40));
     assert(!joint_ready_reserves_remaining_time(0, 7));
     assert(!joint_ready_reserves_remaining_time(15, 8));
     assert(!joint_ready_reserves_remaining_time(15, -1));
     assert(!joint_ready_reserves_remaining_time(std::nullopt, 7));
     assert(joint_ready_without_round_number(8, 2));
     assert(joint_ready_without_round_number(2, 0));
-    assert(!joint_ready_without_round_number(9, 0));
+    assert(joint_ready_without_round_number(9, 0));
+    assert(joint_ready_without_round_number(14, 7));
+    assert(!joint_ready_without_round_number(15, 0));
     assert(!joint_ready_without_round_number(1, 0));
     assert(!joint_ready_without_round_number(5, 8));
     assert(!joint_ready_without_round_number(std::nullopt, 2));
@@ -88,6 +136,16 @@ int main()
     assert(!remaining);
     assert(spatial_action_fits_preparation(remaining, Action::Move, Phase::Admission));
     assert(spatial_action_fits_preparation(remaining, Action::Swap, Phase::BeforeHold));
+
+    // A complete census can finish just after its cutoff. Registration
+    // must still read the same clock, and so must its later held input.
+    PreparationDeadline roster_clock;
+    assert(joint_grid_scan_fits(roster_clock.observe(14, 65, now)));
+    assert(!joint_grid_scan_fits(roster_clock.observe(14, std::nullopt, now + std::chrono::seconds(10))));
+    PreparationDeadline grid_clock;
+    assert(joint_grid_scan_fits(grid_clock.observe(14, 68, now)));
+    assert(joint_grid_scan_fits(grid_clock.observe(14, std::nullopt, now + std::chrono::seconds(12))));
+    assert(!joint_grid_scan_fits(grid_clock.observe(14, std::nullopt, now + std::chrono::seconds(13))));
 
     PreparationDeadline move_clock;
     assert(spatial_action_fits_preparation(move_clock.observe(1, 35, now), Action::Move, Phase::Admission));
@@ -154,6 +212,11 @@ int main()
 
     assert(!spatial_action_fits_preparation(std::nullopt, static_cast<Action>(99), Phase::Admission));
     assert(!spatial_action_fits_preparation(std::nullopt, Action::Move, static_cast<Phase>(99)));
+    assert(!joint_promotion_capacity_fits(std::nullopt, true));
+    assert(!joint_promotion_capacity_fits(75, true));
+    assert(joint_promotion_capacity_fits(76, true));
+    assert(!joint_promotion_capacity_fits(38, false));
+    assert(joint_promotion_capacity_fits(39, false));
     std::cout
         << "Spatial action deadline boundaries passed; thresholds are sample margins and joint use is unverified\n";
 }

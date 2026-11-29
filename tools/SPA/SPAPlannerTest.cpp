@@ -1511,6 +1511,12 @@ int main()
     assert(!operator_panel_identity({ { "幽灵", .99, 15, 184 } }, panel_names));
     assert(!operator_panel_identity({ { "幽灵", .99, 15, 184 }, { "鲨", .99, 54, 202 } }, panel_names));
     assert(!operator_panel_identity({ { "幽灵", .99, 15, 184 }, { "鲨", .89, 54, 180 } }, panel_names));
+    const std::vector<std::string> mech_panel_names { "“暴躁铁皮”", "幽灵鲨" };
+    assert(operator_panel_identity({ { "暴躁铁皮", .999557, 23, 184 } }, mech_panel_names) == "“暴躁铁皮”");
+    assert(!operator_panel_identity({ { "暴躁铁皮", .999557, 23, 184 } }, { "幽灵鲨" }));
+    assert(!operator_panel_identity({ { "暴躁铁皮", .89, 23, 184 } }, mech_panel_names));
+    assert(!operator_panel_identity({ { "暴躁铁皮", .999557, 23, 145 } }, mech_panel_names));
+    assert(!operator_panel_identity({ { "暴躁铁皮", .99, 23, 184 }, { "幽灵鲨", .99, 2, 205 } }, mech_panel_names));
     // Actual selected-panel OCR: normal Skadi LV1, promoted Chestnut LV50,
     // promoted Specter the Unchained LV60. Digits need the separate LV ROI.
     const std::vector<std::string> form_names { "斯卡蒂", "褐果", "归溟幽灵鲨", "幽灵鲨" };
@@ -3548,6 +3554,14 @@ int main()
     assert(!reward_retry.observe(true));
     assert(reward_retry.observe(true));
     assert(reward_retry.used() && !reward_retry.observe(true));
+    assert(ordinary_promotion_receipt_matches(13, 13, 4, 2, true));
+    assert(ordinary_promotion_receipt_matches(13, 13, 2, 2, true));
+    assert(!ordinary_promotion_receipt_matches(13, 13, 1, 2, true));
+    assert(!ordinary_promotion_receipt_matches(13, 13, 4, -1, true));
+    assert(!ordinary_promotion_receipt_matches(13, 13, std::nullopt, 2, true));
+    assert(!ordinary_promotion_receipt_matches(14, 13, 4, 2, true));
+    assert(!ordinary_promotion_receipt_matches(std::nullopt, 13, 4, 2, true));
+    assert(!ordinary_promotion_receipt_matches(13, 13, 4, 2, false));
     assert(!reward_retry.observe(false));
     assert(!reward_retry.observe(true) && !reward_retry.observe(true));
     assert(promotion_reward_chain_observed(true, true, 3, { "角峰", "星极", "泡泡" }, { "伺夜", "忍冬", "空弦" }));
@@ -6216,11 +6230,16 @@ int main()
     assert(!shop_expansion_control(ambiguous_shop_control, 8));
     // Trial 6's unidentified bench drag started with 12 seconds and crossed
     // into battle; its named deployment with 22 seconds completed normally.
-    assert(!deployment_fits_preparation(12, true));
-    assert(deployment_fits_preparation(22, false));
-    assert(!deployment_fits_preparation(22, true));
-    assert(deployment_fits_preparation(30, true));
-    assert(deployment_fits_preparation(std::nullopt, true));
+    assert(!deployment_fits_preparation(12, true, false));
+    assert(deployment_fits_preparation(22, false, false));
+    assert(!deployment_fits_preparation(22, true, false));
+    assert(deployment_fits_preparation(30, true, false));
+    assert(deployment_fits_preparation(std::nullopt, true, false));
+    assert(!deployment_fits_preparation(25, false, true));
+    assert(!deployment_fits_preparation(36, false, true));
+    assert(deployment_fits_preparation(37, false, true));
+    assert(!deployment_fits_preparation(43, true, true));
+    assert(deployment_fits_preparation(44, true, true));
     assert(verified_loading_page(
         { { "极速模拟", .999966, 145, 21 },
           { "全局作战目标", .999949, 353, 309 },
@@ -6381,6 +6400,27 @@ int main()
            Page::JointIdleRemoval);
     assert(observe_page({ { "确认", .999, 620, 476 } }, {}).page != Page::JointIdleRemoval);
     assert(lifecycle_next({ "joint_idle_removal" }).empty());
+    const std::vector<TextObservation> joint_restricted {
+        { "检测到多次违规行为，将限制联合模拟的使用", .999863, 378, 305 },
+        { "确认", .999917, 617, 464 }
+    };
+    assert(observe_page(joint_restricted, {}).page == Page::JointRestricted);
+    assert(
+        observe_page({ { "检测到多次违规行为,将限制联合模拟的使用", .99, 378, 305 } }, {}).page ==
+        Page::JointRestricted);
+    assert(
+        observe_page({ { "检测到多次违规行为，将限制联合模拟的使用", .93, 378, 305 } }, {}).page !=
+        Page::JointRestricted);
+    assert(
+        observe_page({ { "检测到多次违规行为，将限制联合模拟的使用", .99, 378, 150 } }, {}).page !=
+        Page::JointRestricted);
+    assert(observe_page({ { "确认", .999917, 617, 464 } }, {}).page != Page::JointRestricted);
+    LifecyclePage restricted;
+    restricted.page = "joint_restricted";
+    restricted.mode = "joint";
+    restricted.reconnect_available = true;
+    restricted.joint_selected = true;
+    assert(lifecycle_next(restricted).empty());
     assert(preparation_countdown({ { "13", .997045, 1140, 37 } }) == 13);
     assert(preparation_countdown({ { "12", .999263, 1138, 35 } }) == 12);
     assert(preparation_countdown({ { "08", .990717, 1136, 35 } }, true) == 8);
@@ -7457,6 +7497,32 @@ int main()
     observed = observe_page(preparation, identities);
     assert(observed.page == Page::Preparation && observed.round == 1 && observed.remaining_deployment == 6);
     assert(!observed.funds);
+    const std::vector<TextObservation> official_joint_round_seven {
+        { "准备就绪", .999, 1161, 99 }, { "刷新", .999, 1196, 446 },
+        { "冻结", .999, 1044, 446 },    { "剩余可放置角色：2", .998, 1110, 378 },
+        { "回合", .999, 425, 23 },      { "7", .995423, 489, 23 },
+        { "10", .999824, 1154, 514 },   { "5", .943102, 1234, 526 },
+        { "10", .65, 1180, 520 },       { "2", .65, 1255, 378 },
+    };
+    const auto real_round_seven = observe_page(official_joint_round_seven, identities);
+    assert(real_round_seven.page == Page::Preparation && !real_round_seven.contradictory);
+    assert(real_round_seven.round == 7 && real_round_seven.funds == 10 && real_round_seven.remaining_deployment == 2);
+    auto contradictory_wallet = official_joint_round_seven;
+    contradictory_wallet.push_back({ "9", .99, 1210, 521 });
+    const auto wallet_conflict = observe_page(contradictory_wallet, identities);
+    assert(wallet_conflict.contradictory && !wallet_conflict.round && !wallet_conflict.funds);
+    auto folded_wallet = official_joint_round_seven;
+    folded_wallet[5].text = "14";
+    folded_wallet[8].text = "11";
+    folded_wallet[8].score = .95;
+    folded_wallet.push_back({ "7", .84, 1189, 518 });
+    assert(observe_page(folded_wallet, identities).contradictory);
+    const auto verified_folded_wallet = observe_page(folded_wallet, identities, 11);
+    assert(
+        !verified_folded_wallet.contradictory && verified_folded_wallet.round == 14 &&
+        verified_folded_wallet.funds == 11);
+    folded_wallet.back().score = .99;
+    assert(observe_page(folded_wallet, identities, 11).contradictory);
     auto free_refresh_preparation = preparation;
     free_refresh_preparation.push_back({ "FREEx1", 0.99, 1153, 419 });
     assert(observe_page(free_refresh_preparation, identities).free_refreshes == 1);

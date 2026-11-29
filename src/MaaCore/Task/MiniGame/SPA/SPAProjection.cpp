@@ -1164,6 +1164,38 @@ std::optional<cv::Rect> asst::spa::pending_defence_loss_digits(const cv::Mat& im
     return std::nullopt;
 }
 
+std::optional<cv::Rect> asst::spa::right_home_gate_bounds(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return std::nullopt;
+    }
+    const cv::Rect roi(140, 255, 1000, 249);
+    cv::Mat hsv, blue, labels, stats, centroids;
+    cv::cvtColor(image(roi), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(82, 110, 190), cv::Scalar(113, 255, 255), blue);
+    cv::morphologyEx(blue, blue, cv::MORPH_CLOSE, cv::Mat::ones(7, 7, CV_8UC1));
+    const int count = cv::connectedComponentsWithStats(blue, labels, stats, centroids, 8);
+    std::optional<cv::Rect> gate;
+    for (int i = 1; i < count; ++i) {
+        const int width = stats.at<int>(i, cv::CC_STAT_WIDTH);
+        const int height = stats.at<int>(i, cv::CC_STAT_HEIGHT);
+        const int area = stats.at<int>(i, cv::CC_STAT_AREA);
+        if (width < 80 || width > 170 || height < 70 || height > 160 || area < 950 || area * 4 > width * height ||
+            area * 15 < width * height) {
+            continue;
+        }
+        if (gate) {
+            return std::nullopt;
+        }
+        gate.emplace(
+            roi.x + stats.at<int>(i, cv::CC_STAT_LEFT),
+            roi.y + stats.at<int>(i, cv::CC_STAT_TOP),
+            width,
+            height);
+    }
+    return gate && (gate->x * 2 + gate->width > 1400) ? gate : std::nullopt;
+}
+
 std::optional<cv::Rect> asst::spa::preparation_boss_health_bar(const cv::Mat& image)
 {
     if (image.empty() || image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
@@ -1179,7 +1211,7 @@ std::optional<cv::Rect> asst::spa::preparation_boss_health_bar(const cv::Mat& im
     // only that small horizontal gap before requiring a long, thin bar.
     // The full width preserves an unclipped bar and its possible mirror.
     cv::morphologyEx(red, red, cv::MORPH_CLOSE, cv::Mat::ones(1, 9, CV_8UC1));
-    cv::morphologyEx(red, red, cv::MORPH_OPEN, cv::Mat::ones(4, 120, CV_8UC1));
+    cv::morphologyEx(red, red, cv::MORPH_OPEN, cv::Mat::ones(4, 100, CV_8UC1));
     const int count = cv::connectedComponentsWithStats(red, labels, stats, centers, 8);
     std::optional<cv::Rect> result;
     for (int index = 1; index < count; ++index) {
@@ -1188,7 +1220,17 @@ std::optional<cv::Rect> asst::spa::preparation_boss_health_bar(const cv::Mat& im
         // near the screen edge in the expanded preparation camera.
         const bool standard = width >= 140 && width <= 230;
         const bool wide = width >= 370 && width <= 430;
-        if ((!standard && !wide) || height < 4 || height > 12 || width < height * 15) {
+        const int left = stats.at<int>(index, cv::CC_STAT_LEFT);
+        // The teammate column can occlude the start of a left-side boss bar.
+        // Accept its shorter fill only with the opposing home cube visible.
+        const int y = region.y + stats.at<int>(index, cv::CC_STAT_TOP);
+        // On the compact official skin, the portrait strip clips the bar
+        // to 106 pixels. Accept this short shape only at that strip's edge.
+        const bool portrait_clipped = left >= 88 && left <= 115 && y >= 355 && y <= 455 &&
+                                      width >= 100 && width < 120;
+        const bool clipped_left = ((left < 180 && width >= 120 && width < 140) || portrait_clipped) &&
+                                  right_home_gate_bounds(image).has_value();
+        if ((!standard && !wide && !clipped_left) || height < 4 || height > 12 || width < height * 15) {
             continue;
         }
         if (result) {
@@ -1224,7 +1266,8 @@ bool asst::spa::boss_opening_bar_aligns_with_spawn(cv::Rect boss_bar, const cv::
 
 std::optional<cv::Mat> asst::spa::boss_attackable_region(const cv::Mat& image, cv::Rect boss_bar)
 {
-    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720) || boss_bar.width < 140 || boss_bar.height < 4 ||
+    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720) ||
+        boss_bar.width < (boss_bar.x < 180 ? 120 : 140) || boss_bar.height < 4 ||
         (boss_bar & cv::Rect(0, 0, 1280, 720)) != boss_bar || boss_bar.y <= 210 || boss_bar.y >= 495) {
         return std::nullopt;
     }
@@ -1348,9 +1391,12 @@ std::vector<std::pair<int, int>>
 std::vector<std::pair<int, int>>
     asst::spa::estimate_boss_opening_footprint(const cv::Mat& image, cv::Rect boss_bar, const cv::Mat& grid_to_screen)
 {
-    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720) || boss_bar.width < 140 ||
-        boss_bar.width > 230 || boss_bar.height < 4 || boss_bar.height > 12 ||
-        (boss_bar & cv::Rect(0, 0, 1280, 720)) != boss_bar || boss_bar.y < 150 || boss_bar.y > 480 ||
+    const bool clipped_left = boss_bar.x >= 88 && boss_bar.x <= 115 && boss_bar.y >= 355 && boss_bar.y <= 455 &&
+                              boss_bar.width >= 100 && boss_bar.width < 120 && right_home_gate_bounds(image);
+    if (image.type() != CV_8UC3 || image.size() != cv::Size(1280, 720) ||
+        (!clipped_left && boss_bar.width < (boss_bar.x < 180 ? 120 : 140)) || boss_bar.width > 230 ||
+        boss_bar.height < 4 || boss_bar.height > 12 || (boss_bar & cv::Rect(0, 0, 1280, 720)) != boss_bar ||
+        boss_bar.y < 150 || boss_bar.y > 480 ||
         grid_to_screen.size() != cv::Size(3, 3) || grid_to_screen.type() != CV_64FC1 ||
         !cv::checkRange(grid_to_screen) || std::abs(cv::determinant(grid_to_screen)) < 1e-8) {
         return {};
@@ -1375,18 +1421,21 @@ std::vector<std::pair<int, int>>
             widest = left + middle + right;
         }
     }
-    if (boundary_row < 0 || widest * 3 < below.width) {
+    const bool has_boundary = boundary_row >= 0 && widest * 3 >= below.width;
+    if (!has_boundary && !clipped_left) {
         return {};
     }
-    // Sample just inside the boundary. Inverting the registered grid handles
-    // perspective and the opposite player's mirrored board in the same way.
+    // The cropped bar can corroborate an approximate bottom row on the
+    // mirrored board even when the portrait strip also covers the hatching.
+    const float bottom = has_boundary ? boundary_row - boss_bar.width * .08F : boss_bar.y + boss_bar.height * .5F;
     std::vector<cv::Point2f> mapped;
     cv::perspectiveTransform(
-        std::vector<cv::Point2f> { { boss_bar.x + boss_bar.width * .5F, boundary_row - boss_bar.width * .08F } },
+        std::vector<cv::Point2f> { { boss_bar.x + boss_bar.width * .5F, bottom } },
         mapped,
         grid_to_screen.inv());
-    if (!std::isfinite(mapped.front().x) || !std::isfinite(mapped.front().y) || mapped.front().x < 1.5F ||
-        mapped.front().x >= 10.5F || mapped.front().y < 1.5F || mapped.front().y >= 4.5F) {
+    if (!std::isfinite(mapped.front().x) || !std::isfinite(mapped.front().y) || mapped.front().x < -1.5F ||
+        mapped.front().x >= 10.5F || mapped.front().y < 1.5F || mapped.front().y >= 4.5F ||
+        (!has_boundary && mapped.front().x >= 2.5F)) {
         return {};
     }
     const int center_col = cvRound(mapped.front().x), bottom_row = cvRound(mapped.front().y);
@@ -2624,6 +2673,100 @@ bool asst::spa::occupied_deployment_cell(const cv::Mat& image, cv::Point center)
     cv::inRange(hsv, cv::Scalar(0, 0, 0), cv::Scalar(180, 255, 82), dark);
     cv::morphologyEx(dark, dark, cv::MORPH_OPEN, cv::Mat::ones(2, 2, CV_8UC1));
     return cv::countNonZero(dark) >= 110;
+}
+
+std::vector<cv::Point> asst::spa::field_operator_contacts(const cv::Mat& image)
+{
+    if (image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
+        return {};
+    }
+    const cv::Rect board(150, 133, 890, 258);
+    const auto bar = preparation_boss_health_bar(image);
+    const bool mirrored_boss = bar && bar->br().x < image.cols / 2;
+    cv::Mat grey, glyphs, labels, stats, centroids;
+    cv::cvtColor(image, grey, cv::COLOR_BGR2GRAY);
+    cv::morphologyEx(grey(board) >= 108, glyphs, cv::MORPH_OPEN, cv::Mat::ones(11, 2, CV_8UC1));
+    const int count = cv::connectedComponentsWithStats(glyphs, labels, stats, centroids, 8, CV_32S);
+    std::vector<std::pair<cv::Point, double>> badges;
+    for (int i = 1; i < count; ++i) {
+        const cv::Rect stroke(
+            board.x + stats.at<int>(i, cv::CC_STAT_LEFT),
+            board.y + stats.at<int>(i, cv::CC_STAT_TOP),
+            stats.at<int>(i, cv::CC_STAT_WIDTH),
+            stats.at<int>(i, cv::CC_STAT_HEIGHT));
+        if (stroke.width < 2 || stroke.width > 7 || stroke.height < 11 || stroke.height > 18 ||
+            stats.at<int>(i, cv::CC_STAT_AREA) < 24) {
+            continue;
+        }
+        const cv::Point center = stroke.tl() + cv::Point(stroke.width / 2, stroke.height / 2);
+        const double background = cv::countNonZero(grey(cv::Rect(center.x - 10, center.y - 11, 21, 23)) < 85);
+        if (background < 309 ||
+            cv::countNonZero(grey(cv::Rect(stroke.x, stroke.y - 4, stroke.width, 3)) > 90) * 5 > stroke.width * 6 ||
+            cv::countNonZero(grey(cv::Rect(stroke.x, stroke.br().y + 1, stroke.width, 3)) > 90) * 5 >
+                stroke.width * 6) {
+            continue;
+        }
+        cv::Point best;
+        double best_score = 0;
+        const auto brightness = [&](const cv::Rect& area) {
+            return static_cast<double>(cv::countNonZero(grey(area) > 80)) / area.area();
+        };
+        for (int y = center.y - 1; y <= center.y + 1; ++y) {
+            for (int x = center.x - 6; x <= center.x + 6; ++x) {
+                const double side =
+                    std::max(brightness({ x - 12, y - 11, 3, 23 }), brightness({ x + 10, y - 11, 3, 23 }));
+                const double horizontal =
+                    std::max(brightness({ x - 10, y - 12, 21, 3 }), brightness({ x - 10, y + 10, 21, 3 }));
+                const double score = side + horizontal;
+                if (side >= 0.50 && horizontal >= 0.26 && score > best_score) {
+                    best = { x, y };
+                    best_score = score;
+                }
+            }
+        }
+        // White sprite highlights can form a vertical stroke and two
+        // apparent borders. Require the dark badge core on the mirrored
+        // field, where probing a false contact can select a nearby operator.
+        if (best_score > 0 &&
+            (!mirrored_boss || cv::countNonZero(grey(cv::Rect(best.x - 6, best.y - 6, 13, 13)) < 80) >= 61)) {
+            badges.emplace_back(best, best_score);
+        }
+    }
+    // Tier V is diagonal and has no vertical stroke. Use its compact
+    // golden border and dark interior to recover it before ranking probes.
+    cv::Mat hsv, gold, badge_labels, badge_stats, badge_centroids;
+    cv::cvtColor(image(board), hsv, cv::COLOR_BGR2HSV);
+    cv::inRange(hsv, cv::Scalar(10, 160, 130), cv::Scalar(33, 255, 255), gold);
+    cv::morphologyEx(gold, gold, cv::MORPH_CLOSE, cv::Mat::ones(3, 3, CV_8UC1));
+    const int gold_parts = cv::connectedComponentsWithStats(gold, badge_labels, badge_stats, badge_centroids, 8);
+    for (int i = 1; i < gold_parts; ++i) {
+        const auto* component = badge_stats.ptr<int>(i);
+        const cv::Rect bounds(
+            component[cv::CC_STAT_LEFT],
+            component[cv::CC_STAT_TOP],
+            component[cv::CC_STAT_WIDTH],
+            component[cv::CC_STAT_HEIGHT]);
+        if (bounds.width < 22 || bounds.width > 36 || bounds.height < 22 || bounds.height > 36 ||
+            std::abs(bounds.width - bounds.height) > 5 ||
+            component[cv::CC_STAT_AREA] < bounds.area() * .15 || component[cv::CC_STAT_AREA] > bounds.area() * .36) {
+            continue;
+        }
+        const cv::Rect inside(bounds.x + 5, bounds.y + 5, bounds.width - 10, bounds.height - 10);
+        if (cv::countNonZero(grey(inside + board.tl()) < 100) < inside.area() * .42 ||
+            cv::countNonZero(gold(inside)) < inside.area() * .07) {
+            continue;
+        }
+        badges.emplace_back(board.tl() + bounds.tl() + cv::Point(bounds.width / 2, bounds.height / 2), 2.0);
+    }
+    std::ranges::sort(badges, std::greater {}, &std::pair<cv::Point, double>::second);
+    std::vector<cv::Point> contacts;
+    for (const auto& [badge, score] : badges) {
+        const auto contact = badge + cv::Point(31, 76);
+        if (std::ranges::none_of(contacts, [&](cv::Point earlier) { return cv::norm(earlier - contact) < 25; })) {
+            contacts.push_back(contact);
+        }
+    }
+    return contacts;
 }
 
 std::vector<asst::spa::DeploymentCellCandidate> asst::spa::detect_deployment_cells(const cv::Mat& image)

@@ -321,6 +321,38 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertIn("m_spatial_vacant_destination_unregistered = occupant == grid->end();", unregistered)
         self.assertIn("return cancel_held();", unregistered)
 
+    def test_joint_roster_recovery_checks_live_grid_budget_again_before_touch_down(self):
+        layout = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(encoding="utf-8")
+        recovery = layout.split("StrongholdProtocolTask::recover_joint_field_positions(", 1)[1].split(
+            "StrongholdProtocolTask::refresh_spatial_grid_snapshot(", 1
+        )[0]
+        inspection = recovery.index("inspector.inspect_field_lineup(round, funds, free_slots, roster_cutoff)")
+        admission = recovery.index("spa::joint_grid_scan_fits(grid_scan_seconds)")
+        guard = recovery.index("probe.set_spatial_hold_guard")
+        probe = recovery.index("probe.probe_registered_grid")
+        self.assertLess(inspection, admission)
+        self.assertLess(admission, guard)
+        self.assertLess(guard, probe)
+        self.assertIn("std::chrono::seconds(*roster_seconds - spa::JointGridScanMinimumSeconds)", recovery)
+        self.assertIn("m_joint_preparation_deadline.observe(round, std::nullopt, Clock::now())", recovery)
+        self.assertIn("before_hold_seconds = remaining_seconds();", recovery[guard:probe])
+        self.assertIn("return spa::joint_grid_scan_fits(before_hold_seconds);", recovery[guard:probe])
+        self.assertIn("const bool registered = grid_scan_admitted &&", " ".join(recovery[guard:probe].split()))
+        self.assertIn("recover_joint_field_positions(state, boss_preparation);", self.session)
+
+        executor = (TASK.parent.parent / "MiniGame/SPA/SPASwapTaskPlugin.cpp").read_text(encoding="utf-8")
+        registered_grid = executor.split("SwapTaskPlugin::probe_registered_grid(", 1)[1].split(
+            "SwapTaskPlugin::reconcile_deployed_target(", 1
+        )[0]
+        self.assertIn("reorient_in_place()", registered_grid)
+        action = executor.split("SwapTaskPlugin::reorient_in_place(", 1)[1]
+        guard = action.index("if (m_spatial_hold_guard && !m_spatial_hold_guard())")
+        hold = action.index("send(InputEvent::Type::TOUCH_DOWN, m_source)")
+        release = action.index("send(InputEvent::Type::TOUCH_UP)")
+        self.assertLess(guard, hold)
+        self.assertLess(hold, release)
+        self.assertIn("return false;", action[guard:hold])
+
     def test_same_round_grid_recovery_checks_exactly_one_unknown_pose_before_full_bootstrap(self):
         layout = TASK.with_name("StrongholdProtocolLayout.cpp").read_text(encoding="utf-8")
         recovery = layout.split("const bool single_member_recovered =", 1)[1].split(

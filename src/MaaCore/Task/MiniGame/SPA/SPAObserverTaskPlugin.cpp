@@ -103,9 +103,23 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     }
     std::vector<TextObservation> texts;
     json::array raw;
-    const bool round_label_visible = std::any_of(recognized->begin(), recognized->end(), [](const auto& text) {
+    bool round_label_visible = std::any_of(recognized->begin(), recognized->end(), [](const auto& text) {
         return text.score >= .90 && text.text == "回合" && text.rect.x >= 410 && text.rect.x < 480 && text.rect.y < 65;
     });
+    // The small left-shifted badge can be joined to the title by whole-frame
+    // OCR. Re-read the title alone before accepting the separate number.
+    if (!round_label_visible && std::any_of(recognized->begin(), recognized->end(), [](const auto& text) {
+            return text.score >= .75 && text.text.starts_with("回合") && text.text != "回合" && text.rect.x >= 414 &&
+                   text.rect.x <= 438 && text.rect.y >= 14 && text.rect.y <= 37;
+        })) {
+        OCRer title(image, Rect(417, 16, 42, 28));
+        title.set_without_det(true);
+        if (const auto isolated = title.analyze();
+            isolated && isolated->size() == 1 && isolated->front().text == "回合" && isolated->front().score >= .90) {
+            recognized->push_back(isolated->front());
+            round_label_visible = true;
+        }
+    }
     const auto hidden_badge = round_label_visible ? match_hidden_round_badge(image) : std::nullopt;
     for (const auto& text : *recognized) {
         // The top-center round badge is read again by the dedicated numeric
@@ -126,11 +140,17 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     }
     // Funds are rendered as a yellow diamond badge at the bottom-right of the hand strip.
     // The round phase banner in the top bar carries the defence life instead, so it must never feed funds.
-    if (const auto current_funds = shop_number(image, Rect(1180, 510, 45, 40))) {
-        texts.push_back({ std::to_string(*current_funds), 0.65, 1180, 520 });
+    const Rect wallet_roi(1180, 510, 45, 40);
+    const bool preparation_ready_visible = std::any_of(recognized->begin(), recognized->end(), [](const auto& text) {
+        return text.score >= .90 && text.text == "准备就绪" && text.rect.x >= 1100 && text.rect.y < 145;
+    });
+    const auto verified_wallet = preparation_ready_visible ? shop_number(image, wallet_roi, .95) : std::nullopt;
+    if (const auto current_funds = verified_wallet ? verified_wallet : shop_number(image, wallet_roi)) {
+        const double minimum_score = verified_wallet ? .95 : .65;
+        texts.push_back({ std::to_string(*current_funds), minimum_score, 1180, 520 });
         raw.emplace_back(
             json::object { { "text", std::to_string(*current_funds) },
-                           { "score", 0.65 },
+                           { "score", minimum_score },
                            { "score_is_lower_bound", true },
                            { "x", 1180 },
                            { "y", 520 },
@@ -171,7 +191,7 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
                            { "source", "label_anchored_remaining" } });
     }
     const auto identities = strategy_identities();
-    auto observed = observe_page(texts, identities);
+    auto observed = observe_page(texts, identities, verified_wallet);
     if (hud_only &&
         (observed.page != Page::Preparation || observed.contradictory || observed.round != expected_preparation_round ||
          !observed.funds || !observed.remaining_deployment)) {
@@ -482,6 +502,9 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     case Page::JointIdleRemoval:
         page = "joint_idle_removal";
         break;
+    case Page::JointRestricted:
+        page = "joint_restricted";
+        break;
     case Page::JointTeamWaiting:
         page = "joint_team_waiting";
         break;
@@ -521,10 +544,13 @@ bool asst::spa::ObserverTaskPlugin::observe_frame(
     if (observed.page == Page::RunSetup) {
         setup_stage = verified_opening_strategy_page(texts) ? "2/3" : "1/3";
     }
+    const auto preparation_boss_bar =
+        observed.page == Page::Preparation ? preparation_boss_health_bar(image) : std::nullopt;
     info["details"] =
         json::object { { "page", page },
-                       { "preparation_boss_bar_visible",
-                         observed.page == Page::Preparation && preparation_boss_health_bar(image).has_value() },
+                       { "preparation_boss_bar_visible", preparation_boss_bar.has_value() },
+                       { "preparation_boss_bar_left",
+                         preparation_boss_bar && preparation_boss_bar->br().x < image.cols / 2 },
                        { "setup_stage", std::string(setup_stage) },
                        { "setup_core_candidates", std::move(setup_core_candidates) },
                        { "setup_core_rects", std::move(setup_core_rects) },

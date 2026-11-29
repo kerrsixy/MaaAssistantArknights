@@ -236,6 +236,29 @@ inline bool
     return mode == "independent" && observed_round > 0 && observed_round < scheduled_boss_round && !bonus_round;
 }
 
+// An early joint boss can precede the advertised schedule. Require the bar
+// to persist on the same side across independent preparation observations.
+class JointEarlyBossBar
+{
+public:
+    bool observe(int round, int scheduled_round, bool bonus_round, bool bar_visible, bool bar_left)
+    {
+        const bool early = round > 0 && round < scheduled_round && !bonus_round;
+        if (!early || !bar_visible) {
+            m_last_round = 0;
+            return bar_visible;
+        }
+        const bool corroborated = round == m_last_round && bar_left == m_last_bar_left;
+        m_last_round = round;
+        m_last_bar_left = bar_left;
+        return corroborated;
+    }
+
+private:
+    int m_last_round = 0;
+    bool m_last_bar_left = false;
+};
+
 // Bind a catalogue variant to a recognized solo phase, never to a numeric
 // late round alone. The observed region remains the opening-position proof.
 inline std::optional<bool> independent_boss_variant_for_preparation(

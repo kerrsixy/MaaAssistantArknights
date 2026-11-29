@@ -3,6 +3,7 @@
 #include "SPABoardData.h"
 #include "SPAGreenCellTarget.h"
 #include "SPAProjection.h"
+#include "SPATerrainModel.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -141,10 +142,9 @@ static std::optional<std::array<bool, 55>> board_ground_routes(const BoardTerrai
         }
     }
     if (boss_phase && spawns.empty()) {
-        const auto normal = std::find_if(BoardTerrains.begin(), BoardTerrains.end(), [&](const auto& row) {
-            return row.id == terrain.id;
-        });
-        if (normal != BoardTerrains.end()) {
+        const auto& normal_catalogue = terrain_catalogue(false, terrain.id.ends_with("-mirror"));
+        const auto normal = std::ranges::find(normal_catalogue, terrain.id, &BoardTerrain::id);
+        if (normal != normal_catalogue.end()) {
             for (int index = 0; index < 55; ++index) {
                 if (normal->rows[index / 11][index % 11] == 'S') {
                     spawns.push_back(index);
@@ -219,7 +219,7 @@ void recover_registered_deployment_interiors(
         }
         occupied[member.row * 11 + member.col] = true;
     }
-    const auto& catalogue = board.boss_phase_visible ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(board.boss_phase_visible, board.map_id.ends_with("-mirror"));
     const auto terrain = std::ranges::find(catalogue, board.map_id, &BoardTerrain::id);
     if (terrain == catalogue.end()) {
         return;
@@ -250,7 +250,8 @@ BoardRegistration register_preparation_board(
     bool melee_only,
     const std::vector<cv::Point>& occupied,
     bool verified_boss_phase,
-    std::string_view verified_map_id)
+    std::string_view verified_map_id,
+    bool verified_left_boss_view)
 {
     BoardRegistration result;
     if (image.empty() || image.size() != cv::Size(1280, 720) || image.type() != CV_8UC3) {
@@ -262,10 +263,17 @@ BoardRegistration register_preparation_board(
     // Retain that silhouette using its hue/saturation, without lowering map
     // confidence or changing the separate per-cell placement-preview gate.
     cv::inRange(hsv, cv::Scalar(35, 80, 40), cv::Scalar(85, 255, 255), observed);
-    const auto restrict_board = [](cv::Mat& mask) {
+    const auto boss_bar = preparation_boss_health_bar(image);
+    result.boss_phase_visible = verified_boss_phase || boss_bar.has_value();
+    const auto right_gate = result.boss_phase_visible ? right_home_gate_bounds(image) : std::nullopt;
+    const bool mirrored = result.boss_phase_visible &&
+                          (boss_bar ? boss_bar->br().x < image.cols / 2
+                                    : verified_left_boss_view || verified_map_id.ends_with("-mirror") || right_gate);
+    const int left_edge = mirrored ? 180 : 300;
+    const auto restrict_board = [left_edge](cv::Mat& mask) {
         mask(cv::Rect(0, 0, 1280, 160)).setTo(0);
         mask(cv::Rect(0, 495, 1280, 225)).setTo(0);
-        mask(cv::Rect(0, 0, 300, 720)).setTo(0);
+        mask(cv::Rect(0, 0, left_edge, 720)).setTo(0);
         mask(cv::Rect(1000, 0, 280, 720)).setTo(0);
     };
     restrict_board(observed);
@@ -286,11 +294,25 @@ BoardRegistration register_preparation_board(
     // against the live green preview after the fit.
     const std::array<cv::Point2f, 4> grid { { { 3, 1 }, { 8, 1 }, { 3, 4 }, { 9, 4 } } };
     const std::array<cv::Point2f, 4> seed_pixels { { { 480, 238 }, { 878, 238 }, { 470, 440 }, { 978, 440 } } };
-    const auto initial = cv::getPerspectiveTransform(grid.data(), seed_pixels.data());
+    cv::Mat initial = cv::getPerspectiveTransform(grid.data(), seed_pixels.data());
+    if (mirrored) {
+        const cv::Mat screen_flip = (cv::Mat_<double>(3, 3) << -1, 0, 1279, 0, 1, 0, 0, 0, 1);
+        const cv::Mat grid_flip = (cv::Mat_<double>(3, 3) << -1, 0, 10, 0, 1, 0, 0, 0, 1);
+        initial = screen_flip * initial * grid_flip;
+        if (right_gate) {
+            // The right player's camera can be offset within the same
+            // projection. Anchor the solver to the visible blue gate.
+            const double gate_x = right_gate->x + right_gate->width * .5;
+            const double shift = gate_x - board_project(initial, 8, 4).x;
+            if (std::abs(shift) >= 30 && std::abs(shift) <= 95) {
+                const cv::Mat align_gate = (cv::Mat_<double>(3, 3) << 1, 0, shift, 0, 1, 0, 0, 0, 1);
+                initial = align_gate * initial;
+            }
+        }
+    }
     const BoardTerrain* winner = nullptr;
     std::vector<std::pair<double, cv::Mat>> fitted_boards;
-    result.boss_phase_visible = verified_boss_phase || preparation_boss_health_bar(image).has_value();
-    const auto& catalogue = result.boss_phase_visible ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(result.boss_phase_visible, mirrored);
     for (const auto& terrain : catalogue) {
         cv::Mat model = cv::Mat::zeros(image.size(), CV_8UC1);
         for (int row = 0; row < 5; ++row) {
@@ -335,7 +357,9 @@ BoardRegistration register_preparation_board(
         cv::Mat fitted = enlarge * adjustment64 * shrink * initial;
         bool bounded = cv::checkRange(fitted);
         for (size_t index = 0; bounded && index < grid.size(); ++index) {
-            bounded = cv::norm(board_project(fitted, grid[index].x, grid[index].y) - seed_pixels[index]) < 45;
+            bounded = cv::norm(
+                          board_project(fitted, grid[index].x, grid[index].y) -
+                          board_project(initial, grid[index].x, grid[index].y)) < 45;
         }
         if (!bounded) {
             continue;
@@ -357,7 +381,14 @@ BoardRegistration register_preparation_board(
     }
     const bool weak_overlay = result.score < .80;
     const bool clear_winner = result.score - result.alternative_score >= .04;
-    const bool same_run_map = result.map_id == verified_map_id;
+    const auto map_without_side = [](std::string_view id) {
+        if (id.ends_with("-mirror")) {
+            id.remove_suffix(7);
+        }
+        return id;
+    };
+    const bool same_run_map = result.map_id == verified_map_id ||
+                              (mirrored && right_gate && map_without_side(result.map_id) == verified_map_id);
     if (weak_overlay) {
         // A crowded field can obscure the green overlay. Use independently
         // registered feet to corroborate a known map or a clear Boss fit.
@@ -422,6 +453,53 @@ BoardRegistration register_preparation_board(
     return populate_board_cells(std::move(result), *winner, image, melee_only);
 }
 
+std::optional<MirroredBossRegistration> register_occluded_mirrored_boss_board(
+    const cv::Mat& clean,
+    const cv::Mat& held,
+    const std::vector<cv::Point>& field,
+    size_t source,
+    bool melee_only,
+    std::string_view verified_map_id)
+{
+    const auto bar = preparation_boss_health_bar(clean);
+    const auto clean_gate = right_home_gate_bounds(clean);
+    const auto held_gate = right_home_gate_bounds(held);
+    if (field.size() != 8 || source >= field.size() || !bar || bar->br().x >= 640 || !clean_gate || !held_gate ||
+        cv::norm(clean_gate->tl() - held_gate->tl()) > 2 || cv::norm(clean_gate->br() - held_gate->br()) > 2) {
+        return std::nullopt;
+    }
+    const auto camera = estimate_camera_projection(clean, held, true);
+    if (camera.inliers < 100 || camera.inliers < .9 * camera.matches || camera.median_error > .75) {
+        return std::nullopt;
+    }
+    auto peers = field;
+    peers.erase(peers.begin() + source);
+    auto mapped = registered_field_points(camera, peers, FieldView::Held);
+    if (!mapped || !std::equal(peers.begin(), peers.end(), mapped->begin(), [](auto before, auto after) {
+            return cv::norm(before - after) <= 2;
+        })) {
+        return std::nullopt;
+    }
+    // The clean source is an occlusion mask input for terrain fitting. It
+    // does not authorize a point outside the observed board projection.
+    mapped->insert(mapped->begin() + source, field[source]);
+    auto board = register_preparation_board(held, melee_only, *mapped, true, verified_map_id, true);
+    if (!board.verified || !board.grid_verified || !board.map_id.ends_with("-mirror")) {
+        return std::nullopt;
+    }
+    std::vector<PlacementMember> contacts;
+    for (auto point : *mapped) {
+        contacts.push_back({ point.x, point.y, {}, "occupied", '\0' });
+    }
+    // Require separate legal grid cells for every identified operator,
+    // including the held source hidden by the detail panel.
+    const auto members = registered_grid_members(board.grid_to_screen, contacts, FieldView::Held);
+    if (!members) {
+        return std::nullopt;
+    }
+    return MirroredBossRegistration { std::move(board), std::move(*mapped) };
+}
+
 BoardRegistration reproject_preparation_board(
     const cv::Mat& reference,
     const cv::Mat& image,
@@ -431,7 +509,7 @@ BoardRegistration reproject_preparation_board(
     bool verified_boss_phase)
 {
     const bool boss_phase = verified_boss_phase || preparation_boss_health_bar(image).has_value();
-    const auto& catalogue = boss_phase ? BossBoardTerrains : BoardTerrains;
+    const auto& catalogue = terrain_catalogue(boss_phase, verified_map_id.ends_with("-mirror"));
     const auto terrain =
         std::find_if(catalogue.begin(), catalogue.end(), [&](const auto& item) { return item.id == verified_map_id; });
     if (terrain == catalogue.end()) {

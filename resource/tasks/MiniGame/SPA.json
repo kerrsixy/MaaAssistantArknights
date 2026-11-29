@@ -405,6 +405,7 @@
         "algorithm": "OcrDetect",
         "text": ["模拟完成", "模拟中断"],
         "roi": [0, 150, 430, 100],
+        "onErrorNext": ["MiniGame@SPA@LifecycleWait"],
         "next": ["MiniGame@SPA@ResultSummaryNextClick"]
     },
     "MiniGame@SPA@ResultSummaryNextClick": {
@@ -529,6 +530,7 @@
     "MiniGame@SPA@LifecycleFindLobby": {
         "algorithm": "JustReturn",
         "next": [
+            "MiniGame@SPA@LifecycleHomeCurrencyExchange",
             "MiniGame@SPA@LifecycleTaskMenuBack",
             "MiniGame@SPA@OpenLobby",
             "MiniGame@SPA@LifecycleEnterProtocol",
@@ -603,11 +605,29 @@
         "next": ["MiniGame@SPA@LifecycleDispatch"],
         "template": "QuickSwitch/Menu.png"
     },
+    "MiniGame@SPA@LifecycleHomeOperator": {
+        "algorithm": "OcrDetect",
+        "text": ["干员", "Operator"],
+        "fullMatch": true,
+        "roi": [900, 280, 300, 150],
+        "action": "DoNothing"
+    },
+    "MiniGame@SPA@LifecycleHomeCurrencyExchange": {
+        "algorithm": "OcrDetect",
+        "text": ["合成玉"],
+        "roi": [650, 400, 630, 240],
+        "action": "DoNothing",
+        "next": []
+    },
     "MiniGame@SPA@LifecycleHomeTerminal": {
         "algorithm": "OcrDetect",
         "text": ["Terminal", "终端"],
+        "fullMatch": true,
         "roi": [820, 75, 245, 110],
+        "requiredPage": "MiniGame@SPA@LifecycleHomeOperator",
+        "excludedPages": ["MiniGame@SPA@LifecycleHomeCurrencyExchange"],
         "action": "ClickSelf",
+        "rectMove": [70, 100, 30, 25],
         "postDelay": 900,
         "next": ["MiniGame@SPA@LifecycleDispatch"]
     },

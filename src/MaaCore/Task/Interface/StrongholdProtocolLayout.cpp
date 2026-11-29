@@ -24,12 +24,137 @@
 #include <iterator>
 #include <utility>
 
+void asst::StrongholdProtocolTask::apply_spatial_grid_snapshot(
+    const spa::SwapTaskPlugin& probe,
+    const std::map<std::string, int>& populations,
+    int round)
+{
+    m_auto_deploy_positions.clear();
+    m_verified_field_pose_points.clear();
+    m_auto_deploy_used_cells.clear();
+    m_committed_facings.clear();
+    for (const auto& member : probe.observed_field_members()) {
+        const std::pair point { member.x, member.y };
+        m_auto_deploy_positions.emplace(member.name, point);
+        m_verified_field_pose_points.insert(point);
+        m_auto_deploy_used_cells.insert(point);
+        if (member.facing != '\0') {
+            m_committed_facings.emplace(point, member.facing);
+        }
+    }
+    m_population_grid_members = probe.observed_grid_members();
+    m_growth_population_poses = m_auto_deploy_positions;
+    m_row_growth_populations = populations;
+    m_spatial_grid_reference = probe.observed_grid_reference().clone();
+    m_spatial_grid_projection = probe.observed_grid_projection().clone();
+    if (!probe.verified_map_id().empty()) {
+        m_spatial_map_id = probe.verified_map_id();
+    }
+    if (!probe.observed_boss_attackable_cells().empty()) {
+        m_boss_attackable_cells = probe.observed_boss_attackable_cells();
+        m_boss_attackable_map_id = m_spatial_map_id;
+        m_boss_attackable_round = round;
+    }
+    m_spatial_snapshot_round = round;
+}
+
+bool asst::StrongholdProtocolTask::recover_joint_field_positions(const json::value& state, bool boss_phase)
+{
+    const int round = state.get("round", -1);
+    const int funds = state.get("funds", -1);
+    const int free_slots = state.get("remaining_deployment", -1);
+    using Clock = spa::PreparationDeadline::Clock;
+    const auto started = Clock::now();
+    const auto roster_seconds = m_joint_preparation_deadline.observe(round, std::nullopt, started);
+    if (!roster_seconds || *roster_seconds <= spa::JointGridScanMinimumSeconds) {
+        return false;
+    }
+    const auto remaining_seconds = [this, round] {
+        return m_joint_preparation_deadline.observe(round, std::nullopt, Clock::now());
+    };
+    // Stop opening roster panels while there is still time for the grid
+    // probe and Ready. Finish closing any panel that is already open.
+    const auto roster_cutoff = started + std::chrono::seconds(*roster_seconds - spa::JointGridScanMinimumSeconds);
+    spa::SwapTaskPlugin inspector(m_callback, m_inst, TaskType);
+    inspector.set_task_ptr(this);
+    const auto inspected = inspector.inspect_field_lineup(round, funds, free_slots, roster_cutoff);
+    std::vector<spa::PlacementMember> members;
+    std::map<std::string, spa::OperatorFormCounts> field_forms;
+    for (const auto& [member, elite] : inspected) {
+        members.push_back(member);
+        auto& forms = field_forms[member.name];
+        ++(elite ? forms.elite : forms.initial);
+    }
+    spa::SwapTaskPlugin probe(m_callback, m_inst, TaskType);
+    probe.set_task_ptr(this);
+    probe.set_task_id(m_task_id);
+    probe.set_retry_times(0);
+    const auto grid_scan_seconds = remaining_seconds();
+    const bool grid_scan_admitted = !members.empty() && spa::joint_grid_scan_fits(grid_scan_seconds);
+    std::optional<int> before_hold_seconds;
+    probe.set_spatial_hold_guard([&] {
+        before_hold_seconds = remaining_seconds();
+        return spa::joint_grid_scan_fits(before_hold_seconds);
+    });
+    const bool registered =
+        grid_scan_admitted &&
+        probe.probe_registered_grid(members, round, funds, free_slots, false, boss_phase, m_spatial_map_id) &&
+        (!boss_phase || !probe.verified_map_id().empty());
+    const auto populations =
+        registered ? spa::same_row_growth_populations(probe.observed_grid_members()) : std::nullopt;
+    if (populations) {
+        for (auto& [name, unit] : m_policy.owned) {
+            unit.deployed = field_forms.contains(name);
+        }
+        for (const auto& [name, field] : field_forms) {
+            auto& unit = m_policy.owned[name];
+            const auto owned = spa::owned_form_counts(unit);
+            const int field_count = field.initial + field.elite;
+            if (!owned || !spa::subtract_operator_forms(*owned, field)) {
+                const int total = std::max(unit.known_physical_copies.value_or(unit.copies), field_count);
+                unit.copies = total;
+                unit.elite = unit.elite || field.elite > 0;
+                unit.form_counts.reset();
+                unit.known_physical_copies = total;
+                if (total == field_count) {
+                    spa::set_owned_form_counts(unit, field);
+                }
+            }
+            unit.deployed = true;
+        }
+        m_field_checkpoint_loaded = false;
+        apply_spatial_grid_snapshot(probe, *populations, round);
+    }
+    auto evidence = basic_info_with_what("SPAJointFieldRosterRecovery");
+    evidence["details"] = json::object { { "run_id", m_run_id },
+                                         { "round", round },
+                                         { "boss_phase", boss_phase },
+                                         { "inspected_members", members.size() },
+                                         { "roster_seconds_remaining", roster_seconds.value_or(-1) },
+                                         { "grid_scan_seconds_remaining", grid_scan_seconds.value_or(-1) },
+                                         { "grid_scan_admitted", grid_scan_admitted },
+                                         { "before_hold_seconds_remaining", before_hold_seconds.value_or(-1) },
+                                         { "held_input_deferred", probe.spatial_hold_deferred() },
+                                         { "held_input_started", probe.reorientation_started() },
+                                         { "complete", populations.has_value() },
+                                         { "board_changed", false },
+                                         { "roster", roster_snapshot() },
+                                         { "field_positions", field_position_snapshot() } };
+    callback(AsstMsg::SubTaskExtraInfo, evidence);
+    return populations.has_value();
+}
+
 void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     const json::value& state,
     bool require_fresh_projection,
     bool finalizing_boss_formation)
 {
     const int round = state.get("round", -1);
+    if (m_mode == "joint" &&
+        !spa::joint_grid_scan_fits(
+            m_joint_preparation_deadline.observe(round, std::nullopt, spa::PreparationDeadline::Clock::now()))) {
+        return;
+    }
     const int relocation_snapshot_round = std::exchange(m_boss_relocation_snapshot_round, -1);
     const auto unverified_poses =
         std::count_if(m_auto_deploy_positions.begin(), m_auto_deploy_positions.end(), [&](const auto& item) {
@@ -176,33 +301,7 @@ void asst::StrongholdProtocolTask::refresh_spatial_grid_snapshot(
     if (populations && grid.size() == m_auto_deploy_positions.size() &&
         probe.observed_field_members().size() == m_auto_deploy_positions.size()) {
         refresh.facings_reviewed = !bootstrap || single_member_recovered;
-        m_auto_deploy_positions.clear();
-        m_verified_field_pose_points.clear();
-        m_auto_deploy_used_cells.clear();
-        m_committed_facings.clear();
-        for (const auto& member : probe.observed_field_members()) {
-            const std::pair point { member.x, member.y };
-            m_auto_deploy_positions.emplace(member.name, point);
-            m_verified_field_pose_points.insert(point);
-            m_auto_deploy_used_cells.insert(point);
-            if (member.facing != '\0') {
-                m_committed_facings.emplace(point, member.facing);
-            }
-        }
-        m_population_grid_members = grid;
-        m_growth_population_poses = m_auto_deploy_positions;
-        m_row_growth_populations = *populations;
-        m_spatial_grid_reference = probe.observed_grid_reference().clone();
-        m_spatial_grid_projection = probe.observed_grid_projection().clone();
-        if (!probe.verified_map_id().empty()) {
-            m_spatial_map_id = probe.verified_map_id();
-        }
-        if (!probe.observed_boss_attackable_cells().empty()) {
-            m_boss_attackable_cells = probe.observed_boss_attackable_cells();
-            m_boss_attackable_map_id = m_spatial_map_id;
-            m_boss_attackable_round = round;
-        }
-        m_spatial_snapshot_round = round;
+        apply_spatial_grid_snapshot(probe, *populations, round);
     }
     auto evidence = basic_info_with_what("SPASpatialGridSnapshotRefreshed");
     const bool complete = populations.has_value() && grid.size() == m_auto_deploy_positions.size();

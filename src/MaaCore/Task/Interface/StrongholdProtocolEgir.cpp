@@ -174,7 +174,7 @@ std::optional<asst::spa::DeploymentStep> asst::StrongholdProtocolTask::egir_layo
     if (!m_egir_chain_validation_mode || m_layout_supplied || !terrain || remaining_inputs <= 0) {
         return std::nullopt;
     }
-    const auto& board_catalogue = boss_phase ? spa::BossBoardTerrains : spa::BoardTerrains;
+    const auto& board_catalogue = spa::terrain_catalogue(boss_phase, m_spatial_map_id.ends_with("-mirror"));
     const auto board = std::find_if(board_catalogue.begin(), board_catalogue.end(), [&](const auto& item) {
         return item.id == m_spatial_map_id;
     });

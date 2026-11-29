@@ -187,6 +187,7 @@ std::optional<int> battle_boss_hp_bar_fill_percent(const cv::Mat& image);
 std::optional<cv::Rect> pending_defence_loss_digits(const cv::Mat& image);
 // A single long boss HP bar in the enemy preparation area. This supplies a
 // visible phase marker, not a boss identity or a guessed ground coordinate.
+std::optional<cv::Rect> right_home_gate_bounds(const cv::Mat& image);
 std::optional<cv::Rect> preparation_boss_health_bar(const cv::Mat& image);
 // Check whether the bar agrees with a separately known client spawn, in
 // board coordinates so the same check works across camera positions.
@@ -212,6 +213,9 @@ bool registered_added_green_preview(
     const std::vector<cv::Point>& verified_field_feet = {},
     const cv::Mat& grid_to_held = {});
 bool occupied_deployment_cell(const cv::Mat& image, cv::Point center);
+// Preparation tier glyphs suggest field panel contact points. No identity,
+// occupancy or legal tile is established by this image alone.
+std::vector<cv::Point> field_operator_contacts(const cv::Mat& image);
 std::vector<DeploymentCellCandidate> detect_deployment_cells(const cv::Mat& image);
 // Interior points measured from the current held-card legal overlay. They
 // deliberately carry no logical map/tile identity until registration exists.

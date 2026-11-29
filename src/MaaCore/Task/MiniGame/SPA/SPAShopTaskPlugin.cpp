@@ -404,7 +404,26 @@ std::optional<TextObservation> ordinary_round_badge(const cv::Mat& image, double
         return std::nullopt;
     }
     if (orange_round_plate(image)) {
-        return read_round_badge(image, Rect(467, 24, 33, 17), std::max(.90, confidence));
+        const double minimum = std::max(.90, confidence);
+        if (const auto badge = read_round_badge(image, Rect(467, 24, 33, 17), minimum)) {
+            return badge;
+        }
+        // The orange HUD uses dark text on a pale grid. On the opening
+        // round, the narrow glyph can disappear into the grid at game scale.
+        cv::Mat gray;
+        cv::cvtColor(image(cv::Rect(467, 28, 33, 11)), gray, cv::COLOR_BGR2GRAY);
+        cv::Mat ink;
+        cv::threshold(gray, ink, 105, 255, cv::THRESH_BINARY_INV);
+        const auto bounds = cv::boundingRect(ink);
+        if (bounds.width < 3 || bounds.width > 22 || bounds.height < 6 || bounds.x == 0 ||
+            bounds.x + bounds.width == ink.cols) {
+            return std::nullopt;
+        }
+        cv::Mat padded, enlarged, normalized;
+        cv::copyMakeBorder(ink(bounds), padded, 4, 4, 5, 5, cv::BORDER_CONSTANT, cv::Scalar(0));
+        cv::resize(padded, enlarged, {}, 4, 4, cv::INTER_NEAREST);
+        cv::cvtColor(enlarged, normalized, cv::COLOR_GRAY2BGR);
+        return read_round_badge(normalized, Rect(0, 0, normalized.cols, normalized.rows), minimum);
     }
     if (const auto wide = read_round_badge(image, Rect(480, 8, 50, 40), confidence)) {
         return wide;
@@ -420,6 +439,15 @@ std::optional<TextObservation> match_hidden_round_badge(const cv::Mat& image)
     badge.set_task_info("MiniGame@SPA@HiddenRoundBadge");
     if (const auto match = badge.analyze()) {
         return TextObservation { "??", match->score, match->rect.x, match->rect.y };
+    }
+    // The orange skin uses dark question marks on its left-shifted grid.
+    if (image.size() == cv::Size(1280, 720) && image.type() == CV_8UC3 && orange_round_plate(image)) {
+        OCRer token(image, Rect(467, 24, 33, 17));
+        token.set_without_det(true);
+        if (const auto read = token.analyze();
+            read && read->size() == 1 && read->front().text == "??" && read->front().score >= .85) {
+            return TextObservation { "??", read->front().score, 489, 23 };
+        }
     }
     return std::nullopt;
 }

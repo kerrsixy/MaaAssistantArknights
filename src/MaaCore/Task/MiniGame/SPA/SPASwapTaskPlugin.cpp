@@ -1078,18 +1078,24 @@ bool asst::spa::SwapTaskPlugin::selected_identity(const Point& point, const std:
 bool asst::spa::SwapTaskPlugin::selected_field_identity(
     const Point& point,
     const std::string& name,
-    cv::Mat& verified_panel)
+    cv::Mat& verified_panel,
+    cv::Point* verified_retreat_center)
 {
     if (!selected_identity(point, name, &verified_panel)) {
         return false;
     }
     const auto& retreat = TemplResource::get_instance().get_templ("MiniGame@SPA@RetreatSelected.png");
-    if (selected_retreat_control(verified_panel, retreat)) {
-        return true;
-    }
+    auto control = selected_retreat_control(verified_panel, retreat);
     // The button can settle after the title. Recheck the title on that fresh
     // frame too, so a control from a different panel cannot prove this unit.
-    return current_identity(name, &verified_panel) && selected_retreat_control(verified_panel, retreat).has_value();
+    if (!control && current_identity(name, &verified_panel)) {
+        control = selected_retreat_control(verified_panel, retreat);
+    }
+    if (control && verified_retreat_center) {
+        const auto& rect = control->rect;
+        *verified_retreat_center = rect.tl() + cv::Point(rect.width / 2, rect.height / 2);
+    }
+    return control.has_value();
 }
 
 std::optional<std::string> asst::spa::SwapTaskPlugin::selected_identity_any(const Point& point)
@@ -1414,6 +1420,56 @@ bool asst::spa::SwapTaskPlugin::revalidate_promoted_pose(
     return verified && restored;
 }
 
+std::vector<std::pair<asst::spa::PlacementMember, bool>> asst::spa::SwapTaskPlugin::inspect_field_lineup(
+    int round,
+    int funds,
+    int remaining,
+    std::chrono::steady_clock::time_point stop_at)
+{
+    m_round = round;
+    m_funds = funds;
+    m_remaining = remaining;
+    m_fast_mode = true;
+    m_inspect_only = true;
+    cv::Mat clean;
+    if (remaining < 0 || remaining >= 8 || !capture_collapsed_preparation(clean)) {
+        return {};
+    }
+    const auto population = static_cast<size_t>(8 - remaining);
+    const auto contacts = field_operator_contacts(clean);
+    if (contacts.size() < population || contacts.size() > population + 3) {
+        return {};
+    }
+    std::vector<std::pair<PlacementMember, bool>> members;
+    std::vector<cv::Point> retreat_centres;
+    for (const auto& contact : contacts) {
+        if (members.size() == population || std::chrono::steady_clock::now() >= stop_at) {
+            break;
+        }
+        cv::Mat panel;
+        cv::Point retreat_centre;
+        const bool verified = selected_field_identity(Point(contact.x, contact.y), "*", panel, &retreat_centre);
+        const auto card = verified ? selected_operator_card(panel, m_name) : std::nullopt;
+        if (!capture_collapsed_preparation(clean, panel)) {
+            return {};
+        }
+        if (card && operator_pacts().contains(card->name) &&
+            std::ranges::none_of(retreat_centres, [&](const auto& existing) {
+                return cv::norm(existing - retreat_centre) <= 18;
+            })) {
+            retreat_centres.push_back(retreat_centre);
+            members.emplace_back(
+                PlacementMember { contact.x,
+                                  contact.y,
+                                  operator_placement_role(card->name),
+                                  card->name,
+                                  deployed_facing(clean, contact).value_or('\0') },
+                card->elite);
+        }
+    }
+    return members.size() == population ? members : std::vector<std::pair<PlacementMember, bool>> {};
+}
+
 bool asst::spa::SwapTaskPlugin::probe_registered_grid(
     const std::vector<PlacementMember>& members,
     int round,
@@ -1452,8 +1508,12 @@ bool asst::spa::SwapTaskPlugin::probe_registered_grid(
             }
         }
     }
-    m_name = members.front().name;
-    m_source = Point(members.front().x, members.front().y);
+    const auto left_view = verified_boss_phase && right_home_gate_bounds(ctrler()->get_image()).has_value();
+    // The held title panel covers the leftmost operator's map contact. Use
+    // that operator for the probe, so the remaining peers stay matchable.
+    const auto& source = left_view ? *std::ranges::min_element(members, {}, &PlacementMember::x) : members.front();
+    m_name = source.name;
+    m_source = Point(source.x, source.y);
     m_target = m_source;
     static_cast<void>(reorient_in_place());
     const bool complete = m_field_pose_verified && m_observed_grid_members.size() == members.size() &&
@@ -2951,11 +3011,13 @@ bool asst::spa::SwapTaskPlugin::held_drag()
                     std::vector<TextObservation> titles;
                     for (const auto& text : *names) {
                         titles.push_back({ text.text, text.score, text.rect.x, text.rect.y });
-                        conflicting_title |= text.score >= .85 && text.rect.x < 40 && text.text != m_name &&
-                                             operator_pacts().contains(text.text);
+                        const auto title = canonical_operator_panel_title(text.text);
+                        conflicting_title |= text.score >= .85 && text.rect.x < 40 && title != m_name &&
+                                             operator_pacts().contains(std::string(title));
                     }
                     held_identity = std::any_of(names->begin(), names->end(), [&](const auto& text) {
-                        return text.score >= .85 && text.rect.x < 40 && text.text == m_name;
+                        return text.score >= .85 && text.rect.x < 40 &&
+                               canonical_operator_panel_title(text.text) == m_name;
                     });
                     if (!held_identity && !conflicting_title) {
                         joined_title_fragments = operator_panel_identity(titles, { m_name }) == m_name;
@@ -4217,6 +4279,16 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
             }
         }
     }
+    const auto role = BattleData.get_first_role(m_name);
+    const bool melee_only = BattleData.get_location_type(role, m_name) == battle::LocationType::Melee;
+    std::optional<MirroredBossRegistration> mirrored_probe;
+    if (!held_points && m_registered_grid_boss_phase) {
+        mirrored_probe = register_occluded_mirrored_boss_board(
+            clean, map, *clean_points, source_index, melee_only, m_registered_grid_map_id);
+        if (mirrored_probe) {
+            held_points = std::move(mirrored_probe->held_points);
+        }
+    }
     if (!held_points) {
         m_spatial_held_registration_failed = true;
         const auto fit = estimate_camera_projection(clean, map, true);
@@ -4248,18 +4320,16 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
         held_members[index].x = held_points->at(index).x;
         held_members[index].y = held_points->at(index).y;
     }
-    const auto role = BattleData.get_first_role(m_name);
-    auto board = register_preparation_board(
-        map,
-        BattleData.get_location_type(role, m_name) == battle::LocationType::Melee,
-        *held_points,
-        m_registered_grid_boss_phase,
-        m_registered_grid_map_id);
-    board = preserve_registered_board(
-        map,
-        std::move(board),
-        BattleData.get_location_type(role, m_name) == battle::LocationType::Melee,
-        held_members);
+    const auto clean_boss_bar = m_registered_grid_boss_phase ? preparation_boss_health_bar(clean) : std::nullopt;
+    auto board = mirrored_probe ? std::move(mirrored_probe->board)
+                               : register_preparation_board(
+                                     map,
+                                     melee_only,
+                                     *held_points,
+                                     m_registered_grid_boss_phase,
+                                     m_registered_grid_map_id,
+                                     clean_boss_bar && clean_boss_bar->br().x < clean.cols / 2);
+    board = preserve_registered_board(map, std::move(board), melee_only, held_members);
     auto grid = board.grid_verified ? registered_grid_members(board.grid_to_screen, held_members, FieldView::Held)
                                     : std::nullopt;
     // An in-place turn needs the existing occupant, not a green
@@ -4310,6 +4380,7 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
                                         { "members_mapped", grid.has_value() } };
     receipt["details"]["member_projection"] = std::move(member_projection);
     receipt["details"]["existing_cell_from_registered_reference"] = registered_existing_cell;
+    receipt["details"]["occluded_mirrored_boss_probe"] = mirrored_probe.has_value();
     callback(AsstMsg::SubTaskExtraInfo, receipt);
     if (grid) {
         // Retain the certified grid even when a later target gate cancels
@@ -4433,7 +4504,7 @@ bool asst::spa::SwapTaskPlugin::reorient_in_place()
     // before direction commit. A vacant cell always needs a green preview.
     if (occupant == grid->end() && !green_deployment_hint(map, target_cell)) {
         bool mire_preview_verified = false;
-        const auto& terrains = board.boss_phase_visible ? BossBoardTerrains : BoardTerrains;
+        const auto& terrains = terrain_catalogue(board.boss_phase_visible, board.map_id.ends_with("-mirror"));
         const auto terrain =
             std::find_if(terrains.begin(), terrains.end(), [&](const auto& item) { return item.id == board.map_id; });
         if (board.verified && terrain != terrains.end() && terrain->rows[m_reorient_row][m_reorient_col] == 'M') {
@@ -5639,6 +5710,10 @@ bool asst::spa::SwapTaskPlugin::_run()
         if (!m_observed_sale_credit || *m_observed_sale_credit < m_minimum_sale_credit ||
             (m_sale_credit > 0 && m_sale_credit != *m_observed_sale_credit)) {
             save_evidence(sale_image, utils::path("debug/SPA/sale_quote_unverified"), false);
+            return false;
+        }
+        if (m_funding_sale_guard && !m_funding_sale_guard(*quote)) {
+            close_selection();
             return false;
         }
         m_sale_credit = *quote;

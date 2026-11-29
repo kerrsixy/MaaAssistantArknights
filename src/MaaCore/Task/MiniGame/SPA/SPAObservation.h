@@ -58,6 +58,12 @@ bool verified_opening_strategy_page(const std::vector<TextObservation>& texts);
 // mentioned in a description or an unreadable neighboring panel.
 std::optional<std::string>
     operator_panel_identity(const std::vector<TextObservation>& texts, const std::vector<std::string>& known_names);
+
+constexpr std::string_view canonical_operator_panel_title(std::string_view label)
+{
+    return label == "暴躁铁皮" ? "“暴躁铁皮”" : label;
+}
+
 bool operator_title_contains_rank_artifact(const std::vector<TextObservation>& texts, const std::string& expected);
 std::optional<double>
     single_operator_title_confidence(const std::vector<TextObservation>& texts, const std::string& expected);
@@ -199,6 +205,7 @@ enum class Page
     Spectating,
     ReadyWaiting,
     JointIdleRemoval,
+    JointRestricted,
     JointTeamWaiting,
     Reconnecting
 };
@@ -254,8 +261,10 @@ struct PageObservation
 // Coordinates refer to the controller's normalized 1280x720 game image.
 bool settlement_text_verified(const PageObservation& observed);
 
-PageObservation
-    observe_page(const std::vector<TextObservation>& texts, const std::vector<StrategyIdentity>& strategies);
+PageObservation observe_page(
+    const std::vector<TextObservation>& texts,
+    const std::vector<StrategyIdentity>& strategies,
+    std::optional<int> verified_wallet = std::nullopt);
 std::vector<StrategyIdentity> strategy_identities();
 bool instruction_replacement_page(const std::vector<TextObservation>& texts);
 std::vector<TextObservation> instruction_replacement_titles(

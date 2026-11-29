@@ -4,6 +4,7 @@
 #include "RoguelikeStageEncounterTaskPlugin.h"
 #include "Utils/WorkingDir.hpp"
 
+#include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
@@ -465,13 +466,45 @@ bool asst::RoguelikeFormationTaskPlugin::analyze(bool read_training)
         return false;
     }
 
+    return consume_formation_page(frame, formation_analyzer.get_result(), read_training);
+}
+
+bool asst::RoguelikeFormationTaskPlugin::consume_formation_page(
+    const cv::Mat& frame,
+    std::vector<RoguelikeFormationImageAnalyzer::FormationOper> formation_analyze_result,
+    bool read_training)
+{
     // 比较在新一页识别到的干员名 （detected_oper_names） 与 上一页识别到的干员名 (m_last_detected_oper_names)
     // 若完全相同则认为已到达尾页
-    auto formation_analyze_result = formation_analyzer.get_result();
     auto oper_name_view = formation_analyze_result | std::views::transform([&](auto oper) { return oper.name; });
     std::vector<std::string> detected_oper_names(oper_name_view.begin(), oper_name_view.end());
     const bool reach_last_column = (detected_oper_names == m_last_detected_oper_names);
     m_last_detected_oper_names = std::move(detected_oper_names);
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+        const auto known = [](const auto& oper) {
+            return formation_operator_name_known(oper.name);
+        };
+        if (std::ranges::none_of(formation_analyze_result, known)) {
+            m_scan_failed = true;
+            LogError << __FUNCTION__ << "No exact known operator name on the observed formation page";
+            return false;
+        }
+        // Candidates contain only exact known operator names. Training retains its unique-ID gate. Closure
+        // still retains raw selected unknown names so an extra card cannot be hidden.
+        if (read_training) {
+            std::unordered_set<std::string> warned;
+            std::erase_if(formation_analyze_result, [&](const auto& oper) {
+                if (known(oper)) {
+                    return false;
+                }
+                if (!reach_last_column && warned.insert(oper.name).second) {
+                    LogWarn << __FUNCTION__ << "Skipping formation OCR without an exact known operator name"
+                            << oper.name;
+                }
+                return true;
+            });
+        }
+    }
     if (!reach_last_column && read_training) {
         observe_preparation(frame, formation_analyze_result);
     }
@@ -479,6 +512,11 @@ bool asst::RoguelikeFormationTaskPlugin::analyze(bool read_training)
     auto unique_filter = std::views::filter([&](const auto& oper) {
         // TODO: 这里没考虑多个相同预备干员的情况，不过影响应该不大
         return !std::ranges::any_of(oper_list, [&](const auto& existing_oper) {
+            if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+                const auto identity = formation_operator_identity(oper.name);
+                return identity.empty() ? oper.name == existing_oper.name
+                                        : identity == formation_operator_identity(existing_oper.name);
+            }
             return oper.name == existing_oper.name;
         });
     });
@@ -514,6 +552,9 @@ bool asst::RoguelikeFormationTaskPlugin::select(RoguelikeFormationImageAnalyzer:
     }
     Log.info(__FUNCTION__, "select oper", oper.name, "on page", cur_page);
     if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+        if (!formation_operator_name_known(oper.name)) {
+            return false;
+        }
         RoguelikeFormationImageAnalyzer current(ctrler()->get_image());
         if (!current.analyze(
                 m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
@@ -574,6 +615,11 @@ void asst::RoguelikeFormationTaskPlugin::observe_preparation(
     std::vector<PreparationCardAnchor> cards;
     json::array unavailable;
     for (const auto& oper : operators) {
+        if (!formation_operator_name_known(oper.name)) {
+            m_config->status().opers.erase(oper.name);
+            unavailable.emplace_back(json::object { { "name", oper.name }, { "source", "unknown_operator_name" } });
+            continue;
+        }
         if (!formation_member_available(oper)) {
             m_config->status().opers.erase(oper.name);
             unavailable.emplace_back(
@@ -599,11 +645,32 @@ void asst::RoguelikeFormationTaskPlugin::observe_preparation(
     }
 }
 
+std::vector<std::string> asst::RoguelikeFormationTaskPlugin::formation_operator_identities(const std::string& name)
+{
+    auto identities = BattleData.get_ids(battle::Role::Unknown, name);
+    std::erase_if(identities, [](const auto& id) { return !id.starts_with("char_"); });
+    return identities;
+}
+
+bool asst::RoguelikeFormationTaskPlugin::formation_operator_name_known(const std::string& name)
+{
+    return !formation_operator_identities(name).empty();
+}
+
+std::string asst::RoguelikeFormationTaskPlugin::formation_operator_identity(const std::string& name)
+{
+    const auto identities = formation_operator_identities(name);
+    return identities.size() == 1 ? identities.front() : std::string {};
+}
+
 bool asst::RoguelikeFormationTaskPlugin::formation_member_available(
     const RoguelikeFormationImageAnalyzer::FormationOper& oper) const
 {
     if (m_config->get_theme() != RoguelikeTheme::BlackFlow) {
         return true;
+    }
+    if (!formation_operator_name_known(oper.name)) {
+        return false;
     }
     const auto encounter = m_task_ptr ? m_task_ptr->find_plugin<RoguelikeStageEncounterTaskPlugin>() : nullptr;
     return !oper.expedition_away && (!encounter || !encounter->blackflow_expedition_member_away(oper.name));

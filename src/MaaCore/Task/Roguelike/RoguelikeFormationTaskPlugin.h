@@ -29,6 +29,10 @@ protected:
         const;
     bool clear_and_reselect();
     bool analyze(bool read_training = true);
+    bool consume_formation_page(
+        const cv::Mat& frame,
+        std::vector<RoguelikeFormationImageAnalyzer::FormationOper> cards,
+        bool read_training);
     bool select(RoguelikeFormationImageAnalyzer::FormationOper oper);
     void swipe_to_first_page();
     bool scan_oper(bool read_training = true);
@@ -40,6 +44,9 @@ private:
     friend class RoguelikePreparedPrimaryTestAccess;
     friend class BlackFlowFormationCapacityTestAccess;
     friend class BlackFlowExpeditionFormationTestAccess;
+    static std::vector<std::string> formation_operator_identities(const std::string& name);
+    static bool formation_operator_name_known(const std::string& name);
+    static std::string formation_operator_identity(const std::string& name);
     bool formation_member_available(const RoguelikeFormationImageAnalyzer::FormationOper& oper) const;
     static std::optional<std::size_t> read_formation_capacity(const cv::Mat& frame);
     static bool append_formation_candidates(

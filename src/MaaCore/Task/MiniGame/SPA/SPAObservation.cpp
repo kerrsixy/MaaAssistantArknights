@@ -495,14 +495,15 @@ std::optional<std::string> asst::spa::operator_panel_identity(
 {
     std::optional<std::string> result;
     for (const auto& text : texts) {
+        const auto title = canonical_operator_panel_title(text.text);
         if (!std::isfinite(text.score) || text.score < .9 || text.x < 0 || text.x >= 40 || text.y < 175 ||
-            text.y > 215 || std::find(known_names.begin(), known_names.end(), text.text) == known_names.end()) {
+            text.y > 215 || std::find(known_names.begin(), known_names.end(), title) == known_names.end()) {
             continue;
         }
-        if (result && *result != text.text) {
+        if (result && *result != title) {
             return std::nullopt;
         }
-        result = text.text;
+        result = title;
     }
     if (result) {
         return result;
@@ -530,8 +531,10 @@ std::optional<std::string> asst::spa::operator_panel_identity(
             joined += fragment.text;
         }
     }
-    return std::find(known_names.begin(), known_names.end(), joined) != known_names.end() ? std::optional(joined)
-                                                                                          : std::nullopt;
+    const auto title = canonical_operator_panel_title(joined);
+    return std::find(known_names.begin(), known_names.end(), title) != known_names.end()
+               ? std::optional(std::string(title))
+               : std::nullopt;
 }
 
 bool asst::spa::operator_title_contains_rank_artifact(
@@ -1153,8 +1156,10 @@ bool asst::spa::settlement_text_verified(const PageObservation& observed)
             (!observed.result_joint && observed.result_difficulty_name == "极速模拟"));
 }
 
-asst::spa::PageObservation
-    asst::spa::observe_page(const std::vector<TextObservation>& texts, const std::vector<StrategyIdentity>& strategies)
+asst::spa::PageObservation asst::spa::observe_page(
+    const std::vector<TextObservation>& texts,
+    const std::vector<StrategyIdentity>& strategies,
+    std::optional<int> verified_wallet)
 {
     PageObservation result;
     std::string left;
@@ -1236,6 +1241,15 @@ asst::spa::PageObservation
                    (text.text == "当前多回合无操作，即将离开模拟" || text.text == "当前多回合无操作,即将离开模拟");
         })) {
         result.page = Page::JointIdleRemoval;
+        return result;
+    }
+    if (std::ranges::any_of(texts, [](const auto& text) {
+            return std::isfinite(text.score) && text.score >= .95 && text.x >= 340 && text.x < 480 && text.y >= 280 &&
+                   text.y < 345 &&
+                   (text.text == "检测到多次违规行为，将限制联合模拟的使用" ||
+                    text.text == "检测到多次违规行为,将限制联合模拟的使用");
+        })) {
+        result.page = Page::JointRestricted;
         return result;
     }
     if (has("登录认证已失效") || has("请重新登录")) {
@@ -1612,6 +1626,7 @@ asst::spa::PageObservation
         result.page = Page::Preparation;
         const auto shifted_round = shifted_numeric_round_badge(texts);
         result.round = shifted_round;
+        result.funds = verified_wallet;
         const auto assign_number = [&](std::optional<int>& target, const std::string& number) {
             if (number.empty() || number.size() > 3 ||
                 !std::all_of(number.begin(), number.end(), [](char c) { return c >= '0' && c <= '9'; })) {
@@ -1635,7 +1650,10 @@ asst::spa::PageObservation
             if (!shifted_round && item.x >= 480 && item.x <= 530 && item.y < 60) {
                 assign_number(result.round, text);
             }
-            if (item.x >= 1160 && item.x < 1235 && item.y >= 500 && item.y <= 555) {
+            // The right edge of the wallet ROI is x=1225. The adjacent art
+            // produced a persistent extra digit at x=1234 in official R7.
+            if (item.x >= 1160 && item.x < 1225 && item.y >= 500 && item.y <= 555 &&
+                (!verified_wallet || item.score >= .90)) {
                 assign_number(result.funds, text);
             }
             // Some pacts/operators expose free refresh charges as a small

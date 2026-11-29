@@ -94,6 +94,7 @@ private:
     int m_last_coin_equipment_reopened_round = -1;
     int m_last_economy_round = -1;
     int m_last_observed_automated_battle_round = -1;
+    int m_joint_field_recovery_round = -1;
     int m_joint_boss_spatial_probe_round = -1;
     int m_joint_boss_spatial_reviewed_round = -1;
     bool m_unreadable_joint_round_ready_issued = false;
@@ -136,6 +137,7 @@ private:
     int m_beacon_discovery_deferred_round = -1;
     int m_beacon_anchor_refresh_round = -1;
     bool handle_promotion_page(bool tactical_synthesis_reward = false, bool beacon_reward = false);
+    bool reconcile_capacity_blocked_promotion(const json::value& state);
     bool can_plan_beacon_exchange(int round) const;
     std::set<std::string> known_unequipped_operators() const;
     std::set<std::string> beacon_recipients_without_rejected_preview(int round) const;
@@ -255,6 +257,11 @@ private:
         const std::vector<spa::BoardCell>& range,
         double boss_skill_window_seconds) const;
     bool review_boss_opening_coverage(const json::value& state, const std::vector<std::string>& active_pacts);
+    bool recover_joint_field_positions(const json::value& state, bool boss_phase);
+    void apply_spatial_grid_snapshot(
+        const spa::SwapTaskPlugin& probe,
+        const std::map<std::string, int>& populations,
+        int round);
     void refresh_spatial_grid_snapshot(
         const json::value& state,
         bool require_fresh_projection,
@@ -286,12 +293,14 @@ private:
     std::map<int, int> m_spatial_reconciliation_attempts;
     bool m_dynamic_layout_observed = false;
     bool m_field_checkpoint_loaded = false;
+
     struct SpatialGridRefresh
     {
         int attempts = 0;
         bool facings_reviewed = false;
         bool boss_transition_probe_attempted = false;
     };
+
     std::map<std::string, SpatialGridRefresh> m_spatial_grid_refresh_attempts;
     std::string m_recent_bench_acquisition;
     std::optional<std::pair<int, std::string>> m_first_healer_recruit;
@@ -446,6 +455,8 @@ private:
 
     std::optional<PendingPromotionReward> m_pending_promotion_reward;
     std::string m_pending_promotion;
+    int m_promotion_bench_space_round = -1;
+    int m_promotion_bench_rescan_round = -1;
     std::map<std::string, std::vector<std::pair<int, int>>> m_pending_promoted_field_poses;
     bool m_bench_recount_pending = false;
     bool m_beacon_recount_pending = false;

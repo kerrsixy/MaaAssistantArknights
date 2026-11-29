@@ -203,6 +203,60 @@ int main(int argc, char** argv)
         verify_terrain_border_facing();
         return 0;
     }
+    if (argc == 4 && std::string_view(argv[1]) == "--joint-mirrored-boss-board") {
+        const auto clean = cv::imread(argv[2]), held = cv::imread(argv[3]);
+        assert(clean.size() == cv::Size(1280, 720) && held.size() == clean.size());
+        const auto bar = preparation_boss_health_bar(clean);
+        assert(bar && bar->x >= 88 && bar->width >= 100 && bar->width < 120);
+        const auto gate = right_home_gate_bounds(clean);
+        assert(gate && gate->x == 769);
+        const auto contacts = field_operator_contacts(clean);
+        // The gold V/Wild Mane-style badge lacks the I/II detector's vertical stroke.
+        assert(std::ranges::any_of(contacts, [](cv::Point point) {
+            return cv::norm(point - cv::Point(555, 432)) <= 8;
+        }));
+        const std::vector<cv::Point> field {
+            { 385, 360 }, { 650, 434 }, { 545, 360 }, { 555, 432 },
+            { 730, 436 }, { 642, 290 }, { 721, 357 }, { 560, 225 },
+        };
+        const auto result = register_occluded_mirrored_boss_board(clean, held, field, 0, false, "m12");
+        assert(result && result->board.map_id == "m12-mirror" && !result->board.legal_cells.empty());
+        assert(result->held_points.size() == 8);
+        const auto footprint = estimate_boss_opening_footprint(clean, *bar, result->board.grid_to_screen);
+        assert(footprint.size() == 15);
+        assert(!register_occluded_mirrored_boss_board(clean, held, field, 0, false, "m02"));
+        auto duplicate = field;
+        duplicate[3] = { 613, 309 };
+        assert(!register_occluded_mirrored_boss_board(clean, held, duplicate, 0, false, "m12"));
+        auto cropped_gate = clean.clone();
+        cropped_gate(*gate).setTo(cv::Scalar());
+        assert(!preparation_boss_health_bar(cropped_gate));
+        assert(!register_occluded_mirrored_boss_board(cropped_gate, held, field, 0, false, "m12"));
+        return 0;
+    }
+    if (argc == 3 && std::string_view(argv[1]) == "--joint-field-contacts") {
+        const auto frame = cv::imread(argv[2]);
+        assert(frame.size() == cv::Size(1280, 720));
+        const auto contacts = field_operator_contacts(frame);
+        // Official Risk R14, blue gate right and the boss on the left.
+        // These are panel contact anchors; input validation still needs a title and retreat control.
+        const std::array<cv::Point, 8> expected { { { 332, 225 },
+                                                    { 480, 290 },
+                                                    { 557, 290 },
+                                                    { 641, 360 },
+                                                    { 375, 435 },
+                                                    { 466, 435 },
+                                                    { 554, 435 },
+                                                    { 640, 435 } } };
+        assert(contacts.size() >= expected.size() && contacts.size() <= expected.size() + 3);
+        for (const auto& point : expected) {
+            assert(std::ranges::any_of(contacts, [&](const auto& hit) { return cv::norm(hit - point) <= 14; }));
+        }
+        const auto bar = preparation_boss_health_bar(frame);
+        assert(bar && bar->br().x < frame.cols / 2);
+        assert(field_operator_contacts(cv::Mat::zeros(frame.size(), frame.type())).empty());
+        return 0;
+    }
     if (argc == 3 &&
         (std::string_view(argv[1]) == "--m06-ordinary-resume" || std::string_view(argv[1]) == "--m06-boss-resume")) {
         const auto held = cv::imread(argv[2]);
@@ -1370,6 +1424,15 @@ int main(int argc, char** argv)
         reproject_preparation_board(m05_boss_held, m05_boss_held, greythroat_board.grid_to_screen, "m05", false);
     const auto boss_terrain =
         reproject_preparation_board(m05_boss_held, m05_boss_held, greythroat_board.grid_to_screen, "m05", false, true);
+    cv::Mat reflected_m05;
+    cv::flip(m05_boss_held, reflected_m05, 1);
+    const cv::Mat screen_reflection = (cv::Mat_<double>(3, 3) << -1, 0, 1279, 0, 1, 0, 0, 0, 1);
+    const cv::Mat grid_reflection = (cv::Mat_<double>(3, 3) << -1, 0, 10, 0, 1, 0, 0, 0, 1);
+    const cv::Mat reflected_grid = screen_reflection * greythroat_board.grid_to_screen * grid_reflection;
+    const auto reflected_terrain =
+        reproject_preparation_board(reflected_m05, reflected_m05, reflected_grid, "m05-mirror", false, true);
+    assert(reflected_terrain.verified && reflected_terrain.map_id == "m05-mirror");
+    assert(registered_green_cell_target(reflected_m05, reflected_terrain.grid_to_screen, { 2, 3 }, true, true, true));
     const auto boss_only_target = [&](const auto& board) {
         return registered_green_cell_target(
             m05_boss_held,

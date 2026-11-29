@@ -1,6 +1,7 @@
 #pragma once
 
 #include "MaaUtils/NoWarningCV.hpp"
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -43,7 +44,24 @@ BoardRegistration register_preparation_board(
     bool melee_only,
     const std::vector<cv::Point>& occupied = {},
     bool verified_boss_phase = false,
-    std::string_view verified_map_id = {});
+    std::string_view verified_map_id = {},
+    bool verified_left_boss_view = false);
+
+struct MirroredBossRegistration
+{
+    BoardRegistration board;
+    std::vector<cv::Point> held_points;
+};
+
+// An occluded held source may be recovered from the independently fitted
+// terrain only when the same mirrored board is proved in both views.
+std::optional<MirroredBossRegistration> register_occluded_mirrored_boss_board(
+    const cv::Mat& clean,
+    const cv::Mat& held,
+    const std::vector<cv::Point>& field,
+    size_t source,
+    bool melee_only,
+    std::string_view verified_map_id);
 
 // The caller supplies a previously verified same-map reference. This uses
 // a verified camera transform; it does not identify a new or changed map.

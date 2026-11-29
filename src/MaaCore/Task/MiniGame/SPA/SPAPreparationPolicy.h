@@ -416,6 +416,17 @@ private:
     bool m_used = false;
 };
 
+inline bool ordinary_promotion_receipt_matches(
+    std::optional<int> observed_round,
+    int expected_round,
+    std::optional<int> observed_funds,
+    int funds_before,
+    bool paid_quote_visible)
+{
+    return paid_quote_visible && observed_round == expected_round && funds_before >= 0 && observed_funds &&
+           *observed_funds >= funds_before;
+}
+
 bool promotion_reward_chain_observed(
     bool expected,
     bool selection_confirmed,
