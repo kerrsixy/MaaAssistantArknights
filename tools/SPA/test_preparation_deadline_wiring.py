@@ -451,6 +451,20 @@ class PreparationDeadlineWiringTests(unittest.TestCase):
         self.assertLess(confirmation.index("selected_identity_conflict"), confirmation.index("click(*confirm_rect)"))
         self.assertIn("own_turn_verified(*header)", confirmation[:confirmation.index("click(*confirm_rect)")])
 
+    def test_lower_strategy_viewport_recovers_before_returning_to_upper_candidates(self):
+        card_plugin = TASK.parents[1] / "MiniGame/SPA/SPAStrategyCardTaskPlugin.cpp"
+        code = card_plugin.read_text(encoding="utf-8")
+        start = code.index("const auto readable_viewport")
+        branch = code[start:code.index("viewport_rows.push_back(rows)", start)]
+        self.assertIn("!rows.empty() && (!sampled_from_bottom || page_scrollbar.has_value())", branch)
+        wait = branch.index("sleep(180)")
+        retry_frame = branch.index("image = ctrler()->get_image()", wait)
+        adjust = branch.index("scroll(false, true)", retry_frame)
+        adjusted_frame = branch.index("image = ctrler()->get_image()", adjust)
+        self.assertLess(adjusted_frame, branch.index("if (!readable_viewport())"))
+        self.assertIn("std::chrono::seconds(3) < deadline", branch[:adjust])
+        self.assertIn("debug/SPA/strategy_lower_viewport", branch)
+
     def test_strategy_portrait_hint_cannot_prevent_first_page_identity_probe(self):
         card_plugin = TASK.parents[1] / "MiniGame/SPA/SPAStrategyCardTaskPlugin.cpp"
         code = card_plugin.read_text(encoding="utf-8")

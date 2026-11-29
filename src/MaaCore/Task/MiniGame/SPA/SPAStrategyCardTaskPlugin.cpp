@@ -631,23 +631,49 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
         json::array card_evidence;
         cv::Mat last_marker;
         bool sampled_from_bottom = false;
+        int lower_viewport_recoveries = 0;
         bool general_candidate_seen = false;
         bool faction_candidate_seen = false;
         const int max_viewports = m_prefer_unclaimed ? 7 : requested_search_fell_back ? 3 : 4;
         for (int page = 0; page < max_viewports && !need_exit(); ++page) {
             image = ctrler()->get_image();
-            const auto page_scrollbar = opening_strategy_scrollbar_center(image, details_open);
-            // All candidates from a bottom-first scan need a bookmark. The
-            // upper-page scrolling fallback cannot restore their positions.
-            if (sampled_from_bottom && !page_scrollbar) {
-                break;
-            }
-            const auto marker = viewport_marker(image);
-            if (!last_marker.empty() && cv::norm(marker, last_marker, cv::NORM_L1) / (marker.total() * 3) < 3) {
-                break;
-            }
+            auto page_scrollbar = opening_strategy_scrollbar_center(image, details_open);
             auto rows = opening_strategy_rows(image, edge, details_open);
-            if (page > 0 && rows.empty()) {
+            const auto is_new_viewport = [&] {
+                const auto marker = viewport_marker(image);
+                return last_marker.empty() || cv::norm(marker, last_marker, cv::NORM_L1) / (marker.total() * 3) >= 3;
+            };
+            const auto readable_viewport = [&] {
+                return is_new_viewport() &&
+                       (page == 0 || (!rows.empty() && (!sampled_from_bottom || page_scrollbar.has_value())));
+            };
+            if (sampled_from_bottom && !readable_viewport() &&
+                std::chrono::steady_clock::now() + std::chrono::seconds(3) < deadline) {
+                // The scrollbar can settle before the grid underneath it.
+                if (!sleep(180)) {
+                    return false;
+                }
+                image = ctrler()->get_image();
+                page_scrollbar = opening_strategy_scrollbar_center(image, details_open);
+                rows = opening_strategy_rows(image, edge, details_open);
+                if (!readable_viewport() && !faction_candidate_seen &&
+                    std::chrono::steady_clock::now() + std::chrono::seconds(3) < deadline) {
+                    // At the exact end of the list the remaining tiles can
+                    // be clipped. Move toward the nearest complete lower rows.
+                    ++lower_viewport_recoveries;
+                    if (!scroll(false, true)) {
+                        return false;
+                    }
+                    image = ctrler()->get_image();
+                    page_scrollbar = opening_strategy_scrollbar_center(image, details_open);
+                    rows = opening_strategy_rows(image, edge, details_open);
+                }
+            }
+            if (sampled_from_bottom && !faction_candidate_seen) {
+                save_evidence(image, utils::path("debug/SPA/strategy_lower_viewport"), false);
+            }
+            // A candidate needs a stable grid and a restorable bookmark.
+            if (!readable_viewport()) {
                 break;
             }
             if (rows.size() > 4) {
@@ -898,6 +924,7 @@ bool asst::spa::StrategyCardTaskPlugin::_run()
                            { "identified_slots", candidates.size() },
                            { "scanned_viewports", viewport_rows.size() },
                            { "lower_viewport_sample_requested", sampled_from_bottom },
+                           { "lower_viewport_recoveries", lower_viewport_recoveries },
                            { "general_strategy_observed", general_candidate_seen },
                            { "faction_strategy_observed", faction_candidate_seen },
                            { "selected_viewport", selected_viewport },
