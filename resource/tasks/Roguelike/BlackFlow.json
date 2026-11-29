@@ -452,9 +452,18 @@
     "BlackFlow@Roguelike@CurrentHomeTerminalClick": {
         "baseTask": "BlackFlow@Roguelike@AccountHomeTerminal",
         "requiredPage": "BlackFlow@Roguelike@AccountHomeOperator",
+        "excludedPages": ["BlackFlow@Roguelike@HomeCurrencyExchangeModal"],
         "action": "ClickSelf",
+        "rectMove": [0, 100, 0, 0],
         "postDelay": 1500,
         "next": []
+    },
+    "BlackFlow@Roguelike@HomeCurrencyExchangeModal": {
+        "algorithm": "OcrDetect",
+        "text": ["合成玉"],
+        "fullMatch": false,
+        "roi": [650, 400, 630, 240],
+        "action": "DoNothing"
     },
     "BlackFlow@Roguelike@AccountDailySupply": {
         "baseTask": "BlackFlow@Roguelike@BeginRecovery_DailySupply",
