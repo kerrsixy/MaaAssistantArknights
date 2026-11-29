@@ -146,6 +146,7 @@ protected:
     };
 
     void begin_stage_with_prepared_primary();
+    bool bind_prepared_skill_to_battle_stage(bool resuming);
     std::vector<DeployPlanInfo> build_prepared_authored_candidates(bool& waiting);
     void prioritize_prepared_authored(std::vector<DeployPlanInfo>& candidates);
     bool deployment_hard_requirements_met(
@@ -357,6 +358,9 @@ protected:
     bool m_soul_selection_owned = false;
     std::optional<blackflow::PreparedComponentBatch> m_pending_prepared_primary;
     std::optional<blackflow::PreparedComponentBatch> m_active_prepared_primary;
+    // Only actual battle entry binds preparation without a preview title.
+    // This does not grant formation or primary-output comparison eligibility.
+    std::optional<std::string> m_prepared_skill_battle_stage;
     bool m_prepared_cost_observed = false;
     std::shared_ptr<blackflow::BlackFlowSession> m_preparation_session;
     std::optional<blackflow::FormationRoleProposal> m_formation_role_proposal;
