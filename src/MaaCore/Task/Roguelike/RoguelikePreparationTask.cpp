@@ -5,6 +5,7 @@
 #include "Config/Roguelike/BlackFlow/BlackFlowAccountTraining.h"
 #include "Config/Roguelike/RoguelikeCopilotConfig.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
+#include "Config/TaskData.h"
 
 #include <algorithm>
 #include <cmath>
@@ -18,6 +19,106 @@
 #include "RoguelikeOperEvidence.h"
 #include "Utils/Logger.hpp"
 #include "Utils/WorkingDir.hpp"
+#include "Vision/Roguelike/RoguelikeSkillSelectionImageAnalyzer.h"
+
+namespace asst::selected_training_refresh_detail
+{
+std::optional<std::vector<std::string>>
+    missing_training(const RoguelikeStatus& status, const std::vector<std::pair<std::string, int>>& requested)
+{
+    if (status.run_id.empty() || requested.empty()) {
+        return std::nullopt;
+    }
+    std::unordered_set<std::string> unique;
+    std::vector<std::string> missing;
+    for (const auto& [name, slot] : requested) {
+        const auto current = status.opers.find(name);
+        if (name.empty() || slot < 1 || slot > 3 || !unique.emplace(name).second || current == status.opers.end()) {
+            return std::nullopt;
+        }
+        const auto& prepared = current->second.preparation;
+        if (prepared.operator_id.empty() || prepared.operator_id != RoguelikeTraining.unique_identity(name) ||
+            prepared.selected_skill != slot || prepared.training_sequence == 0 ||
+            prepared.selection_sequence < prepared.training_sequence) {
+            return std::nullopt;
+        }
+        if (prepared.displayed_skill_levels[slot - 1] < 1) {
+            missing.push_back(name);
+        }
+    }
+    return missing;
+}
+}
+
+bool asst::selected_preparation_training_refresh_needed(
+    const RoguelikeStatus& status,
+    const std::vector<std::pair<std::string, int>>& requested)
+{
+    const auto missing = selected_training_refresh_detail::missing_training(status, requested);
+    return missing && !missing->empty();
+}
+
+std::optional<std::vector<asst::PreparationOperatorObservation>> asst::refresh_selected_preparation_training(
+    RoguelikeStatus& status,
+    const cv::Mat& frame,
+    const std::vector<std::pair<std::string, int>>& requested,
+    json::array& commit_receipts)
+{
+    commit_receipts = {};
+    const auto missing = selected_training_refresh_detail::missing_training(status, requested);
+    if (!missing || !RoguelikePreparationAnalyzer::skill_page_visible(frame)) {
+        return std::nullopt;
+    }
+    RoguelikeSkillSelectionImageAnalyzer names(frame);
+    if (!names.analyze()) {
+        return std::nullopt;
+    }
+    const auto move = Task.get("RoguelikeSkillSelectionMove1")->rect_move;
+    const auto size = Task.get("BlackFlowPreparationSkillAnchor")->rect_move;
+    std::vector<PreparationCardAnchor> cards;
+    for (const auto& [name, skills] : names.get_result()) {
+        if (!skills.empty()) {
+            cards.push_back({ name, skills.front().move({ -move.x, -move.y, size.width, size.height }) });
+        }
+    }
+    RoguelikePreparationAnalyzer reader(frame);
+    auto selection = reader.analyze(cards, PreparationPage::Skills, PreparationReadMode::SelectionOnly);
+    std::vector<PreparationCardAnchor> targets;
+    for (const auto& [name, slot] : requested) {
+        const auto observed = std::ranges::find(selection, name, &PreparationOperatorObservation::name);
+        if (observed == selection.end() || !observed->anchor_verified ||
+            observed->operator_id != status.opers.at(name).preparation.operator_id ||
+            observed->selected_skill != slot) {
+            return std::nullopt;
+        }
+        if (std::ranges::find(*missing, name) != missing->end()) {
+            targets.push_back({ name, observed->flag });
+        }
+    }
+    if (!targets.empty()) {
+        const auto full = reader.analyze(targets, PreparationPage::Skills, PreparationReadMode::Full);
+        if (full.size() != targets.size()) {
+            return std::nullopt;
+        }
+        for (const auto& observed : full) {
+            const auto current = status.opers.find(observed.name);
+            const auto desired =
+                std::ranges::find_if(requested, [&](const auto& entry) { return entry.first == observed.name; });
+            if (current == status.opers.end() || desired == requested.end() || !observed.anchor_verified ||
+                !observed.training_observed || observed.operator_id != current->second.preparation.operator_id ||
+                observed.elite != current->second.elite || observed.level != current->second.level ||
+                observed.selected_skill != desired->second) {
+                return std::nullopt;
+            }
+        }
+        auto receipt = commit_preparation_observations(status, frame, full, PreparationPage::Skills);
+        receipt["selected_unknown_training_refresh"] = true;
+        receipt["same_frame_selection_confirmation_follows"] = true;
+        commit_receipts.emplace_back(std::move(receipt));
+    }
+    commit_receipts.emplace_back(commit_preparation_observations(status, frame, selection, PreparationPage::Skills));
+    return selection;
+}
 
 json::value asst::commit_preparation_observations(
     RoguelikeStatus& status,

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <utility>
+
 #include "BlackFlow/BlackFlowRecruitmentDuty.h"
 #include "RoguelikeConfig.h"
 #include "Vision/Roguelike/RoguelikePreparationAnalyzer.h"
@@ -129,6 +131,16 @@ json::value commit_preparation_observations(
     const cv::Mat& frame,
     const std::vector<PreparationOperatorObservation>& observations,
     PreparationPage page);
+
+bool selected_preparation_training_refresh_needed(
+    const RoguelikeStatus& status,
+    const std::vector<std::pair<std::string, int>>& requested);
+
+std::optional<std::vector<PreparationOperatorObservation>> refresh_selected_preparation_training(
+    RoguelikeStatus& status,
+    const cv::Mat& frame,
+    const std::vector<std::pair<std::string, int>>& requested,
+    json::array& commit_receipts);
 
 int choose_preparation_skill(
     int preferred,

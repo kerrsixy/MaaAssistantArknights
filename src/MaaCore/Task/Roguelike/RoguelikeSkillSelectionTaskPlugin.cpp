@@ -285,6 +285,45 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::run_blackflow_preparation()
     if (retried) {
         observations = observe(ctrler()->get_image(), PreparationReadMode::SelectionOnly);
     }
+    std::vector<std::pair<std::string, int>> selected_requests;
+    for (const auto& choice : choices) {
+        if (choice.requested > 0 && selected(choice.name) == choice.requested) {
+            selected_requests.emplace_back(choice.name, choice.requested);
+        }
+    }
+    if (selected_preparation_training_refresh_needed(m_config->status(), selected_requests)) {
+        if (need_exit()) {
+            return false;
+        }
+        // One bounded capture; all no-input identity, selected-rank and commit
+        // logic is shared with the offline producer contract.
+        json::array refreshed_receipts;
+        const auto refreshed = refresh_selected_preparation_training(
+            m_config->status(),
+            ctrler()->get_image(),
+            selected_requests,
+            refreshed_receipts);
+        if (!refreshed) {
+            auto receipt = basic_info_with_what("BlackFlowSelectedTrainingRefresh");
+            receipt["details"] = json::object {
+                { "qualified", false },           { "reason", "same_frame_selected_training_unqualified" },
+                { "full_commit_applied", false }, { "selection_retained_from_prior_observation", true },
+                { "rank_filled", false },
+            };
+            callback(AsstMsg::SubTaskExtraInfo, receipt);
+        }
+        else {
+            observations = *refreshed;
+            for (auto& details : refreshed_receipts) {
+                auto receipt = basic_info_with_what("BlackFlowPreparationObserved");
+                receipt["details"] = std::move(details);
+                callback(AsstMsg::SubTaskExtraInfo, receipt);
+            }
+            if (const auto encounter = m_task_ptr->find_plugin<RoguelikeStageEncounterTaskPlugin>()) {
+                encounter->observe_blackflow_expedition_returns();
+            }
+        }
+    }
     bool complete = true;
     json::array decisions;
     for (const auto& choice : choices) {
