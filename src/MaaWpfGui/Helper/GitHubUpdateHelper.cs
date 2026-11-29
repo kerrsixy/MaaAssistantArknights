@@ -246,8 +246,10 @@ public static class GitHubUpdateHelper
     }
 
     private static bool IsUpdateRepository(string owner, string repository) =>
-        owner.Equals("MaaAssistantArknights", StringComparison.OrdinalIgnoreCase) &&
-        (repository.Equals("MaaAssistantArknights", StringComparison.OrdinalIgnoreCase) || repository.Equals("MaaRelease", StringComparison.OrdinalIgnoreCase));
+        ForkUpdateChannel.InstalledTag is not null
+            ? ForkUpdateChannel.IsForkRepository(owner, repository)
+            : owner.Equals("MaaAssistantArknights", StringComparison.OrdinalIgnoreCase) &&
+              (repository.Equals("MaaAssistantArknights", StringComparison.OrdinalIgnoreCase) || repository.Equals("MaaRelease", StringComparison.OrdinalIgnoreCase));
 
     private static bool IsReleaseAssetApiUrl(Uri uri, string? repository = null)
     {

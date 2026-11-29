@@ -564,7 +564,9 @@ public class VersionUpdateSettingsUserControlModel : PropertyChangedBase
             return;
         }
 
-        if (SettingsViewModel.VersionUpdateSettings.UpdateSource == UpdateSource.MirrorChyan && string.IsNullOrEmpty(SettingsViewModel.VersionUpdateSettings.MirrorChyanCdk))
+        if (ForkUpdateChannel.InstalledTag is null &&
+            SettingsViewModel.VersionUpdateSettings.UpdateSource == UpdateSource.MirrorChyan &&
+            string.IsNullOrEmpty(SettingsViewModel.VersionUpdateSettings.MirrorChyanCdk))
         {
             ToastNotification.ShowDirect(LocalizationHelper.GetString("Settings.Update.MirrorChyan.SelectedButNoCdk"));
             return;
@@ -606,6 +608,12 @@ public class VersionUpdateSettingsUserControlModel : PropertyChangedBase
     [UsedImplicitly]
     public async Task ManualUpdateResource()
     {
+        if (ForkUpdateChannel.InstalledTag is not null)
+        {
+            await ManualUpdate();
+            return;
+        }
+
         if (IsCheckingForUpdates)
         {
             return;

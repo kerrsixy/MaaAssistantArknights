@@ -579,7 +579,9 @@ public partial class VersionUpdateDialogViewModel : Screen
 
             if (!IsDebugVersion())
             {
-                if (SettingsViewModel.VersionUpdateSettings.UpdateSource == UpdateSource.MirrorChyan && string.IsNullOrEmpty(SettingsViewModel.VersionUpdateSettings.MirrorChyanCdk))
+                if (ForkUpdateChannel.InstalledTag is null &&
+                    SettingsViewModel.VersionUpdateSettings.UpdateSource == UpdateSource.MirrorChyan &&
+                    string.IsNullOrEmpty(SettingsViewModel.VersionUpdateSettings.MirrorChyanCdk))
                 {
                     _ = Task.Run(() =>
                         MessageBoxHelper.Show(
@@ -827,7 +829,9 @@ public partial class VersionUpdateDialogViewModel : Screen
             return CheckUpdateRetT.NoNeedToUpdate;
         }
 
-        string? url = await GetGitHubAssetDownloadUrlAsync(_assetsObject, request);
+        string? url = ForkUpdateChannel.InstalledTag is null
+            ? await GetGitHubAssetDownloadUrlAsync(_assetsObject, request)
+            : GitHubUpdateHelper.GetBrowserDownloadUrl(_assetsObject);
         if (string.IsNullOrEmpty(url))
         {
             url = GitHubUpdateHelper.GetBrowserDownloadUrl(_assetsObject);
@@ -1127,7 +1131,7 @@ public partial class VersionUpdateDialogViewModel : Screen
 
         var githubRequest = source == UpdateSource.GitHub ? request : null;
         MirrorChyanRepairPackage? mirrorChyanPackage = null;
-        if (source == UpdateSource.MirrorChyan && request is { } mirrorRequest)
+        if (ForkUpdateChannel.InstalledTag is null && source == UpdateSource.MirrorChyan && request is { } mirrorRequest)
         {
             mirrorChyanPackage = await ResolveMirrorChyanRepairPackageAsync(mirrorRequest);
         }
@@ -1320,7 +1324,13 @@ public partial class VersionUpdateDialogViewModel : Screen
 
             JObject? release;
             string? latestVersion;
-            if (request is { } check)
+            if (ForkUpdateChannel.InstalledTag is not null)
+            {
+                request = null;
+                release = await ForkUpdateChannel.GetLatestReleaseAsync().ConfigureAwait(false);
+                latestVersion = release?.Value<string>("tag_name");
+            }
+            else if (request is { } check)
             {
                 (release, _) = await GitHubUpdateHelper.GetLatestReleaseAsync(check, versionType).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -1354,7 +1364,14 @@ public partial class VersionUpdateDialogViewModel : Screen
                 return null;
             }
 
-            string packageName = $"MAA-{latestVersion}-win-{(IsArm ? "arm64" : "x64")}.zip";
+            var architecture = IsArm ? "arm64" : "x64";
+            string? packageName = ForkUpdateChannel.InstalledTag is null
+                ? $"MAA-{latestVersion}-win-{architecture}.zip"
+                : ForkUpdateChannel.GetFullPackageName(latestVersion, architecture);
+            if (packageName is null)
+            {
+                return null;
+            }
             foreach (var asset in assets)
             {
                 if (!string.Equals(asset["name"]?.ToString(), packageName, StringComparison.OrdinalIgnoreCase) ||
@@ -1460,6 +1477,12 @@ public partial class VersionUpdateDialogViewModel : Screen
     private async Task<(CheckUpdateRetT Ret, AppUpdateSource? Source)> CheckUpdate()
     {
         _githubUpdateRequest = null;
+
+        if (ForkUpdateChannel.InstalledTag is not null)
+        {
+            var release = await ForkUpdateChannel.GetLatestReleaseAsync();
+            return (ReadReleaseDetails(release, release?.Value<string>("tag_name")), AppUpdateSource.GitHub);
+        }
 
         // 调试版不检查更新
         if (IsDebugVersion())
@@ -1597,8 +1620,13 @@ public partial class VersionUpdateDialogViewModel : Screen
 
         JObject? fullPackage = null;
 
-        var curVersionLower = _curVersion.ToLower();
-        var latestVersionLower = _latestVersion.ToLower();
+        var curVersionLower = _curVersion.ToLowerInvariant();
+        var latestVersionLower = _latestVersion.ToLowerInvariant();
+        var architecture = IsArm ? "arm64" : "x64";
+        var forkTag = ForkUpdateChannel.InstalledTag;
+        var expectedFullPackage = forkTag is null
+            ? $"maa-{latestVersionLower}-win-{architecture}.zip"
+            : ForkUpdateChannel.GetFullPackageName(_latestVersion, architecture)?.ToLowerInvariant();
         foreach (var curAssets in assets)
         {
             string? name = curAssets["name"]?.ToString().ToLower();
@@ -1607,12 +1635,12 @@ public partial class VersionUpdateDialogViewModel : Screen
                 continue;
             }
 
-            if (name == $"maa-{latestVersionLower}-win-{(IsArm ? "arm64" : "x64")}.zip")
+            if (name == expectedFullPackage)
             {
                 fullPackage = curAssets as JObject;
             }
 
-            if (name == $"maacomponent-ota-{curVersionLower}_{latestVersionLower}-win-{(IsArm ? "arm64" : "x64")}.zip")
+            if (forkTag is null && name == $"maacomponent-ota-{curVersionLower}_{latestVersionLower}-win-{architecture}.zip")
             {
                 _assetsObject = curAssets as JObject;
                 break;
@@ -1731,6 +1759,11 @@ public partial class VersionUpdateDialogViewModel : Screen
 
     private bool NeedToUpdate(string latestVersion)
     {
+        if (ForkUpdateChannel.InstalledTag is { } forkTag)
+        {
+            return ForkUpdateChannel.IsNewerRelease(forkTag, latestVersion);
+        }
+
         if (IsDebugVersion())
         {
             return false;

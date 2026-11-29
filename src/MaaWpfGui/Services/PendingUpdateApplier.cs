@@ -311,7 +311,14 @@ internal static partial class PendingUpdateApplier
                 return new(PendingUpdateApplyResult.StatusKind.InvalidPackage, FailureReason: ex.Message);
             }
 
-            if (!PendingUpdateManifest.HasOtaMetadata(context.ExtractDir))
+            bool hasOtaMetadata = PendingUpdateManifest.HasOtaMetadata(context.ExtractDir);
+            if (ForkUpdateChannel.InstalledTag is not null &&
+                (hasOtaMetadata || ForkUpdateChannel.ReadReleaseTag(context.ExtractDir) is null))
+            {
+                throw new InvalidDataException("This fork requires a full package from its own release channel.");
+            }
+
+            if (!hasOtaMetadata)
             {
                 keepExtractDirectory = true;
                 string[] fullPackageMoveEntries = GetFullPackageMoveEntries(context.ExtractDir);

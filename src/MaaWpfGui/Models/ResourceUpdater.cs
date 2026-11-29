@@ -282,6 +282,11 @@ public static class ResourceUpdater
     /// </list></returns>
     public static async Task<CheckUpdateRetT> CheckAndDownloadResourceUpdate()
     {
+        if (ForkUpdateChannel.InstalledTag is not null)
+        {
+            return CheckUpdateRetT.NoNeedToUpdate;
+        }
+
         try
         {
             SettingsViewModel.VersionUpdateSettings.IsCheckingForUpdates = true;
