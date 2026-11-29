@@ -1,4 +1,5 @@
 #include "BlackFlowPolicy.h"
+#include "BlackFlowReserveReleaseProof.h"
 #include "BlackFlowSoftReward.h"
 
 #include <algorithm>
@@ -735,7 +736,15 @@ PolicyDecision PolicyExecutor::choose(
             const auto* route_after = route_value == nullptr ? nullptr : std::get_if<std::int64_t>(route_value);
             const auto after = route_after == nullptr ? resources.read_after(reserve.resource, run, candidate->move)
                                                       : std::optional<std::int64_t>(*route_after);
-            if (!after.has_value() || *after < reserve.minimum) {
+            const auto* release_value = candidate->facts.find(route_reserve_release_fact_key(reserve.id));
+            const auto* release_proof = release_value == nullptr ? nullptr : std::get_if<bool>(release_value);
+            const auto* complete_value = candidate->facts.find("route.resources.complete");
+            const auto* complete = complete_value == nullptr ? nullptr : std::get_if<bool>(complete_value);
+            const auto immediate_after = resources.read_after(reserve.resource, run, candidate->move);
+            const bool future_release = resources.is_movement_resource(reserve.resource) && complete && *complete &&
+                                        release_proof && *release_proof && route_after && *route_after >= 0 &&
+                                        immediate_after && *immediate_after >= reserve.minimum;
+            if ((!after.has_value() || *after < reserve.minimum) && !future_release) {
                 dropped.emplace_back(candidate);
             }
             else {

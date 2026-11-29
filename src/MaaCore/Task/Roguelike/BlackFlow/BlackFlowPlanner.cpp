@@ -1,5 +1,6 @@
 #include "BlackFlowPlanner.h"
 
+#include "BlackFlowReserveReleaseProof.h"
 #include "BlackFlowSafetyValue.h"
 #include "BlackFlowSoftReward.h"
 
@@ -2062,6 +2063,7 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         RouteMetric worst_metric;
         int worst_intermediate_interactions = 0;
         std::unordered_map<std::string, std::int64_t> route_resources_after;
+        std::unordered_map<std::string, bool> route_spend_releases;
         bool complete_route_resources = true;
         RouteReserveRequirements reserve_requirements { resources, {} };
         const FactStore reserve_facts = request.facts->overlay(candidate.facts);
@@ -2117,6 +2119,18 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
                         auto [position, inserted] = route_resources_after.emplace(reserve.resource, *value);
                         if (!inserted) {
                             position->second = std::min(position->second, *value);
+                        }
+                        const bool released = route_last_spend_released(
+                            resources,
+                            reserve,
+                            *request.map,
+                            *request.run,
+                            terminal_run,
+                            route.steps,
+                            true);
+                        auto [proof, first] = route_spend_releases.emplace(reserve.id, released);
+                        if (!first) {
+                            proof->second = proof->second && released;
                         }
                     }
                 }
@@ -2178,6 +2192,11 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         if (complete_route_resources) {
             for (const auto& [resource, value] : route_resources_after) {
                 candidate.facts.set(ResourceRegistry::route_resource_fact_key(resource), value);
+            }
+            for (const auto& [reserve, released] : route_spend_releases) {
+                if (released) {
+                    candidate.facts.set(route_reserve_release_fact_key(reserve), true);
+                }
             }
         }
         candidate.development_score = 0;
