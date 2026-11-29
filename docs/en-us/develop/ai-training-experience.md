@@ -1637,3 +1637,13 @@ R18f completed two full shelf scans, two purchases and a same-task map acknowled
 Three real frames put the complete footer at x=88, outside the old x=100 containment region. Extend only its left boundary to 70 while retaining right boundary 640. Exact unique current-run identity, confidence, same-frame confirmation and departure receipts remain mandatory. Using the unchanged complete 333-object Debug cohort, the old resource failed 3 of 55 checks and the candidate passed 55/0 across nine EW, Sinting and Thinking frames plus foreign-member, duplicate-member and blank negatives. No device input or LNK4098; object hashes unchanged. Live dispatch, promoted return and N10 remain unverified.
 
 Turning Glory Expedition EW at (4,3) upward changes coverage, not bombardment exposure. Current reference describes camouflage-ignoring radius-two physical area damage at the moving boss position; a tank cannot redirect every blast. Its multiplier differs from the pinned November 1 data, so no N10 damage is synthesized. Checkpoint-line geometry is not an observed engine trajectory. The historical lower EW layout still needs upper-cannon handling, healer-first occupancy and skill-gap validation; neither layout has live safety proof.
+
+## 2026-11-29: Historical lower EW and medic-first candidate
+
+Glory now authors blocker (5,5) Up, normal healer (4,3) Down before EW (4,5) Up. The healer must actually cover both allies; placing it first avoids a soul occupying that tile. Thinking has automatic skills disabled for this normal-healing duty. Missing, cooling or unqualified healers create no fictitious budget reservation. Missing healing, late soul occupancy and E1 EW remain risky fallbacks.
+
+The independent candidate passed 37 native checks of parsing, real terrain, hard gates, collector and unaffordable consumer waits, with no controller input or survival proof. The initial 36/1 test incorrectly expected the collector to erase occupied rows; its evidence remains, and the revised check exercises the actual deployment occupancy gate. Lower EW covers the lower cannon, both chefs and centre, but not the upper cannon directly. Medic-first costs another healer card and may delay damage. Both positions retain partial bombardment exposure; checkpoint lines are not measured engine paths.
+
+The old 32-case fixture is a fixed-layout compatibility regression, not new product-layout validation. The footer product completed full builds, load checks and 155/0. This new resource still needs actual-owner verification, a frozen build and live testing. No stable release was published.
+
+The same 37 checks also passed against the actual owner autopilot directory, with a separately recorded resource SHA and no private layout override.
