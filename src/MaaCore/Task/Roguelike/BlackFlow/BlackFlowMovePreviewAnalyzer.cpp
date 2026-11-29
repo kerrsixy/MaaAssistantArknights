@@ -57,7 +57,8 @@ bool recognize_move_preview_identity(const cv::Mat& image, MovePreview& preview,
     preview.stage_title.clear();
     preview.occupation.reset();
     preview.identity_revealed = *kind != NodeType::HideInvisible && *kind != NodeType::HideBattle;
-    if (*kind == NodeType::BattleNormal || *kind == NodeType::BattleElite || *kind == NodeType::BattleSavage) {
+    if (*kind == NodeType::BattleNormal || *kind == NodeType::BattleElite || *kind == NodeType::BattleSavage ||
+        *kind == NodeType::BattleBoss) {
         for (const auto& row : *rows) {
             if (row.score >= 0.95 && row.rect.y >= category_y + 12) {
                 preview.stage_title = row.text;

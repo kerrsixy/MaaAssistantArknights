@@ -145,6 +145,11 @@ bool asst::RoguelikeFormationTaskPlugin::_run()
             battle->invalidate_prepared_primary();
         }
     }
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+        // A successful first-page selection does not prove that later members
+        // or stage duties were considered. Use the complete, verified roster.
+        return clear_and_reselect();
+    }
     const auto frame = ctrler()->get_image();
     RoguelikeFormationImageAnalyzer formation_analyzer(frame);
     if (!formation_analyzer.analyze(

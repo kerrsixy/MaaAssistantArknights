@@ -557,7 +557,6 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
         return false;
     }
     m_homes_status.resize(m_homes.size());
-    bind_prepared_skill_to_battle_stage(!resume_stage.empty());
 
     auto cb_info = basic_info_with_what("StageInfo");
     auto& details = cb_info["details"];
@@ -714,7 +713,6 @@ void asst::RoguelikeBattleTaskPlugin::invalidate_prepared_primary()
 {
     m_pending_prepared_primary.reset();
     m_active_prepared_primary.reset();
-    m_prepared_skill_battle_stage.reset();
     m_formation_role_proposal.reset();
 }
 
@@ -810,19 +808,6 @@ void asst::RoguelikeBattleTaskPlugin::begin_stage_with_prepared_primary()
                        m_config->account_uid())) {
         m_active_prepared_primary = std::move(pending);
     }
-}
-
-bool asst::RoguelikeBattleTaskPlugin::bind_prepared_skill_to_battle_stage(bool resuming)
-{
-    m_prepared_skill_battle_stage.reset();
-    // Called after exact stage OCR/Tile.find, geometry and home validation.
-    // A resume override cannot replace a fresh battle entry or preparation.
-    if (resuming || m_stage_name.empty() || m_normal_tile_info.empty() || m_side_tile_info.empty() || m_homes.empty() ||
-        !prepared_primary_current()) {
-        return false;
-    }
-    m_prepared_skill_battle_stage = m_stage_name;
-    return true;
 }
 
 bool asst::RoguelikeBattleTaskPlugin::prepared_primary_current() const
@@ -1249,7 +1234,7 @@ bool asst::RoguelikeBattleTaskPlugin::deployment_hard_requirements_met(
         // This is a current selection lease, independent of any physical DPS model.
         // The pending batch is consumed once at stage entry and cleared on reset.
         if (plan.required_selected_skill < 1 || plan.required_selected_skill > 3 || !prepared_primary_current() ||
-            (!m_active_prepared_primary->stage && m_prepared_skill_battle_stage != m_stage_name)) {
+            !m_active_prepared_primary->stage) {
             return false;
         }
         const auto observed = m_config->status().opers.find(oper.name);
