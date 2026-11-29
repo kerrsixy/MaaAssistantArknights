@@ -29,6 +29,7 @@ public:
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
     void reset_in_run_variables() override;
     void observe_blackflow_expedition_returns();
+    bool blackflow_expedition_member_away(std::string_view name) const;
 
     void set_blackflow_session(std::shared_ptr<blackflow::BlackFlowSession> session)
     {
@@ -44,6 +45,8 @@ protected:
     int hp(const cv::Mat& image) const;
 
 private:
+    friend class BlackFlowExpeditionFormationTestAccess;
+
     // 一次选择所需的全部配置，由事件默认配置或命中的策略规则生成。
     struct SelectionPlan
     {

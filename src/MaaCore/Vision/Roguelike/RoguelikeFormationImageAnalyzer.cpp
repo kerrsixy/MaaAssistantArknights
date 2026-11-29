@@ -1,10 +1,13 @@
 #include "RoguelikeFormationImageAnalyzer.h"
 
+#include <algorithm>
+
 #include "MaaUtils/NoWarningCV.hpp"
 
 #include "Config/TaskData.h"
 #include "Utils/Logger.hpp"
 #include "Vision/MultiMatcher.h"
+#include "Vision/OCRer.h"
 #include "Vision/TemplDetOCRer.h"
 
 bool asst::RoguelikeFormationImageAnalyzer::analyze()
@@ -32,6 +35,27 @@ bool asst::RoguelikeFormationImageAnalyzer::analyze(const std::string& ocr_task_
         oper.rect = res.flag_rect;
         oper.selected = selected_analyze(res.flag_rect);
         oper.name = res.text;
+        if (ocr_task_name == "BlackFlow@RoguelikeFormationOcr") {
+            const auto task = Task.get<OcrTaskInfo>("BlackFlowFormationExpeditionAway");
+            if (!task) {
+                return false;
+            }
+            const auto roi = res.flag_rect.move(task->rect_move);
+            if (!roi.empty() && roi.x >= 0 && roi.y >= 0 && roi.x + roi.width <= m_image.cols &&
+                roi.y + roi.height <= m_image.rows) {
+                OCRer away(m_image);
+                away.set_task_info(task);
+                away.set_roi(roi);
+                if (const auto observed = away.analyze()) {
+                    for (const auto& hit : *observed) {
+                        if (hit.text == "探查中") {
+                            oper.expedition_away_score = std::max(oper.expedition_away_score, hit.score);
+                            oper.expedition_away = oper.expedition_away_score >= 0.95;
+                        }
+                    }
+                }
+            }
+        }
 
 #ifdef ASST_DEBUG
         if (oper.selected) {

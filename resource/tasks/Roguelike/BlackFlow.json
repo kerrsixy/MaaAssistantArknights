@@ -4492,6 +4492,15 @@
         "exceededNext": [],
         "next": ["BlackFlow@Roguelike@FormationConfirm"]
     },
+    "BlackFlowFormationExpeditionAway": {
+        "algorithm": "OcrDetect",
+        "action": "DoNothing",
+        "text": ["探查中"],
+        "fullMatch": true,
+        "roi": [0, 0, 1280, 720],
+        "rectMove": [220, 30, 100, 35],
+        "Doc": "Same-card positive expedition-unavailability evidence only. Exact text and a native score of at least .95 are required; grey pixels or missing OCR are not away evidence. Used by the BlackFlow formation analyzer without running task actions."
+    },
     "BlackFlow@RoguelikeFormationOcr": {
         "baseTask": "RoguelikeFormationOcr",
         "roi": [205, 83, 140, 23],

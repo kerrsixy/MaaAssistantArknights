@@ -319,6 +319,18 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_blackflow_expedition_member
     return false;
 }
 
+bool asst::RoguelikeStageEncounterTaskPlugin::blackflow_expedition_member_away(std::string_view name) const
+{
+    if (m_config->get_theme() != RoguelikeTheme::BlackFlow || name.empty()) {
+        return false;
+    }
+    const auto floor = m_blackflow_session ? m_blackflow_session->current_floor() : std::nullopt;
+    const auto& run = m_config->status().run_id;
+    return !run.empty() && std::ranges::any_of(m_expedition_returns, [&](const PendingExpeditionReturn& pending) {
+        return pending.run_id == run && pending.name == name && (!floor || *floor <= pending.floor);
+    });
+}
+
 void asst::RoguelikeStageEncounterTaskPlugin::observe_blackflow_expedition_returns()
 {
     if (!m_blackflow_session || m_config->get_theme() != RoguelikeTheme::BlackFlow) {

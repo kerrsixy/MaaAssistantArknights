@@ -39,6 +39,8 @@ protected:
 private:
     friend class RoguelikePreparedPrimaryTestAccess;
     friend class BlackFlowFormationCapacityTestAccess;
+    friend class BlackFlowExpeditionFormationTestAccess;
+    bool formation_member_available(const RoguelikeFormationImageAnalyzer::FormationOper& oper) const;
     static std::optional<std::size_t> read_formation_capacity(const cv::Mat& frame);
     static bool append_formation_candidates(
         std::vector<RoguelikeFormationImageAnalyzer::FormationOper>& selected,

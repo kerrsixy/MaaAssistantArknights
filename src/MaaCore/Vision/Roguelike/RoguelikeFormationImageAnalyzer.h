@@ -12,6 +12,8 @@ public:
         bool selected = false;
         std::string name;
         int page = 0;
+        bool expedition_away = false;
+        double expedition_away_score = -1.0;
         // TODO
     };
 

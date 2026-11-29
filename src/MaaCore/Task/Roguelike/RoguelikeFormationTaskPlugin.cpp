@@ -239,8 +239,14 @@ bool asst::RoguelikeFormationTaskPlugin::clear_and_reselect()
         }
     }
     max_page = cur_page;
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow && std::ranges::any_of(oper_list, [&](const auto& oper) {
+            return oper.selected && !formation_member_available(oper);
+        })) {
+        LogError << __FUNCTION__ << "Unavailable expedition member was observed selected";
+        return false;
+    }
     std::erase_if(oper_list, [&](const auto& oper) {
-        return RoguelikeRecruit.is_oper_excluded(m_config->get_theme(), oper.name);
+        return RoguelikeRecruit.is_oper_excluded(m_config->get_theme(), oper.name) || !formation_member_available(oper);
     });
 
     const auto all_operators = oper_list;
@@ -519,6 +525,9 @@ bool asst::RoguelikeFormationTaskPlugin::select(RoguelikeFormationImageAnalyzer:
             return false;
         }
         const auto target = std::ranges::find_if(cards, [&](const auto& x) { return x.name == oper.name; });
+        if (!formation_member_available(*target)) {
+            return false;
+        }
         if (!target->selected) {
             ctrler()->click(target->rect);
             m_selection_input_issued = true;
@@ -563,7 +572,19 @@ void asst::RoguelikeFormationTaskPlugin::observe_preparation(
     }
     const auto relative = Task.get("BlackFlowPreparationFormationAnchor")->rect_move;
     std::vector<PreparationCardAnchor> cards;
+    json::array unavailable;
     for (const auto& oper : operators) {
+        if (!formation_member_available(oper)) {
+            m_config->status().opers.erase(oper.name);
+            unavailable.emplace_back(
+                json::object {
+                    { "name", oper.name },
+                    { "source",
+                      oper.expedition_away ? "same_card_exact_exploring_text" : "current_run_departure_ledger" },
+                    { "away_text_score", oper.expedition_away_score },
+                });
+            continue;
+        }
         cards.push_back({ oper.name, oper.rect.move(relative) });
     }
     RoguelikePreparationAnalyzer analyzer(frame);
@@ -571,8 +592,19 @@ void asst::RoguelikeFormationTaskPlugin::observe_preparation(
     auto receipt = basic_info_with_what("BlackFlowPreparationObserved");
     receipt["details"] =
         commit_preparation_observations(m_config->status(), frame, observations, PreparationPage::Formation);
+    receipt["details"]["expedition_unavailable_members"] = std::move(unavailable);
     callback(AsstMsg::SubTaskExtraInfo, receipt);
     if (const auto encounter = m_task_ptr->find_plugin<RoguelikeStageEncounterTaskPlugin>()) {
         encounter->observe_blackflow_expedition_returns();
     }
+}
+
+bool asst::RoguelikeFormationTaskPlugin::formation_member_available(
+    const RoguelikeFormationImageAnalyzer::FormationOper& oper) const
+{
+    if (m_config->get_theme() != RoguelikeTheme::BlackFlow) {
+        return true;
+    }
+    const auto encounter = m_task_ptr ? m_task_ptr->find_plugin<RoguelikeStageEncounterTaskPlugin>() : nullptr;
+    return !oper.expedition_away && (!encounter || !encounter->blackflow_expedition_member_away(oper.name));
 }
