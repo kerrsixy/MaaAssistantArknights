@@ -101,9 +101,18 @@ bool asst::RoguelikeStageEncounterTaskPlugin::_run()
         set_blackflow_result(BlackFlowRecoveryFailedTask);
     }
 
+    const bool expedition_return = theme == RoguelikeTheme::BlackFlow && m_expedition_force_rest;
+    if (expedition_return) {
+        event_names = { "未涉足之树" };
+    }
     const std::string themed_ocr_task = theme + "@Roguelike@StageEncounterOcr";
     const auto event_name_task_ptr =
-        Task.get(themed_ocr_task) != nullptr ? Task.get(themed_ocr_task) : Task.get("Roguelike@StageEncounterOcr");
+        expedition_return ? Task.get("BlackFlow@Roguelike@ExpeditionReturnTreeTitle")
+                          : (Task.get(themed_ocr_task) != nullptr ? Task.get(themed_ocr_task)
+                                                                  : Task.get("Roguelike@StageEncounterOcr"));
+    if (!event_name_task_ptr) {
+        return false;
+    }
     sleep(event_name_task_ptr->pre_delay);
 
     if (need_exit()) {

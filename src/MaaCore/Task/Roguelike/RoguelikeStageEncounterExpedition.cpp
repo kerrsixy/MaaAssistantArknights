@@ -253,7 +253,7 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_blackflow_expedition_member
         auto process = dynamic_cast<ProcessTask*>(m_task_ptr);
         if (!process || !process->override_next(
                             "BlackFlow@Roguelike@ExpeditionSelect",
-                            { "BlackFlow@Roguelike@StageEncounterJudgeOption" })) {
+                            { "BlackFlow@Roguelike@ExpeditionReturnEventReady" })) {
             m_task_ptr->set_enable(false);
             return false;
         }

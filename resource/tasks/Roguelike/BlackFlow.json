@@ -4563,5 +4563,26 @@
         "maxTimes": 1,
         "postDelay": 800,
         "next": ["BlackFlowAccountIdentity@SelfProfilePage"]
+    },
+    "BlackFlow@Roguelike@ExpeditionReturnTreeTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["未涉足之树"],
+        "roi": [0, 450, 550, 85],
+        "fullMatch": true,
+        "action": "DoNothing"
+    },
+    "BlackFlow@Roguelike@ExpeditionReturnRestOption": {
+        "algorithm": "OcrDetect",
+        "text": ["休息"],
+        "roi": [800, 450, 480, 150],
+        "fullMatch": true,
+        "action": "DoNothing"
+    },
+    "BlackFlow@Roguelike@ExpeditionReturnEventReady": {
+        "baseTask": "BlackFlow@Roguelike@ExpeditionReturnTreeTitle",
+        "requiredPage": "BlackFlow@Roguelike@ExpeditionReturnRestOption",
+        "action": "DoNothing",
+        "next": ["BlackFlow@Roguelike@StageEncounterJudgeOption"],
+        "onErrorNext": ["BlackFlow@Roguelike@RecoveryFailed"]
     }
 }
