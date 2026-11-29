@@ -70,7 +70,7 @@ std::optional<std::vector<asst::PreparationOperatorObservation>> asst::refresh_s
         return std::nullopt;
     }
     RoguelikeSkillSelectionImageAnalyzer names(frame);
-    if (!names.analyze()) {
+    if (!names.analyze("BlackFlowPreparationStableSkillFlag")) {
         return std::nullopt;
     }
     const auto move = Task.get("RoguelikeSkillSelectionMove1")->rect_move;

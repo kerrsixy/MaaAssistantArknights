@@ -9,11 +9,32 @@
 #include "Vision/Matcher.h"
 #include "Vision/MultiMatcher.h"
 #include "Vision/RegionOCRer.h"
+#include "Vision/Roguelike/RoguelikePreparationAnalyzer.h"
 
 bool asst::RoguelikeSkillSelectionImageAnalyzer::analyze()
 {
+    return analyze("RoguelikeSkillSelectionFlag");
+}
+
+bool asst::RoguelikeSkillSelectionImageAnalyzer::analyze(const std::string& flag_task_name)
+{
+    m_result.clear();
+    m_team_full = false;
+    const auto task = Task.get<MatchTaskInfo>(flag_task_name);
+    if (!task) {
+        return false;
+    }
+    const bool blackflow = flag_task_name == "BlackFlowPreparationStableSkillFlag";
+    Rect canonical_move;
+    if (blackflow) {
+        const auto stable = Task.get<MatchTaskInfo>("BlackFlowPreparationStableCard");
+        if (!stable || stable->rect_move.empty() || !RoguelikePreparationAnalyzer::skill_page_visible(m_image)) {
+            return false;
+        }
+        canonical_move = stable->rect_move;
+    }
     MultiMatcher flag_analyzer(m_image);
-    flag_analyzer.set_task_info("RoguelikeSkillSelectionFlag");
+    flag_analyzer.set_task_info(task);
 
     if (!flag_analyzer.analyze()) {
         return false;
@@ -30,8 +51,15 @@ bool asst::RoguelikeSkillSelectionImageAnalyzer::analyze()
 
     int unknown_index = 0;
     for (const auto& flag : flags) {
-        std::string name = name_analyze(flag.rect);
-        auto skills = skill_analyze(flag.rect);
+        if (blackflow && !Rect(0, 0, m_image.cols, m_image.rows).include(flag.rect.move(canonical_move))) {
+            continue;
+        }
+        const auto origin = task->rect_move.empty() ? flag.rect : flag.rect.move(task->rect_move);
+        if (!Rect(0, 0, m_image.cols, m_image.rows).include(origin)) {
+            continue;
+        }
+        std::string name = name_analyze(origin);
+        auto skills = skill_analyze(origin);
         if (skills.empty()) {
             continue;
         }

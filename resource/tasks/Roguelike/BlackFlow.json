@@ -4201,6 +4201,27 @@
         "postDelay": 400,
         "next": ["BlackFlow@Roguelike@StageTraderLeave"]
     },
+    "BlackFlowPreparationStableCard": {
+        "algorithm": "MatchTemplate",
+        "template": "BlackFlowPreparationStableCard.png",
+        "templThreshold": 0.9,
+        "maskRange": [1, 255],
+        "method": "RGBCount",
+        "colorScales": [[0, 80]],
+        "colorWithClose": false,
+        "nmsDistance": 53,
+        "roi": [0, 0, 1280, 720],
+        "rectMove": [-324, -94, 307, 107],
+        "action": "DoNothing",
+        "Doc": "Shared static card boundary, not the animated level ring. Exact measured crop origin maps back to the original Formation card. Threshold .9 and old canonical NMS radius53 remain; dark-color overlap vetoes pale empty slots."
+    },
+    "BlackFlowPreparationStableSkillFlag": {
+        "baseTask": "BlackFlowPreparationStableCard",
+        "template": "BlackFlowPreparationStableCard.png",
+        "rectMove": [-326, -17, 63, 34],
+        "roi": [326, 17, 954, 699],
+        "Doc": "Same static boundary mapped to the existing SkillFlag origin. Actual simultaneous full-card/SkillFlag pairs give(-2,+77); this adds that transform to StableCard(-324,-94). Default other-theme analyzer still uses RoguelikeSkillSelectionFlag."
+    },
     "BlackFlowPreparationSkillAnchor": {
         "rectMove": [0, 0, 63, 34],
         "baseTask": "RoguelikeSkillSelectionFlag",

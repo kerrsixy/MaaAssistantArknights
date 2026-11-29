@@ -13,6 +13,7 @@ public:
     virtual ~RoguelikeSkillSelectionImageAnalyzer() override = default;
 
     bool analyze();
+    bool analyze(const std::string& flag_task_name);
 
     const auto& get_result() const noexcept { return m_result; }
 

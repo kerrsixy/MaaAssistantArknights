@@ -5,6 +5,7 @@
 #include <optional>
 
 #include "Config/TaskData.h"
+#include "Config/TemplResource.h"
 #include "MaaUtils/NoWarningCV.hpp"
 #include "Vision/Matcher.h"
 #include "Vision/RegionOCRer.h"
@@ -171,9 +172,20 @@ std::vector<asst::PreparationOperatorObservation> asst::RoguelikePreparationAnal
         if (card.name.empty() || !preparation::inside(m_image, card.flag)) {
             continue;
         }
+        const auto stable = Task.get<MatchTaskInfo>("BlackFlowPreparationStableSkillFlag");
+        if (!stable || stable->templ_names.size() != 1 || stable->rect_move.empty()) {
+            observations.push_back(std::move(observation));
+            continue;
+        }
+        const auto& templ = TemplResource::get_instance().get_templ(stable->templ_names.front());
+        const auto roi = card.flag.move({ -stable->rect_move.x, -stable->rect_move.y, templ.cols, templ.rows });
+        if (!preparation::inside(m_image, roi)) {
+            observations.push_back(std::move(observation));
+            continue;
+        }
         Matcher flag(m_image);
-        flag.set_task_info("RoguelikeSkillSelectionFlag");
-        flag.set_roi(card.flag);
+        flag.set_task_info(stable);
+        flag.set_roi(roi);
         observation.anchor_verified = flag.analyze().has_value();
         if (!observation.anchor_verified) {
             observations.push_back(std::move(observation));

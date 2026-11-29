@@ -116,7 +116,7 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::run_blackflow_preparation()
         image = ctrler()->get_image();
     }
     RoguelikeSkillSelectionImageAnalyzer names(image);
-    if (!names.analyze()) {
+    if (!names.analyze("BlackFlowPreparationStableSkillFlag")) {
         return interrupt_before_battle("preparation_names_unreadable");
     }
     const auto move = Task.get("RoguelikeSkillSelectionMove1")->rect_move;
@@ -162,7 +162,8 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::run_blackflow_preparation()
     if (!conflicting_names.empty()) {
         const auto fresh = ctrler()->get_image();
         RoguelikeSkillSelectionImageAnalyzer fresh_names(fresh);
-        bool resolved = RoguelikePreparationAnalyzer::skill_page_visible(fresh) && fresh_names.analyze();
+        bool resolved = RoguelikePreparationAnalyzer::skill_page_visible(fresh) &&
+                        fresh_names.analyze("BlackFlowPreparationStableSkillFlag");
         if (resolved) {
             skill_rects = fresh_names.get_result();
             team_full = fresh_names.get_team_full();
@@ -260,7 +261,7 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::run_blackflow_preparation()
                 continue;
             }
             RoguelikeSkillSelectionImageAnalyzer retry_names(retry_frame);
-            if (!retry_names.analyze()) {
+            if (!retry_names.analyze("BlackFlowPreparationStableSkillFlag")) {
                 choice.retry_failure = "card_identities_unreadable";
                 continue;
             }
