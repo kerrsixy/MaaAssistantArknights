@@ -184,14 +184,16 @@ bool BlackFlowLifecycleTaskPlugin::verify(AsstMsg msg, const json::value& detail
     }
 
     const std::string task = details.get("details", "task", "");
-    if (m_saved_resume_only && msg == AsstMsg::SubTaskCompleted &&
+    if (m_saved_resume_only && !m_exploration_started && msg == AsstMsg::SubTaskCompleted &&
         (task == "BlackFlow@Roguelike@ResumeSavedMap" || task == "BlackFlow@Roguelike@ResumeSavedPreparation" ||
-         task == "BlackFlow@Roguelike@ResumeSavedRecruit" || task == "BlackFlow@Roguelike@ResumeFloorIntro")) {
+         task == "BlackFlow@Roguelike@ResumeSavedRecruit" || task == "BlackFlow@Roguelike@ResumeFloorIntro" ||
+         task == "BlackFlow@Roguelike@BeginRecovery_Victory")) {
         const auto result = details.find<json::object>("details");
         const auto rectangle =
             result ? json::value(*result).get("result", json::object {}).find<json::array>("rect") : std::nullopt;
         const auto required_page = details.get("details", "required_page", "");
         const bool floor_intro = task == "BlackFlow@Roguelike@ResumeFloorIntro";
+        const bool victory_page = task == "BlackFlow@Roguelike@BeginRecovery_Victory";
         if (details.get("details", "algorithm", "") != (floor_intro ? "OcrDetect" : "MatchTemplate") || !rectangle ||
             rectangle->size() != 4 || !(*rectangle)[2].is_number() || !(*rectangle)[3].is_number() ||
             (*rectangle)[2].as_integer() <= 0 || (*rectangle)[3].as_integer() <= 0 ||
@@ -200,7 +202,8 @@ bool BlackFlowLifecycleTaskPlugin::verify(AsstMsg msg, const json::value& detail
             (task == "BlackFlow@Roguelike@ResumeSavedPreparation" &&
              required_page != "BlackFlow@Roguelike@FormationCapacity") ||
             (task == "BlackFlow@Roguelike@ResumeSavedRecruit" &&
-             required_page != "BlackFlow@Roguelike@VoucherStashRecruitmentPage")) {
+             required_page != "BlackFlow@Roguelike@VoucherStashRecruitmentPage") ||
+            (victory_page && required_page != "BlackFlow@Roguelike@BattleSuccessPage")) {
             return false;
         }
         m_pending = PendingWork::AdoptSavedExploration;

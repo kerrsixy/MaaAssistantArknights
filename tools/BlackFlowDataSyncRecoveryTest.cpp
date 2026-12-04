@@ -14,6 +14,28 @@ namespace asst::blackflow
 class BlackFlowActiveRecovery151TestAccess
 {
 public:
+    static bool adopts_verified_saved_victory(BlackFlowLifecycleTaskPlugin& plugin)
+    {
+        using Work = BlackFlowLifecycleTaskPlugin::PendingWork;
+        plugin.m_saved_resume_only = true;
+        auto result = json::value(
+            json::object {
+                { "subtask", "ProcessTask" },
+                { "details",
+                  json::object {
+                      { "task", "BlackFlow@Roguelike@BeginRecovery_Victory" },
+                      { "algorithm", "MatchTemplate" },
+                      { "result", json::object { { "rect", json::array { 20, 30, 30, 30 } } } },
+                  } },
+            });
+        const auto completed = AsstMsg::SubTaskCompleted;
+        const bool rejected_without_page = !plugin.verify(completed, result);
+        result["details"]["required_page"] = "BlackFlow@Roguelike@BattleSuccessPage";
+        const bool adopted = plugin.verify(completed, result) && plugin.m_pending == Work::AdoptSavedExploration;
+        plugin.m_saved_resume_only = false;
+        return rejected_without_page && adopted;
+    }
+
     static bool handles_reward_to_map(BlackFlowLifecycleTaskPlugin& plugin)
     {
         using Work = BlackFlowLifecycleTaskPlugin::PendingWork;
