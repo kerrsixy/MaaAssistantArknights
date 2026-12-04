@@ -17,8 +17,7 @@ ROTATION_RECORD = "evidence-rotation.json"
 LEGACY_QUIET_SECONDS = 120
 ACTIVE_QUIET_SECONDS = 90
 MIN_LOG_ARCHIVE_SIZE = 1024 * 1024
-# These are repeated diagnostic images. Result pages, explicit battle observations,
-# native logs, callback receipts, and account caches are kept outside this list.
+# Only repeated diagnostic images are eligible for deletion. Logs and receipts can be archived losslessly.
 ROUTINE_IMAGE_DIRS = (
     "debug/battle",
     "debug/blackflow/recruitment",
@@ -213,19 +212,19 @@ def prune_run(run, target_bytes, *, cutoff):
     return count
 
 
-def _archive_native_logs(run):
-    """Archive completed native trace files in place after a lossless check."""
+def _archive_large_logs(run):
+    """Archive completed traces and callback receipts after a lossless check."""
     if (run / ".keep-evidence").exists():
         return False
     changed = False
-    for name in ("asst.log.bak", "asst.log"):
-        source = run / "debug" / name
+    for relative in ("debug/asst.log.bak", "debug/asst.log", "callbacks.jsonl"):
+        source = run / relative
         if not _within_plain_run(run, source):
             continue
         original = _regular_file(source)
         if original is None or original.st_size < MIN_LOG_ARCHIVE_SIZE:
             continue
-        archive = source.with_name(f"{name}.gz")
+        archive = source.with_name(f"{source.name}.gz")
         if archive.exists() or shutil.disk_usage(run).free <= original.st_size * 2:
             continue
         temporary = None
@@ -262,6 +261,7 @@ def _archive_native_logs(run):
                 original.st_size,
             ):
                 continue
+            os.utime(temporary, ns=(original.st_atime_ns, original.st_mtime_ns))
             # Link only into a new name. Another rotator may already own it.
             os.link(temporary, archive)
             source.unlink()
@@ -288,7 +288,7 @@ def rotate_completed(root, target_bytes, *, exclude=None):
         if finished is not None:
             complete.append((finished, run))
     for _, run in sorted(complete):
-        if _archive_native_logs(run):
+        if _archive_large_logs(run):
             size = managed_bytes(root)
         if size > target_bytes and prune_run(run, size - target_bytes, cutoff=now):
             # A shared inode may still occupy space through another run's link.

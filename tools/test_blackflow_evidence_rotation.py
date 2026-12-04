@@ -118,6 +118,23 @@ class EvidenceRotationTests(unittest.TestCase):
         self.assertTrue((run / "callbacks.jsonl").exists())
         self.assertEqual(list(run.rglob(".asst-compress-*")), [])
 
+    def test_large_callback_receipts_are_archived_only_after_completion(self):
+        completed = self.make_run("completed", 500)
+        raw = self.write(completed, "callbacks.jsonl", size=2 * 1024 * 1024)
+        evidence = raw.read_bytes()
+        source_timestamp = raw.stat().st_mtime_ns
+        screenshot = self.write(completed, "terminal_observations/result.png")
+        active = self.make_run("active")
+        active_callbacks = self.write(active, "callbacks.jsonl", size=2 * 1024 * 1024)
+        rotate_completed(self.root, 0)
+        archive = raw.with_name("callbacks.jsonl.gz")
+        self.assertFalse(raw.exists())
+        self.assertEqual(archive.stat().st_mtime_ns, source_timestamp)
+        with gzip.open(archive, "rb") as decoded:
+            self.assertEqual(decoded.read(), evidence)
+        self.assertTrue(screenshot.exists())
+        self.assertTrue(active_callbacks.exists())
+
     def test_active_rotation_leaves_recent_writes_intact(self):
         run = self.make_run("current")
         old = self.add_frames(run, count=6)

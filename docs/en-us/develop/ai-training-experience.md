@@ -1779,6 +1779,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - Starting a live sample reclaimed about 330 MiB in the existing validation directory. Selected stages retain up to three candidate battle-result frames per event with a separate budget from ending capture. Checking the actual frame and settlement is still required. If protected evidence fills the budget, the runner stops additional writes.
 - Serial regression batches now sample only ｢光荣远征｣ and ｢永无安宁｣ by default, at four-second intervals and up to 70 attempts per battle. Final settlement evidence has its own budget. The batch report records account verification without copying the ID from local evidence.
 - Identical cached images share one file and retain individual receipts. A completed loss generated 48 final images with five distinct contents, about 26 MiB of redundancy. Loading callbacks keep metadata only. The settlement display and native settlement each retain capture capacity.
+- Large callback receipts from completed runs are also archived with verified, lossless gzip compression. A live-directory rotation created eight callback archives and reclaimed about 30 MiB total. The active run and prior result screenshots were preserved.
 
 ## B-server recovery after post-battle data sync
 
