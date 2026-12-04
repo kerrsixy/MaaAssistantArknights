@@ -22,11 +22,9 @@ class ObservationFixture:
         self.recorder = BattleObservationRecorder(self.root, 2, 3)
         self.calls = 0
 
-    def snapshot(self, name):
+    def cached_image(self):
         self.calls += 1
-        path = self.root / name
-        path.write_bytes(b"same cached image")
-        return path
+        return b"same cached image"
 
     def rows(self):
         path = self.recorder.directory / "observations.jsonl"
@@ -39,7 +37,7 @@ class ObservationFixture:
 
 class ObservationTests(ObservationFixture, unittest.TestCase):
     def test_no_callback_io_and_no_capture_before_stage(self):
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.recorder.callback(20_003, event())
         self.assertEqual(self.calls, 0)
         self.assertEqual(list(self.recorder.directory.iterdir()), [])
@@ -47,12 +45,14 @@ class ObservationTests(ObservationFixture, unittest.TestCase):
     def test_sampling_is_bounded_and_duplicate_frames_do_not_prove_motion(self):
         self.recorder.callback(20_003, event())
         for now in (0, 1, 2, 3, 4, 5, 100):
-            self.recorder.poll(self.snapshot, now)
+            self.recorder.poll(self.cached_image, now)
         rows = self.rows()
         self.assertEqual(self.calls, 3)
         self.assertEqual(
             [row["distinct_cached_frame"] for row in rows], [True, False, False]
         )
+        self.assertEqual(len(list(self.recorder.directory.glob("*.png"))), 1)
+        self.assertEqual({row["path"] for row in rows}, {rows[0]["path"]})
         self.assertTrue(
             all(
                 row["classification"] == "unknown"
@@ -66,36 +66,36 @@ class ObservationTests(ObservationFixture, unittest.TestCase):
             self.root / "filtered", 2, 3, stages=["光荣远征"]
         )
         self.recorder.callback(20_003, event())
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.assertEqual(self.calls, 0)
         self.recorder.callback(20_003, event(name="光荣远征"))
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         self.assertEqual(self.calls, 1)
         self.assertEqual(self.rows()[0]["stage"], "光荣远征")
 
     def test_same_stage_new_battle_does_not_inherit_hash_or_label(self):
         self.recorder.callback(20_003, event())
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.recorder.callback(
             20_003, event()
         )  # Duplicate metadata, not another encounter.
-        self.recorder.poll(self.snapshot, 2)
+        self.recorder.poll(self.cached_image, 2)
         self.recorder.callback(20_002, event())
         self.recorder.callback(20_003, event())
-        self.recorder.poll(self.snapshot, 3)
+        self.recorder.poll(self.cached_image, 3)
         self.assertEqual([row["battle"] for row in self.rows()], [1, 1, 2])
         self.assertTrue(self.rows()[-1]["distinct_cached_frame"])
 
     def test_capture_crossing_boundary_is_not_attributed_as_confirmed(self):
         self.recorder.callback(20_003, event())
 
-        def racing_snapshot(name):
+        def racing_snapshot():
             self.recorder.callback(20_003, event("RoguelikeCombatEnd"))
-            return self.snapshot(name)
+            return self.cached_image()
 
         self.recorder.poll(racing_snapshot, 0)
         self.assertFalse(self.rows()[0]["battle_attribution_confirmed"])
-        self.recorder.poll(self.snapshot, 2)
+        self.recorder.poll(self.cached_image, 2)
         self.assertEqual(self.calls, 1)
 
     def test_empty_terminal_and_malformed_payloads_cannot_keep_sampling(self):
@@ -103,13 +103,13 @@ class ObservationTests(ObservationFixture, unittest.TestCase):
         self.recorder.callback(3, "")
         for payload in ("", "[]", '{"details":[]}'):
             self.recorder.callback(20_003, payload)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.assertEqual(self.calls, 0)
 
     def test_failed_snapshots_are_bounded_and_do_not_escape_into_actor(self):
         self.recorder.callback(20_003, event())
 
-        def fail(_name):
+        def fail():
             raise OSError("camera unavailable")
 
         for now in (0, 2, 4, 6):
@@ -175,7 +175,7 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
         self.recorder.callback(20_003, json.dumps(stage), now=0)
         self.recorder.callback(20_001, terminal_event("MissionCompletedFlag"), now=1)
         for now in (1, 1.3, 1.6, 1.9, 2.2):
-            self.recorder.poll(self.snapshot, now)
+            self.recorder.poll(self.cached_image, now)
         result_rows = self.terminal_rows()
         self.assertEqual(len(result_rows), 3)
         self.assertTrue(
@@ -188,8 +188,20 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
             )
         )
         self.recorder.callback(20_001, terminal_event("GamePass"), now=3)
-        self.recorder.poll(self.snapshot, 3)
-        self.assertEqual(self.terminal_rows()[-1]["kind"], "ending_ui_candidate")
+        self.recorder.poll(self.cached_image, 3)
+        terminal_rows = self.terminal_rows()
+        self.assertEqual(terminal_rows[-1]["kind"], "ending_ui_candidate")
+        self.assertEqual(
+            {row["path"] for row in terminal_rows}, {terminal_rows[0]["path"]}
+        )
+        self.assertEqual(len(list(self.recorder.terminal_directory.glob("*.png"))), 1)
+        self.recorder.poll(lambda: b"new terminal scene", 3.25)
+        last = self.terminal_rows()[-1]
+        self.assertTrue(last["distinct_cached_frame"])
+        self.assertEqual(
+            (self.recorder.terminal_directory.parent / last["path"]).read_bytes(),
+            b"new terminal scene",
+        )
 
     def test_unselected_battle_neither_captures_nor_schedules_busy_poll(self):
         self.recorder = BattleObservationRecorder(
@@ -199,7 +211,7 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
         stage.update(uuid="official-test", taskid=2)
         self.recorder.callback(20_003, json.dumps(stage), now=0)
         self.recorder.callback(20_001, terminal_event("MissionFailedFlag"), now=1)
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         self.assertEqual(self.terminal_rows(), [])
         with mock.patch.object(self.recorder._wake, "wait") as wait:
             self.recorder.wait_for_due(timeout=0.5)
@@ -214,9 +226,9 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
 
     def test_names_and_native_success_are_candidates_not_clear_proof(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.recorder.callback(20_003, settlement_event(True), now=1)
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         rows = self.terminal_rows()
         self.assertEqual(
             [x["kind"] for x in rows],
@@ -242,7 +254,7 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
         fixture = json.loads(path.read_text(encoding="utf-8"))
         for i, event in enumerate(fixture):
             self.recorder.callback(event["msg"], event["details"], now=i * 0.1)
-            self.recorder.poll(lambda _name: None, i * 0.1)
+            self.recorder.poll(lambda: None, i * 0.1)
         rows = self.terminal_rows("events.jsonl")
         native = [x for x in rows if x["kind"] == "native_settlement_candidate"]
         self.assertEqual(len(native), 1)
@@ -254,17 +266,17 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
     def test_duplicate_callbacks_do_not_restart_window_or_grow_events(self):
         raw = terminal_event()
         self.recorder.callback(20_001, raw, now=0)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.recorder.callback(20_002, raw, now=7)
-        self.recorder.poll(self.snapshot, 9)
+        self.recorder.poll(self.cached_image, 9)
         self.assertEqual(self.calls, 1)
         self.assertEqual(len(self.terminal_rows("events.jsonl")), 1)
 
     def test_duplicate_cached_frames_across_windows_are_not_fresh(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.recorder.callback(20_001, terminal_event("GamePassTheEndConfirm"), now=1)
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         self.assertEqual(
             [x["distinct_cached_frame"] for x in self.terminal_rows()], [True, False]
         )
@@ -278,11 +290,11 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
     def test_missing_images_and_exceptions_are_bounded(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
         for i in range(30):
-            self.recorder.poll(lambda _name: None, i * 0.25)
+            self.recorder.poll(lambda: None, i * 0.25)
         self.assertEqual(len(self.terminal_rows()), self.recorder.TERMINAL_BURST_LIMIT)
         self.recorder.callback(20_001, terminal_event(page="second"), now=8)
 
-        def fail(_name):
+        def fail():
             raise OSError("cached image unavailable")
 
         self.recorder.poll(fail, 8)
@@ -294,11 +306,37 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
             at = window * 4
             self.recorder.callback(20_001, terminal_event(page=str(window)), now=at)
             for i in range(self.recorder.TERMINAL_BURST_LIMIT):
-                self.recorder.poll(self.snapshot, at + i * 0.25)
+                self.recorder.poll(self.cached_image, at + i * 0.25)
+        before_settlement = (
+            self.recorder.TERMINAL_CAPTURE_LIMIT
+            - self.recorder.SETTLEMENT_PRESENTATION_RESERVE
+        )
+        self.assertEqual(self.calls, before_settlement)
+        self.recorder.callback(
+            20_001, terminal_event("SettlementStatistics-LoadingIcon"), now=20
+        )
+        self.recorder.poll(self.cached_image, 20)
+        self.assertEqual(self.calls, before_settlement)
+        self.recorder.callback(
+            20_001, terminal_event("SettlementStatistics-Ready"), now=21
+        )
+        for i in range(self.recorder.TERMINAL_BURST_LIMIT):
+            self.recorder.poll(self.cached_image, 21 + i * 0.25)
+        self.assertEqual(
+            self.calls,
+            self.recorder.TERMINAL_CAPTURE_LIMIT
+            - self.recorder.NATIVE_SETTLEMENT_RESERVE,
+        )
+        self.recorder.callback(20_003, settlement_event(True), now=25)
+        for i in range(self.recorder.TERMINAL_BURST_LIMIT):
+            self.recorder.poll(self.cached_image, 25 + i * 0.25)
         self.assertEqual(self.calls, self.recorder.TERMINAL_CAPTURE_LIMIT)
+        self.assertEqual(
+            self.terminal_rows()[-1]["kind"], "native_settlement_candidate"
+        )
         for i in range(100):
             self.recorder.callback(20_001, terminal_event(page=f"overflow{i}"), now=30)
-        self.recorder.poll(self.snapshot, 30)
+        self.recorder.poll(self.cached_image, 30)
         self.assertEqual(
             len(self.terminal_rows("events.jsonl")), self.recorder.TERMINAL_EVENT_LIMIT
         )
@@ -307,19 +345,19 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
     def test_new_battle_and_other_task_cannot_inherit_terminal_window(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
         self.recorder.callback(20_003, event(), now=1)
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         self.assertEqual(len(self.rows()), 1)
         self.assertEqual(self.terminal_rows(), [])
         self.recorder.callback(20_001, terminal_event(taskid=99), now=2)
-        self.recorder.poll(self.snapshot, 2)
+        self.recorder.poll(self.cached_image, 2)
         self.assertEqual(self.terminal_rows(), [])
 
     def test_capture_crossing_new_battle_has_no_confirmed_terminal_attribution(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
 
-        def racing(name):
+        def racing():
             self.recorder.callback(20_003, event(), now=0)
-            return self.snapshot(name)
+            return self.cached_image()
 
         self.recorder.poll(racing, 0)
         self.assertFalse(self.terminal_rows()[0]["terminal_attribution_confirmed"])
@@ -328,15 +366,15 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
     def test_task_end_only_allows_one_existing_idle_candidate_and_close_stops_all(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
         self.recorder.callback(3, "", now=0)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.assertEqual(self.calls, 0)
-        self.recorder.poll(self.snapshot, 0, final=True)
-        self.recorder.poll(self.snapshot, 1, final=True)
+        self.recorder.poll(self.cached_image, 0, final=True)
+        self.recorder.poll(self.cached_image, 1, final=True)
         self.assertEqual(self.calls, 1)
         self.assertTrue(self.terminal_rows()[0]["capture_after_native_task_end"])
         self.recorder.close()
         self.recorder.callback(20_001, terminal_event(page="afterclose"), now=2)
-        self.recorder.poll(self.snapshot, 2, final=True)
+        self.recorder.poll(self.cached_image, 2, final=True)
         self.assertEqual(self.calls, 1)
 
     def test_unrelated_or_malformed_task_names_cannot_create_candidates(self):
@@ -355,7 +393,7 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
         cases.append(json.dumps(wrong))
         for raw in cases:
             self.recorder.callback(20_001, raw, now=0)
-        self.recorder.poll(self.snapshot, 0)
+        self.recorder.poll(self.cached_image, 0)
         self.assertEqual(self.calls, 0)
         self.assertEqual(self.terminal_rows("events.jsonl"), [])
 
@@ -364,15 +402,15 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
         with mock.patch.object(
             Path, "open", side_effect=OSError("evidence volume unavailable")
         ):
-            self.recorder.poll(lambda _name: None, 0)
+            self.recorder.poll(lambda: None, 0)
         self.assertTrue(self.recorder._disabled)
-        self.recorder.poll(self.snapshot, 1)
+        self.recorder.poll(self.cached_image, 1)
         self.assertEqual(self.calls, 0)
 
     def test_due_wait_is_positive_after_limit_and_event_is_consumed(self):
         self.recorder.callback(20_001, terminal_event(), now=0)
         for i in range(12):
-            self.recorder.poll(lambda _name: None, i * 0.25)
+            self.recorder.poll(lambda: None, i * 0.25)
         self.recorder._wake = mock.Mock()
         with mock.patch("blackflow_battle_observation.time.monotonic", return_value=3):
             self.recorder.wait_for_due(timeout=2)
@@ -397,7 +435,7 @@ class DriverWaitEvidenceTests(unittest.TestCase):
             def stop(self):
                 self.stopped = True
 
-            def snapshot(self, _name):
+            def read_cached_image(self):
                 self.captures += 1
                 return None
 

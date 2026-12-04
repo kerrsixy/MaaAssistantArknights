@@ -1778,6 +1778,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - Live validation keeps the 384 MiB per-run and 1 GiB shared-root budgets. It makes room from the oldest completed managed runs before starting. Under per-run pressure it rotates only aged routine images from the current run, keeping the first and latest two in each family. Old native logs are archived as verified lossless gzip. Starting and final screens, selected battle frames, settlement evidence, callback records, and account caches remain in place.
 - Starting a live sample reclaimed about 330 MiB in the existing validation directory. Selected stages retain up to three candidate battle-result frames per event with a separate budget from ending capture. Checking the actual frame and settlement is still required. If protected evidence fills the budget, the runner stops additional writes.
 - Serial regression batches now sample only ｢光荣远征｣ and ｢永无安宁｣ by default, at four-second intervals and up to 70 attempts per battle. Final settlement evidence has its own budget. The batch report records account verification without copying the ID from local evidence.
+- Identical cached images share one file and retain individual receipts. A completed loss generated 48 final images with five distinct contents, about 26 MiB of redundancy. Loading callbacks keep metadata only. The settlement display and native settlement each retain capture capacity.
 
 ## B-server recovery after post-battle data sync
 
@@ -1799,3 +1800,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An independent B-server N10 run reached floor 4 and spent two action points on a ｢曲折密道｣ transfer, from five to three. The old recognizer read the destination behind the character marker as an empty tile. Map recovery then abandoned the run at 592 points and three completed floors.
 - An empty tile under the current marker gets a local check for the exposed door glyph. An alternate landing on the same floor requires a bound same-frame door preview, a fresh current marker and door glyph, and an observed deduction matching the preview. Failed recovery of a committed move stops in place and preserves the run. Twelve native checks passed, including the original landing frame and a control with its local glyph obscured. Live continuation remains to be verified.
+
+## Two-lane healing check for ｢丛林法则｣
+
+- An independent B-server N10 lost on floor 5 in ｢丛林法则｣ at 718 points, four completed floors and zero workflow errors. Wiš’adel (9,2), Mechanist (10,1), Horn (8,1) and Elite 2 S2 Esperanta (5,2) deployed. The ordinary healing slot at (10,2) was empty. Individual enemies responsible for the later life loss remain unconfirmed.
+- Optional entry checks that an ordinary healer at (10,2) facing left reaches Wiš’adel and both blockers. Native replay rejects the original roster, accepts known Elite 2 Eyjafjalla the Hvít Aska for base range, and keeps readiness unknown without preparation evidence. Without positive evidence the preview is dismissed and the route recalculated. Live avoidance and survival remain unverified.

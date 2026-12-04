@@ -543,13 +543,17 @@ class LiveDriver:
             return 0 if settlement_verified else 1
         return 0
 
-    def snapshot(self, name="snapshot.png"):
+    def read_cached_image(self):
         buf = ctypes.create_string_buffer(16 * 1024 * 1024)
         size = self._lib.AsstGetImage(self._handle, buf, len(buf))
-        if size == 0:
+        return ctypes.string_at(buf, size) if 0 < size <= len(buf) else None
+
+    def snapshot(self, name="snapshot.png"):
+        pixels = self.read_cached_image()
+        if not pixels:
             return None
         path = self.out_dir / name
-        path.write_bytes(buf.raw[:size])
+        path.write_bytes(pixels)
         return path
 
     def fresh_snapshot(self, name="snapshot.png"):
@@ -657,7 +661,7 @@ class LiveDriver:
         while deadline is None or time.monotonic() < deadline:
             if not self.running():
                 if observer is not None:
-                    observer.poll(self.snapshot, final=True)
+                    observer.poll(self.read_cached_image, final=True)
                 return True
             now = time.monotonic()
             if now >= next_disk_check:
@@ -694,7 +698,7 @@ class LiveDriver:
                 return False
             observer = getattr(self, "_observation", None)
             if observer is not None:
-                observer.poll(self.snapshot)
+                observer.poll(self.read_cached_image)
             # AllTasksCompleted can arrive before the native worker becomes idle.
             # Keep waiting for the authoritative running state without spinning
             # on an already-set event or reporting this short race as a timeout.

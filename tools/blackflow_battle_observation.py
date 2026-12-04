@@ -34,6 +34,8 @@ class BattleObservationRecorder:
     TERMINAL_WINDOW = 8.0
     TERMINAL_BURST_LIMIT = 12
     TERMINAL_CAPTURE_LIMIT = 48
+    SETTLEMENT_PRESENTATION_RESERVE = 8
+    NATIVE_SETTLEMENT_RESERVE = 4
     TERMINAL_EVENT_LIMIT = 32
 
     def __init__(self, out_dir, interval, limit, *, stages=()):
@@ -61,7 +63,7 @@ class BattleObservationRecorder:
         self._terminal_generation = 0
         self._terminal_attempts = 0
         self._battle_result_attempts = 0
-        self._terminal_hashes = set()
+        self._terminal_images = {}
         self._terminal_events = []
         self._terminal_seen = set()
         self._terminal_dropped = 0
@@ -145,7 +147,7 @@ class BattleObservationRecorder:
                     "source_callback": data,
                     "attempt": 0,
                     "next_due": 0.0,
-                    "hashes": set(),
+                    "images": {},
                 }
                 self._wake.set()
                 return
@@ -227,7 +229,26 @@ class BattleObservationRecorder:
             "first_ending_proven": False,
         }
 
-    def poll(self, snapshot, now=None, *, final=False):
+    def _terminal_can_capture(self, terminal):
+        if terminal["kind"] == "battle_result_candidate":
+            return (
+                terminal["attempt"] < 3
+                and self._battle_result_attempts < self.TERMINAL_CAPTURE_LIMIT
+            )
+        if terminal["task"].startswith("SettlementStatistics-Loading"):
+            return False
+        if terminal["kind"] == "native_settlement_candidate":
+            cap = self.TERMINAL_CAPTURE_LIMIT
+        elif terminal["task"] == "SettlementStatistics-Ready":
+            cap = self.TERMINAL_CAPTURE_LIMIT - self.NATIVE_SETTLEMENT_RESERVE
+        else:
+            cap = self.TERMINAL_CAPTURE_LIMIT - self.SETTLEMENT_PRESENTATION_RESERVE
+        return (
+            terminal["attempt"] < self.TERMINAL_BURST_LIMIT
+            and self._terminal_attempts < cap
+        )
+
+    def poll(self, read_cached_image, now=None, *, final=False):
         """Wait thread only. A final idle poll drains metadata and at most one image."""
         now = time.monotonic() if now is None else now
         with self._lock:
@@ -249,21 +270,10 @@ class BattleObservationRecorder:
                 and (not final or terminal_due)
                 and (terminal_due or not self.stages or state["stage"] in self.stages)
                 and now >= state["next_due"]
-                and state["attempt"]
-                < (
-                    3
-                    if is_battle_result
-                    else self.TERMINAL_BURST_LIMIT
-                    if terminal_due
-                    else self.limit
-                )
                 and (
-                    not terminal_due
-                    or (
-                        self._battle_result_attempts < self.TERMINAL_CAPTURE_LIMIT
-                        if is_battle_result
-                        else self._terminal_attempts < self.TERMINAL_CAPTURE_LIMIT
-                    )
+                    self._terminal_can_capture(terminal)
+                    if terminal_due
+                    else state["attempt"] < self.limit
                 )
             )
             if eligible:
@@ -334,8 +344,7 @@ class BattleObservationRecorder:
             sha256=None,
         )
         try:
-            path = snapshot(str(relative))
-            pixels = Path(path).read_bytes() if path else None
+            pixels = read_cached_image()
             digest = hashlib.sha256(pixels).hexdigest() if pixels else None
             with self._lock:
                 if terminal_due:
@@ -344,17 +353,21 @@ class BattleObservationRecorder:
                         and self._generation == state["battle_generation"]
                         and not self._closed
                     )
-                    hashes = self._terminal_hashes
+                    images = self._terminal_images
                     record["capture_after_native_task_end"] = self._task_ended
                 else:
                     record["battle_attribution_confirmed"] = self._active is state
-                    hashes = state["hashes"]
-                record["distinct_cached_frame"] = (
-                    digest is not None and digest not in hashes
-                )
-                if digest:
-                    hashes.add(digest)
-            record.update(path=str(relative) if pixels else None, sha256=digest)
+                    images = state["images"]
+                previous = images.get(digest)
+            if digest and previous is None:
+                (directory.parent / relative).write_bytes(pixels)
+                with self._lock:
+                    images[digest] = str(relative)
+            record.update(
+                path=previous or (str(relative) if digest else None),
+                sha256=digest,
+                distinct_cached_frame=digest is not None and previous is None,
+            )
         except Exception as error:
             record.update(error=f"{type(error).__name__}: {error}")
             record[
@@ -380,18 +393,12 @@ class BattleObservationRecorder:
                 ):
                     due.append(self._active["next_due"])
                 terminal = self._terminal
-                if terminal is not None and now <= terminal["deadline"]:
-                    battle_result = terminal["kind"] == "battle_result_candidate"
-                    attempts, limit = (
-                        (self._battle_result_attempts, 3)
-                        if battle_result
-                        else (self._terminal_attempts, self.TERMINAL_BURST_LIMIT)
-                    )
-                    if (
-                        terminal["attempt"] < limit
-                        and attempts < self.TERMINAL_CAPTURE_LIMIT
-                    ):
-                        due.append(terminal["next_due"])
+                if (
+                    terminal is not None
+                    and now <= terminal["deadline"]
+                    and self._terminal_can_capture(terminal)
+                ):
+                    due.append(terminal["next_due"])
             delay = min(timeout, max(0.0, min(due) - now)) if due else timeout
         self._wake.wait(timeout=max(0.0, delay))
         self._wake.clear()

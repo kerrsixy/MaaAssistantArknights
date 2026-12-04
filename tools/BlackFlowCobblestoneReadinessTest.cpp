@@ -24,10 +24,12 @@ int wmain(int argc, wchar_t** argv)
     const auto resource = root / "resource";
     const auto blackflow = resource / "roguelike/BlackFlow";
     const auto profile = BlackFlowNodeExecution.combat_readiness_profile("圆石技艺");
-    if (!profile || !catalog.load(
-                        blackflow / "recruitment_duties.json",
-                        blackflow / "operator_training.json",
-                        resource / "battle_data.json")) {
+    const auto jungle = BlackFlowNodeExecution.combat_readiness_profile("丛林法则");
+    if (!profile || !jungle ||
+        !catalog.load(
+            blackflow / "recruitment_duties.json",
+            blackflow / "operator_training.json",
+            resource / "battle_data.json")) {
         return 4;
     }
     auto current = [](const char* name, int elite, int level, int skill) {
@@ -58,5 +60,28 @@ int wmain(int argc, wchar_t** argv)
     const bool unknown = readiness() != CombatReadinessState::Supported;
     std::cout << "COBBLESTONE_READINESS missing=" << unsupported << " covered=" << supported
               << " unverified=" << unknown << " device_inputs=0\n";
-    return unsupported && supported && unknown ? 0 : 1;
+
+    status.run_id = "controlled-jungle-law-geometry";
+    status.opers.erase("纯烬艾雅法拉");
+    status.opers["机械师"] = current("机械师", 2, 90, 2);
+    status.opers["凯尔希·思衡托"] = current("凯尔希·思衡托", 2, 90, 2);
+    status.opers["号角"] = current("号角", 2, 90, 3);
+    status.opers["桃金娘"] = current("桃金娘", 1, 60, 1);
+    status.opers["伊桑"] = current("伊桑", 2, 70, 2);
+    const auto jungle_readiness = [&] {
+        return evaluate_combat_readiness(jungle->get(), catalog, status, "Bilibili", "100000001", "维什戴尔", true)
+            .state;
+    };
+    const bool jungle_lacks_direct_healing = jungle_readiness() == CombatReadinessState::Missing;
+    status.opers["纯烬艾雅法拉"] = current("纯烬艾雅法拉", 2, 90, 1);
+    const bool jungle_has_necessary_healer = jungle_readiness() == CombatReadinessState::Supported;
+    status.opers.at("纯烬艾雅法拉").preparation = {};
+    const bool jungle_unverified = jungle_readiness() == CombatReadinessState::Unknown;
+    std::cout << "JUNGLE_READINESS missing=" << jungle_lacks_direct_healing
+              << " covered=" << jungle_has_necessary_healer << " unverified=" << jungle_unverified
+              << " device_inputs=0\n";
+    return unsupported && supported && unknown && jungle_lacks_direct_healing && jungle_has_necessary_healer &&
+                   jungle_unverified
+               ? 0
+               : 1;
 }
