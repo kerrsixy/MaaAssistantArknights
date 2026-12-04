@@ -1094,6 +1094,15 @@
                     }
                 },
                 {
+                    "id": "ending1_floor5_take_reachable_boss",
+                    "kind": "prefer",
+                    "tier": "safety",
+                    "rank": 18,
+                    "description": "On floor five, take an eligible direct boss entry before optional development. The move must still pass the normal route and live preview checks.",
+                    "when": { "fact": "current_floor", "op": "eq", "value": 5 },
+                    "candidate_if": { "fact": "candidate.boss", "op": "eq", "value": true }
+                },
+                {
                     "id": "ending1_low_life_limit_optional_combat",
                     "kind": "prefer",
                     "tier": "safety",

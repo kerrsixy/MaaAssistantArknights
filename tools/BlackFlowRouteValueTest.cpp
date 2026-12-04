@@ -186,6 +186,28 @@ int main()
     expect(
         selected(choose(9, true, { door, hidden_battle }), "unknown_battle"),
         "the only safe continuation remains eligible");
+
+    auto boss = emergency;
+    boss.move.action_id = "direct_boss";
+    boss.facts.set("candidate.node_type", std::string("battle_boss"));
+    boss.facts.set("candidate.boss", true);
+    boss.milestone_progress.clear();
+    emergency.milestone_progress = { { "ending1_late_combat", 2 } };
+    emergency.facts.set("candidate.boss", false);
+    const auto direct = choose(9, true, { emergency, boss });
+    expect(selected(direct, "direct_boss"), "floor five enters the eligible boss before an optional battle");
+    expect(
+        direct.decisive_rule_id == "ending1_floor5_take_reachable_boss",
+        "the boss preference explains the route decision");
+    boss.safe = false;
+    expect(
+        selected(choose(9, true, { boss, emergency }), "emergency_combat"),
+        "an unsafe boss cannot displace the only safe continuation");
+    boss.safe = true;
+    sample_run.floor = 4;
+    expect(
+        selected(choose(9, true, { boss, emergency }), "emergency_combat"),
+        "the final-floor rule does not change earlier development decisions");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }
