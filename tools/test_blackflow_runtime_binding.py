@@ -277,7 +277,9 @@ class RuntimeBindingTests(unittest.TestCase):
                 self.assertEqual(task, "Roguelike")
                 self.assertEqual(params["scan_account_modules"], scan)
                 self.assertEqual(params["account_cache_file"], "same-uid.json")
-                driver.wait.assert_called_once_with(None, artifact_limit=live.RUN_ARTIFACT_LIMIT)
+                driver.wait.assert_called_once_with(
+                    None, artifact_limit=live.RUN_ARTIFACT_LIMIT
+                )
                 driver.completion_exit_code.assert_called_once_with(
                     True, require_settlement=True, lobby_verified=True
                 )

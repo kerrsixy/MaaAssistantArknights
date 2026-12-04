@@ -50,12 +50,11 @@ RegionOCRer::ResultOpt RegionOCRer::analyze() const
         ocr_analyzer = OCRer(m_image, new_roi);
     }
     else {
-        cv::Mat bin_full = cv::Mat::zeros(m_image.size(), bin.type());
-        bin.copyTo(bin_full(make_rect<cv::Rect>(m_roi)));
-        cv::Mat bin3;
-        cv::merge(std::array { bin_full, bin_full, bin_full }, bin3);
-        cv::bitwise_and(m_image, bin3, bin3);
-        ocr_analyzer = OCRer(bin3, new_roi);
+        // The clamped OCR rectangle lies inside m_roi, so the masked pixels
+        // outside this crop cannot affect recognition.
+        cv::Mat masked = cv::Mat::zeros(img_roi.size(), img_roi.type());
+        img_roi.copyTo(masked, bin);
+        ocr_analyzer = OCRer(masked, { new_roi.x - m_roi.x, new_roi.y - m_roi.y, new_roi.width, new_roi.height });
     }
 
     config.without_det = true;
@@ -66,6 +65,10 @@ RegionOCRer::ResultOpt RegionOCRer::analyze() const
         return std::nullopt;
     }
     m_result = result->front();
+    if (!use_raw) {
+        m_result.rect.x += m_roi.x;
+        m_result.rect.y += m_roi.y;
+    }
     return m_result;
 }
 

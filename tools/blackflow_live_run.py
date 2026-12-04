@@ -420,7 +420,9 @@ class LiveDriver:
     def _on_callback(self, msg, text):
         record = {"t": time.time(), "msg": msg, "details": text}
         with self._lock:
-            record_bytes = len(json.dumps(record, ensure_ascii=False).encode("utf-8")) + 1
+            record_bytes = (
+                len(json.dumps(record, ensure_ascii=False).encode("utf-8")) + 1
+            )
             if self._callback_bytes + record_bytes > CALLBACK_LIMIT:
                 self._budget_exceeded = True
                 return
@@ -670,11 +672,14 @@ class LiveDriver:
             if now >= next_disk_check:
                 next_disk_check = now + 5
                 self._budget_exceeded |= (
-                    artifact_bytes(self.out_dir) + self._callback_bytes >= artifact_limit
+                    artifact_bytes(self.out_dir) + self._callback_bytes
+                    >= artifact_limit
                     or shutil.disk_usage(self.out_dir).free <= MIN_DISK_FREE
                 )
             if self._budget_exceeded:
-                print("Diagnostic storage budget reached; stopping in place", flush=True)
+                print(
+                    "Diagnostic storage budget reached; stopping in place", flush=True
+                )
                 if observer is not None:
                     observer.close()
                 self.stop()
@@ -836,7 +841,9 @@ def main():
     print(f"out dir: {out_dir}", flush=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     if shutil.disk_usage(out_dir).free <= MIN_DISK_FREE:
-        print("Insufficient free space for run evidence; no task was started", flush=True)
+        print(
+            "Insufficient free space for run evidence; no task was started", flush=True
+        )
         return 4
     seen_links = set()
     previous_run_bytes = sum(
@@ -844,7 +851,9 @@ def main():
         for run in out_dir.parent.iterdir()
         if run != out_dir and (run / MANAGED_RUN_MARKER).is_file()
     )
-    run_artifact_limit = min(RUN_ARTIFACT_LIMIT, MANAGED_ARTIFACT_LIMIT - previous_run_bytes)
+    run_artifact_limit = min(
+        RUN_ARTIFACT_LIMIT, MANAGED_ARTIFACT_LIMIT - previous_run_bytes
+    )
     if run_artifact_limit <= 0:
         print("Managed run storage limit reached; no task was started", flush=True)
         return 4
@@ -914,14 +923,19 @@ def main():
             params["roles"] = args.roles
         if args.core_char:
             params["core_char_list"] = [{"name": args.core_char, "use_support": False}]
-        public_params = {key: value for key, value in params.items() if key != "account_cache_file"}
+        public_params = {
+            key: value for key, value in params.items() if key != "account_cache_file"
+        }
         print("params: " + json.dumps(public_params, ensure_ascii=False), flush=True)
         driver.append_task("Roguelike", params)
         if not driver.start():
             print("AsstStart failed", flush=True)
             return 2
         print("task started", flush=True)
-        finished = driver.wait(None if args.seconds == 0 else args.seconds, artifact_limit=run_artifact_limit)
+        finished = driver.wait(
+            None if args.seconds == 0 else args.seconds,
+            artifact_limit=run_artifact_limit,
+        )
         path = driver.fresh_snapshot("final_screen.png")
         print(f"final snapshot: {path}", flush=True)
         require_settlement = args.mode == 0 and args.starts > 0
