@@ -19,6 +19,7 @@ class BattleObservationRecorder:
             "GamePassTheEndConfirm",
         }
     )
+    BATTLE_RESULT_TASKS = frozenset({"MissionCompletedFlag", "MissionFailedFlag"})
     SETTLEMENT_TASKS = frozenset(
         {
             "SettlementStatistics-Enter",
@@ -59,6 +60,7 @@ class BattleObservationRecorder:
         self._terminal = None
         self._terminal_generation = 0
         self._terminal_attempts = 0
+        self._battle_result_attempts = 0
         self._terminal_hashes = set()
         self._terminal_events = []
         self._terminal_seen = set()
@@ -95,6 +97,8 @@ class BattleObservationRecorder:
         if not qualified:
             return None
         task = task.rsplit("@", 1)[-1]
+        if task in cls.BATTLE_RESULT_TASKS:
+            return "battle_result_candidate", task
         if task in cls.ENDING_TASKS:
             return "ending_ui_candidate", task
         if task in cls.SETTLEMENT_TASKS:
@@ -162,6 +166,11 @@ class BattleObservationRecorder:
             if self._task_key is not None and task_key != self._task_key:
                 return
             kind, task = terminal
+            if (
+                kind == "battle_result_candidate"
+                and self._last_stage not in self.stages
+            ):
+                return
             details = data["details"]
             page = details.get("page_id")
             if page is not None and not isinstance(page, str):
@@ -231,6 +240,9 @@ class BattleObservationRecorder:
                 self._terminal = terminal = None
             state = terminal if terminal is not None else self._active
             terminal_due = terminal is not None
+            is_battle_result = (
+                terminal_due and terminal["kind"] == "battle_result_candidate"
+            )
             eligible = (
                 state is not None
                 and (not self._task_ended or (final and terminal_due))
@@ -238,10 +250,20 @@ class BattleObservationRecorder:
                 and (terminal_due or not self.stages or state["stage"] in self.stages)
                 and now >= state["next_due"]
                 and state["attempt"]
-                < (self.TERMINAL_BURST_LIMIT if terminal_due else self.limit)
+                < (
+                    3
+                    if is_battle_result
+                    else self.TERMINAL_BURST_LIMIT
+                    if terminal_due
+                    else self.limit
+                )
                 and (
                     not terminal_due
-                    or self._terminal_attempts < self.TERMINAL_CAPTURE_LIMIT
+                    or (
+                        self._battle_result_attempts < self.TERMINAL_CAPTURE_LIMIT
+                        if is_battle_result
+                        else self._terminal_attempts < self.TERMINAL_CAPTURE_LIMIT
+                    )
                 )
             )
             if eligible:
@@ -249,7 +271,9 @@ class BattleObservationRecorder:
                 state["next_due"] = now + (
                     self.TERMINAL_INTERVAL if terminal_due else self.interval
                 )
-                if terminal_due:
+                if is_battle_result:
+                    self._battle_result_attempts += 1
+                elif terminal_due:
                     self._terminal_attempts += 1
                 attempt = state["attempt"]
             else:
@@ -349,16 +373,25 @@ class BattleObservationRecorder:
         with self._lock:
             due = []
             if not self._disabled and not self._closed and not self._task_ended:
-                if self._active is not None and self._active["attempt"] < self.limit:
+                if (
+                    self._active is not None
+                    and (not self.stages or self._active["stage"] in self.stages)
+                    and self._active["attempt"] < self.limit
+                ):
                     due.append(self._active["next_due"])
                 terminal = self._terminal
-                if (
-                    terminal is not None
-                    and terminal["attempt"] < self.TERMINAL_BURST_LIMIT
-                    and self._terminal_attempts < self.TERMINAL_CAPTURE_LIMIT
-                    and now <= terminal["deadline"]
-                ):
-                    due.append(terminal["next_due"])
+                if terminal is not None and now <= terminal["deadline"]:
+                    battle_result = terminal["kind"] == "battle_result_candidate"
+                    attempts, limit = (
+                        (self._battle_result_attempts, 3)
+                        if battle_result
+                        else (self._terminal_attempts, self.TERMINAL_BURST_LIMIT)
+                    )
+                    if (
+                        terminal["attempt"] < limit
+                        and attempts < self.TERMINAL_CAPTURE_LIMIT
+                    ):
+                        due.append(terminal["next_due"])
             delay = min(timeout, max(0.0, min(due) - now)) if due else timeout
         self._wake.wait(timeout=max(0.0, delay))
         self._wake.clear()

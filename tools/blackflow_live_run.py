@@ -29,6 +29,15 @@ import sys
 import threading
 import time
 
+from blackflow_evidence_rotation import (
+    ACTIVE_QUIET_SECONDS,
+    COMPLETED_RUN_MARKER,
+    MANAGED_RUN_MARKER,
+    artifact_bytes,
+    prune_run,
+    rotate_completed,
+)
+
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 DLL_DIR = REPO_ROOT / "build" / "bin" / "Debug"
 LOG_ROOT = pathlib.Path(r"D:\dsh\明日方舟\日志")
@@ -43,7 +52,8 @@ MSG_ASYNC_CALL_INFO = 4
 # Keep verification artifacts bounded even when the native task runs indefinitely.
 RUN_ARTIFACT_LIMIT = 384 * 1024 * 1024
 MANAGED_ARTIFACT_LIMIT = 1024 * 1024 * 1024
-MANAGED_RUN_MARKER = ".blackflow-live-run"
+ROTATION_HEADROOM = 32 * 1024 * 1024
+MIN_RUN_ARTIFACT_LIMIT = 64 * 1024 * 1024
 CALLBACK_LIMIT = 32 * 1024 * 1024
 MIN_DISK_FREE = 1024 * 1024 * 1024
 
@@ -69,25 +79,6 @@ KEEP_MSGS = {
 def default_out_dir():
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     return LOG_ROOT / f"blackflow_live_{stamp}"
-
-
-def artifact_bytes(directory, *, seen_links=None):
-    size = 0
-    if seen_links is None:
-        seen_links = set()
-    for root, _, names in os.walk(directory):
-        for name in names:
-            try:
-                file = (pathlib.Path(root) / name).stat()
-            except FileNotFoundError:
-                continue  # Log rotation can move a file during the walk.
-            if file.st_nlink > 1 and file.st_ino:
-                identity = file.st_dev, file.st_ino
-                if identity in seen_links:
-                    continue
-                seen_links.add(identity)
-            size += file.st_size
-    return size
 
 
 def is_fresh_lobby(state):
@@ -671,9 +662,18 @@ class LiveDriver:
             now = time.monotonic()
             if now >= next_disk_check:
                 next_disk_check = now + 5
+                usage = artifact_bytes(self.out_dir) + self._callback_bytes
+                if usage >= artifact_limit:
+                    prune_run(
+                        self.out_dir,
+                        usage
+                        - artifact_limit
+                        + min(ROTATION_HEADROOM, artifact_limit // 4),
+                        cutoff=time.time() - ACTIVE_QUIET_SECONDS,
+                    )
+                    usage = artifact_bytes(self.out_dir) + self._callback_bytes
                 self._budget_exceeded |= (
-                    artifact_bytes(self.out_dir) + self._callback_bytes
-                    >= artifact_limit
+                    usage >= artifact_limit
                     or shutil.disk_usage(self.out_dir).free <= MIN_DISK_FREE
                 )
             if self._budget_exceeded:
@@ -820,7 +820,7 @@ def main():
     if args.battle_observation_stage and args.battle_observation_interval == 0:
         parser.error("--battle-observation-stage requires an observation interval")
 
-    out_dir = pathlib.Path(args.out) if args.out else default_out_dir()
+    out_dir = (pathlib.Path(args.out) if args.out else default_out_dir()).absolute()
     if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
         print(f"Preserve existing run evidence: {out_dir}", file=sys.stderr)
         return 2
@@ -845,17 +845,17 @@ def main():
             "Insufficient free space for run evidence; no task was started", flush=True
         )
         return 4
-    seen_links = set()
-    previous_run_bytes = sum(
-        artifact_bytes(run, seen_links=seen_links)
-        for run in out_dir.parent.iterdir()
-        if run != out_dir and (run / MANAGED_RUN_MARKER).is_file()
+    previous_run_bytes = rotate_completed(
+        out_dir.parent, MANAGED_ARTIFACT_LIMIT - RUN_ARTIFACT_LIMIT, exclude=out_dir
     )
     run_artifact_limit = min(
         RUN_ARTIFACT_LIMIT, MANAGED_ARTIFACT_LIMIT - previous_run_bytes
     )
-    if run_artifact_limit <= 0:
-        print("Managed run storage limit reached; no task was started", flush=True)
+    if run_artifact_limit < MIN_RUN_ARTIFACT_LIMIT:
+        print(
+            "Insufficient room after rotating ordinary evidence; no task was started",
+            flush=True,
+        )
         return 4
     (out_dir / MANAGED_RUN_MARKER).touch()
     driver = LiveDriver(out_dir, args.core_dir)
@@ -974,6 +974,7 @@ def main():
     finally:
         driver.close()
         saved, count = driver.save()
+        (out_dir / COMPLETED_RUN_MARKER).touch()
         print(f"callbacks: {count} -> {saved}", flush=True)
 
 

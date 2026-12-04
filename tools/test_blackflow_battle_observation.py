@@ -166,6 +166,45 @@ class TerminalEvidenceTests(ObservationFixture, unittest.TestCase):
             else []
         )
 
+    def test_selected_battle_result_keeps_its_own_frame_budget(self):
+        self.recorder = BattleObservationRecorder(
+            self.root / "targeted", 2, 3, stages=["光荣远征"]
+        )
+        stage = json.loads(event(name="光荣远征"))
+        stage.update(uuid="official-test", taskid=2)
+        self.recorder.callback(20_003, json.dumps(stage), now=0)
+        self.recorder.callback(20_001, terminal_event("MissionCompletedFlag"), now=1)
+        for now in (1, 1.3, 1.6, 1.9, 2.2):
+            self.recorder.poll(self.snapshot, now)
+        result_rows = self.terminal_rows()
+        self.assertEqual(len(result_rows), 3)
+        self.assertTrue(
+            all(
+                row["kind"] == "battle_result_candidate"
+                and row["last_stage"] == "光荣远征"
+                and row["terminal_attribution_confirmed"]
+                and not row["first_ending_proven"]
+                for row in result_rows
+            )
+        )
+        self.recorder.callback(20_001, terminal_event("GamePass"), now=3)
+        self.recorder.poll(self.snapshot, 3)
+        self.assertEqual(self.terminal_rows()[-1]["kind"], "ending_ui_candidate")
+
+    def test_unselected_battle_neither_captures_nor_schedules_busy_poll(self):
+        self.recorder = BattleObservationRecorder(
+            self.root / "targeted", 2, 3, stages=["光荣远征"]
+        )
+        stage = json.loads(event(name="遗忘时间"))
+        stage.update(uuid="official-test", taskid=2)
+        self.recorder.callback(20_003, json.dumps(stage), now=0)
+        self.recorder.callback(20_001, terminal_event("MissionFailedFlag"), now=1)
+        self.recorder.poll(self.snapshot, 1)
+        self.assertEqual(self.terminal_rows(), [])
+        with mock.patch.object(self.recorder._wake, "wait") as wait:
+            self.recorder.wait_for_due(timeout=0.5)
+            wait.assert_called_once_with(timeout=0.5)
+
     def test_terminal_callback_has_no_io_or_snapshot(self):
         with mock.patch.object(Path, "open", side_effect=AssertionError("callback IO")):
             self.recorder.callback(20_001, terminal_event(), now=0)
