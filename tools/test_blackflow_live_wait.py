@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from blackflow_evidence_rotation import MANAGED_RUN_MARKER
 from blackflow_live_run import (
     MSG_ALL_TASKS_COMPLETED,
     MSG_INTERNAL_ERROR,
@@ -96,6 +97,45 @@ class LiveWaitTests(unittest.TestCase):
 
             self.assertFalse(driver.wait(1, artifact_limit=3))
             self.assertTrue(driver._budget_exceeded)
+            driver.stop.assert_called_once()
+
+    def test_run_can_use_room_reclaimed_after_initial_reservation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active, old = root / "active", root / "completed"
+            for run in (active, old):
+                run.mkdir()
+                (run / MANAGED_RUN_MARKER).touch()
+            (active / "diagnostic.png").write_bytes(b"active")
+            (old / "archive.gz").write_bytes(b"ok")
+            driver = self.make_driver(active)
+            driver.running = Mock(side_effect=[True, False])
+            driver._done.set()
+            with patch("blackflow_live_run.MANAGED_ARTIFACT_LIMIT", 12):
+                self.assertTrue(
+                    driver.wait(1, artifact_limit=5, update_managed_budget=True)
+                )
+            self.assertEqual(driver._active_artifact_budget, 10)
+            driver.stop.assert_not_called()
+
+    def test_run_stops_if_current_managed_room_cannot_keep_its_proof(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            active, old = root / "active", root / "completed"
+            for run in (active, old):
+                run.mkdir()
+                (run / MANAGED_RUN_MARKER).touch()
+            (active / "final_screen.png").write_bytes(b"proof")
+            (old / "archive.gz").write_bytes(b"other")
+            driver = self.make_driver(active)
+            driver.running = Mock(return_value=True)
+            with patch("blackflow_live_run.MANAGED_ARTIFACT_LIMIT", 10):
+                self.assertFalse(
+                    driver.wait(1, artifact_limit=8, update_managed_budget=True)
+                )
+            self.assertEqual(driver._active_artifact_budget, 5)
+            self.assertTrue(driver._budget_exceeded)
+            self.assertTrue((active / "final_screen.png").exists())
             driver.stop.assert_called_once()
 
     def test_managed_budget_counts_shared_capture_once(self):

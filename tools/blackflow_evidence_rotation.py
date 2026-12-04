@@ -104,9 +104,13 @@ def managed_runs(root):
     ]
 
 
-def managed_bytes(root):
+def managed_bytes(root, *, exclude=None):
     seen_links = set()
-    return sum(artifact_bytes(run, seen_links=seen_links) for run in managed_runs(root))
+    return sum(
+        artifact_bytes(run, seen_links=seen_links)
+        for run in managed_runs(root)
+        if run != exclude
+    )
 
 
 def _completion_time(run, now):

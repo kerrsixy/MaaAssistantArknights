@@ -1781,6 +1781,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - Identical cached images share one file and retain individual receipts. A completed loss generated 48 final images with five distinct contents, about 26 MiB of redundancy. Loading callbacks keep metadata only. The settlement display and native settlement each retain capture capacity.
 - Large callback receipts from completed runs are also archived with verified, lossless gzip compression. A live-directory rotation created eight callback archives and reclaimed about 30 MiB total. The active run and prior result screenshots were preserved.
 - Old byte-identical battle and settlement frames within a completed run now share disk data while retaining all filenames and receipt paths. This reclaimed about 96 MiB in the live directory. Both sampled evidence files kept their original hashes.
+- An independent N10 stopped on the Guard recruitment page after winning floor 3 ｢黑色逆流｣. Its static startup allowance of about 85 MiB missed space freed by historical rotation. The runner now rechecks sibling-run usage periodically and immediately under pressure. Regression checks cover continuing with reclaimed room and preserving the scene when the current root budget really is full.
 
 ## B-server recovery after post-battle data sync
 

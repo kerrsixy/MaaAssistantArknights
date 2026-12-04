@@ -34,6 +34,7 @@ from blackflow_evidence_rotation import (
     COMPLETED_RUN_MARKER,
     MANAGED_RUN_MARKER,
     artifact_bytes,
+    managed_bytes,
     prune_run,
     rotate_completed,
 )
@@ -648,7 +649,7 @@ class LiveDriver:
             "unattended_first_ending_proven": False,
         }
 
-    def wait(self, seconds=None, *, artifact_limit=None):
+    def wait(self, seconds=None, *, artifact_limit=None, update_managed_budget=False):
         if seconds is not None and seconds < 0:
             raise ValueError("Wait limit cannot be negative")
         if artifact_limit is None:
@@ -658,6 +659,8 @@ class LiveDriver:
         deadline = None if seconds is None else time.monotonic() + seconds
         observer = getattr(self, "_observation", None)
         next_disk_check = 0.0
+        next_managed_check = 0.0
+        self._active_artifact_budget = artifact_limit
         while deadline is None or time.monotonic() < deadline:
             if not self.running():
                 if observer is not None:
@@ -667,6 +670,17 @@ class LiveDriver:
             if now >= next_disk_check:
                 next_disk_check = now + 5
                 usage = artifact_bytes(self.out_dir) + self._callback_bytes
+                if update_managed_budget and (
+                    now >= next_managed_check or usage >= self._active_artifact_budget
+                ):
+                    next_managed_check = now + 30
+                    other_runs = managed_bytes(
+                        self.out_dir.parent, exclude=self.out_dir
+                    )
+                    self._active_artifact_budget = max(
+                        0, min(RUN_ARTIFACT_LIMIT, MANAGED_ARTIFACT_LIMIT - other_runs)
+                    )
+                artifact_limit = self._active_artifact_budget
                 if usage >= artifact_limit:
                     prune_run(
                         self.out_dir,
@@ -863,6 +877,7 @@ def main():
         return 4
     (out_dir / MANAGED_RUN_MARKER).touch()
     driver = LiveDriver(out_dir, args.core_dir)
+    driver._active_artifact_budget = run_artifact_limit
     driver._observation = observer
     try:
         if args.mumu_extras:
@@ -939,6 +954,7 @@ def main():
         finished = driver.wait(
             None if args.seconds == 0 else args.seconds,
             artifact_limit=run_artifact_limit,
+            update_managed_budget=True,
         )
         path = driver.fresh_snapshot("final_screen.png")
         print(f"final snapshot: {path}", flush=True)
@@ -960,7 +976,8 @@ def main():
             "finished": finished,
             "stop_requested": (out_dir / "stop.request").is_file(),
             "wait_limit_seconds": args.seconds,
-            "storage_budget_bytes": run_artifact_limit,
+            "storage_budget_initial_bytes": run_artifact_limit,
+            "storage_budget_bytes": driver._active_artifact_budget,
             "storage_budget_exceeded": driver._budget_exceeded,
             "task_exit_code": exit_code,
             "settlement_required": require_settlement,
