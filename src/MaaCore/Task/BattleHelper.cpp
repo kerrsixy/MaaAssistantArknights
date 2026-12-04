@@ -554,6 +554,12 @@ bool asst::BattleHelper::deploy_oper(
     if (int min_duration = swipe_oper_task_ptr->special_params.at(4); duration < min_duration) {
         duration = min_duration;
     }
+    const auto kind = deployment_kind(oper);
+    if (ordinary_occupancy_inspection_enabled() && !nameless_deployable && kind != battle::DeploymentKind::Consumable &&
+        m_inst_helper.ctrler()->get_controller_type() == ControllerType::Mumu) {
+        // On MuMu, several 300 ms drags left their cards in the hand. The same tiles accepted 600 ms retries.
+        duration = std::max(duration, 600);
+    }
     const bool inspect_ordinary = ordinary_occupancy_inspection_applies(oper);
     const auto failed = m_unverified_deployment_attempts.find({ { oper.role, oper.name }, loc });
     const bool retry_ordinary =
@@ -578,7 +584,7 @@ bool asst::BattleHelper::deploy_oper(
         swipe_oper_task_ptr->special_params.at(2) / 10.0,
         swipe_oper_task_ptr->special_params.at(3) / 10.0);
 
-    if (inspect_ordinary && input_accepted) {
+    if (m_deployment_drag_diagnostics && inspect_ordinary && input_accepted) {
         // BlackFlow ordinary inspection is the only current opt-in. This is
         // diagnostic capture, not proof of camera pose or placement. Capturing
         // and saving here changes the time before the optional facing gesture.
@@ -595,7 +601,7 @@ bool asst::BattleHelper::deploy_oper(
         const bool saved = utils::save_debug_image(
             image,
             utils::path("debug/blackflow_deployment_drag"),
-            false,
+            true,
             "BlackFlow first-drag diagnostic",
             sample_id);
         const auto ids = BattleData.get_ids(oper.role, oper_name);
@@ -680,7 +686,9 @@ bool asst::BattleHelper::deploy_oper(
     if (verify_deployment_enabled() && !nameless_deployable) {
         outcome = verify_deployment(oper, loc, input_accepted);
         LogInfo << __FUNCTION__ << "Deployment verification" << oper_name << loc << static_cast<int>(outcome);
-        if (outcome == battle::DeploymentOutcome::Unknown &&
+        // An event summon can share a reserve operator's displayed name. It must not consume a use
+        // or claim its work tile unless placement was actually confirmed.
+        if (outcome == battle::DeploymentOutcome::Unknown && kind == battle::DeploymentKind::Operator &&
             (oper_name.starts_with("预备干员") || oper_name.starts_with("罗德岛临时雇员"))) {
             LogInfo << __FUNCTION__ << "Allowing unverified reserve operator deployment" << oper_name << loc;
             outcome = battle::DeploymentOutcome::Confirmed;
@@ -706,7 +714,7 @@ bool asst::BattleHelper::deploy_oper(
             m_unverified_deployment_tiles.erase(loc);
             m_ordinary_occupancy_recovery_attempts.erase(loc);
         }
-        if (deployment_kind(oper) == battle::DeploymentKind::Consumable) {
+        if (kind == battle::DeploymentKind::Consumable) {
             return outcome == battle::DeploymentOutcome::Confirmed;
         }
     }
@@ -925,7 +933,7 @@ asst::battle::DeploymentOutcome
         }
     }
     LogWarn << __FUNCTION__ << "Unconfirmed deployment; occupancy was not committed" << oper.name << loc;
-    utils::save_debug_image(m_inst_helper.ctrler()->get_image_cache(), utils::path("debug/roguelike"), false);
+    utils::save_debug_image(m_inst_helper.ctrler()->get_image_cache(), utils::path("debug/roguelike"), true);
     return battle::DeploymentOutcome::Unknown;
 }
 
@@ -1372,6 +1380,7 @@ bool asst::BattleHelper::use_all_ready_skill_impl(const cv::Mat& reusable, std::
 {
     // TODO: 可配置延迟时间
     static constexpr auto min_frame_interval = std::chrono::milliseconds(1500);
+    static const bool suppress_error_backoff = std::filesystem::exists("DEBUG_skill_ready.txt");
 
     bool used = false;
     const auto now = std::chrono::steady_clock::now();
@@ -1414,16 +1423,14 @@ bool asst::BattleHelper::use_all_ready_skill_impl(const cv::Mat& reusable, std::
             if (result == SkillInputResult::Interrupted) {
                 return used;
             }
-            static const bool save_infinitely = std::filesystem::exists("DEBUG_skill_ready.txt");
             const bool issued =
-                record_automatic_skill_result(result, usage, times, retry, last_use_time, now, save_infinitely);
+                record_automatic_skill_result(result, usage, times, retry, last_use_time, now, suppress_error_backoff);
             used = used || issued;
             continue;
         }
         if (!use_skill(loc, 0)) {
             LogWarn << "Skill" << oper_tag.name << "is not ready";
-            static const bool save_infinitely = std::filesystem::exists("DEBUG_skill_ready.txt");
-            if (!save_infinitely) {
+            if (!suppress_error_backoff) {
                 constexpr int MaxRetry = 3;
                 constexpr int BackoffSeconds = 15;
                 if (++retry >= MaxRetry) {
@@ -1504,7 +1511,7 @@ void asst::BattleHelper::save_map(const cv::Mat& image)
     }
     // Keep lossless evidence before annotations obscure small random objects.
     // This is the same observed frame, with no additional capture or game input.
-    utils::save_debug_image(image, utils::path("debug") / "map_raw", false, "", m_stage_name + suffix);
+    utils::save_debug_image(image, utils::path("debug") / "map_raw", true, "", m_stage_name + suffix);
     std::vector<int> jpeg_params = { cv::IMWRITE_JPEG_QUALITY, 50, cv::IMWRITE_JPEG_OPTIMIZE, 1 };
     utils::save_debug_image(draw, utils::path("debug") / "map", true, "", m_stage_name + suffix, "jpeg", jpeg_params);
 }
@@ -1651,8 +1658,8 @@ bool asst::BattleHelper::click_skill(int timeout_ms)
 
 #ifdef ASST_DEBUG
     if (!top_view.empty()) {
-        // false positive 样本用作技能就绪识别的数据集，不做自动清理
-        utils::save_debug_image(top_view, utils::path("debug") / "skill", false, "", m_stage_name);
+        // Retain recent false-positive samples for skill-readiness analysis.
+        utils::save_debug_image(top_view, utils::path("debug") / "skill", true, "", m_stage_name);
     }
 #endif
     cancel_oper_selection();

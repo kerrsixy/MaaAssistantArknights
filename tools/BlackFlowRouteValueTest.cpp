@@ -1,6 +1,9 @@
 #include <iostream>
 
+#include "Config/Roguelike/BlackFlow/BlackFlowStrategyConfig.h"
+#include "Config/Roguelike/RoguelikeShoppingConfig.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowPlanner.h"
+#include "Utils/Platform.hpp"
 
 int main()
 {
@@ -105,6 +108,63 @@ int main()
     expect(
         uncertain && uncertain.decision.selected->movement == MovementKind::Walk && uncertain_uses == 0,
         "a zero lower bound does not spend persistent charges as guaranteed large rewards");
+
+    using namespace asst;
+    if (!RoguelikeShopping.load(utils::path("resource/roguelike/BlackFlow/shopping.json")) ||
+        !BlackFlowStrategy.load(utils::path("resource/roguelike/BlackFlow/strategy.json"))) {
+        return 2;
+    }
+    const auto ending1 = BlackFlowStrategy.resolve_profile("ending1");
+    if (!ending1) {
+        return 3;
+    }
+    RunState first_floor;
+    first_floor.floor = 1;
+    first_floor.resources.action_points = 3;
+    PolicyCandidate exit_walk;
+    exit_walk.safe = true;
+    exit_walk.move.action_id = "exit_walk";
+    exit_walk.move.predicted_action_point_cost = 2;
+    exit_walk.facts.set("candidate.node_type", std::string("final"));
+    exit_walk.facts.set("candidate.combat", false);
+    auto exit_processing = exit_walk;
+    exit_processing.move.action_id = "exit_processing";
+    exit_processing.move.movement = MovementKind::M11;
+    exit_processing.move.predicted_action_point_cost = 1;
+    exit_processing.processing_move_count = exit_processing.persistent_processing_move_count = 1;
+    auto emergency = exit_walk;
+    emergency.move.action_id = "emergency_combat";
+    emergency.facts.set("candidate.node_type", std::string("battle_elite"));
+    emergency.facts.set("candidate.combat", true);
+    emergency.battle_count = 1;
+    emergency.milestone_progress.emplace("ending1_floor1_battles", 1);
+    PolicyExecutor executor;
+    const auto choose = [&](int life, bool known, const std::vector<PolicyCandidate>& candidates) {
+        FactStore life_facts;
+        life_facts.set("current_floor", std::int64_t { 1 });
+        life_facts.set("goal_life_known", known);
+        life_facts.set("goal_life", std::int64_t { life });
+        return executor.choose(*ending1, life_facts, {}, first_floor, ResourceRegistry {}, {}, candidates);
+    };
+    const auto selected = [](const PolicyDecision& decision, const char* id) {
+        return decision.selected && decision.selected->action_id == id;
+    };
+    const std::vector alternatives { emergency, exit_processing, exit_walk };
+    expect(selected(choose(2, true, alternatives), "exit_walk"), "N10 floor 1 at two life takes the walking exit");
+    const auto critical = choose(2, true, { emergency, exit_walk });
+    expect(
+        critical.decisive_rule_id == "ending1_critical_life_take_reachable_exit" &&
+            critical.reason_category == DecisionReasonCategory::SafetyFallback,
+        "the emergency combat loses on the safety rule before reward upside");
+    expect(
+        selected(choose(1, true, { emergency, exit_processing }), "exit_processing"),
+        "critical life may use processing to enter the only direct exit");
+    expect(selected(choose(3, true, alternatives), "emergency_combat"), "ordinary life keeps reward ranking");
+    expect(selected(choose(2, false, alternatives), "emergency_combat"), "unknown life keeps reward ranking");
+    exit_walk.safe = false;
+    expect(
+        selected(choose(2, true, { exit_walk, emergency }), "emergency_combat"),
+        "an unsafe exit cannot displace the only safe continuation");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

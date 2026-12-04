@@ -1,3 +1,4 @@
+import os
 import tempfile
 import threading
 import unittest
@@ -13,6 +14,7 @@ from blackflow_live_run import (
     MSG_TASK_CHAIN_COMPLETED,
     MSG_TASK_CHAIN_ERROR,
     LiveDriver,
+    artifact_bytes,
 )
 
 
@@ -34,6 +36,8 @@ class LiveWaitTests(unittest.TestCase):
         driver._done = threading.Event()
         driver._lock = threading.Lock()
         driver._records = []
+        driver._callback_bytes = 0
+        driver._budget_exceeded = False
         driver.stop = Mock()
         return driver
 
@@ -73,6 +77,42 @@ class LiveWaitTests(unittest.TestCase):
             (driver.out_dir / "stop.request").touch()
             self.assertFalse(driver.wait(1))
             driver.stop.assert_called_once()
+
+    def test_run_artifact_limit_stops_native_worker(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.make_driver(directory)
+            driver.running = Mock(return_value=True)
+            (driver.out_dir / "diagnostic.png").write_bytes(b"abc")
+            with patch("blackflow_live_run.RUN_ARTIFACT_LIMIT", 3):
+                self.assertFalse(driver.wait(1))
+            self.assertTrue(driver._budget_exceeded)
+            driver.stop.assert_called_once()
+
+    def test_run_uses_smaller_remaining_managed_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            driver = self.make_driver(directory)
+            driver.running = Mock(return_value=True)
+            (driver.out_dir / "diagnostic.png").write_bytes(b"abc")
+
+            self.assertFalse(driver.wait(1, artifact_limit=3))
+            self.assertTrue(driver._budget_exceeded)
+            driver.stop.assert_called_once()
+
+    def test_managed_budget_counts_shared_capture_once(self):
+        with tempfile.TemporaryDirectory() as directory:
+            first = Path(directory) / "first"
+            second = Path(directory) / "second"
+            first.mkdir()
+            second.mkdir()
+            original = first / "original.png"
+            original.write_bytes(b"abc")
+            os.link(original, second / "duplicate.png")
+            (second / "independent.png").write_bytes(b"abc")
+
+            seen_links = set()
+            self.assertEqual(artifact_bytes(first, seen_links=seen_links), 3)
+            self.assertEqual(artifact_bytes(second, seen_links=seen_links), 3)
+            self.assertEqual(artifact_bytes(second), 6)
 
     def test_idle_worker_does_not_require_a_callback(self):
         with tempfile.TemporaryDirectory() as directory:

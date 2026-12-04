@@ -85,11 +85,8 @@ protected:
 
     static void init_skill_ready_file_queue_locked(const std::filesystem::path& dir, SkillReadyFileQueue& file_queue);
 
-    static bool save_skill_ready_debug_image(
-        const cv::Mat& image,
-        const std::string& subfolder,
-        const std::string& filename,
-        bool auto_clean);
+    static bool
+        save_skill_ready_debug_image(const cv::Mat& image, const std::string& subfolder, const std::string& filename);
 
     ObjectOfInterest m_object_of_interest; // 待识别的目标
     Point m_base_point;

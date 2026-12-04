@@ -24,6 +24,7 @@ import datetime
 import json
 import os
 import pathlib
+import shutil
 import sys
 import threading
 import time
@@ -39,6 +40,13 @@ ADB_CONFIG = "MuMuEmulator12"
 MSG_CONNECTION_INFO = 2
 MSG_ALL_TASKS_COMPLETED = 3
 MSG_ASYNC_CALL_INFO = 4
+# Keep verification artifacts bounded even when the native task runs indefinitely.
+RUN_ARTIFACT_LIMIT = 384 * 1024 * 1024
+MANAGED_ARTIFACT_LIMIT = 1024 * 1024 * 1024
+MANAGED_RUN_MARKER = ".blackflow-live-run"
+CALLBACK_LIMIT = 32 * 1024 * 1024
+MIN_DISK_FREE = 1024 * 1024 * 1024
+
 MSG_INTERNAL_ERROR = 0
 MSG_TASK_CHAIN_ERROR = 10_000
 MSG_TASK_CHAIN_COMPLETED = 10_002
@@ -61,6 +69,25 @@ KEEP_MSGS = {
 def default_out_dir():
     stamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
     return LOG_ROOT / f"blackflow_live_{stamp}"
+
+
+def artifact_bytes(directory, *, seen_links=None):
+    size = 0
+    if seen_links is None:
+        seen_links = set()
+    for root, _, names in os.walk(directory):
+        for name in names:
+            try:
+                file = (pathlib.Path(root) / name).stat()
+            except FileNotFoundError:
+                continue  # Log rotation can move a file during the walk.
+            if file.st_nlink > 1 and file.st_ino:
+                identity = file.st_dev, file.st_ino
+                if identity in seen_links:
+                    continue
+                seen_links.add(identity)
+            size += file.st_size
+    return size
 
 
 def is_fresh_lobby(state):
@@ -329,6 +356,8 @@ class LiveDriver:
         self.out_dir = pathlib.Path(out_dir)
         self.out_dir.mkdir(parents=True, exist_ok=True)
         self._records = []
+        self._callback_bytes = 0
+        self._budget_exceeded = False
         self._lock = threading.Lock()
         self._done = threading.Event()
         self._observation = None
@@ -391,6 +420,11 @@ class LiveDriver:
     def _on_callback(self, msg, text):
         record = {"t": time.time(), "msg": msg, "details": text}
         with self._lock:
+            record_bytes = len(json.dumps(record, ensure_ascii=False).encode("utf-8")) + 1
+            if self._callback_bytes + record_bytes > CALLBACK_LIMIT:
+                self._budget_exceeded = True
+                return
+            self._callback_bytes += record_bytes
             self._records.append(record)
         observer = getattr(self, "_observation", None)
         if observer is not None:
@@ -415,9 +449,7 @@ class LiveDriver:
         if not interesting:
             return
         line = f"[{msg}] {what or subtask or cls}"
-        if msg == MSG_SUBTASK_EXTRA_INFO and what.startswith("BlackFlow"):
-            line += " " + json.dumps(parsed.get("details", {}), ensure_ascii=False)
-        elif msg in (MSG_SUBTASK_ERROR, MSG_TASK_CHAIN_ERROR, MSG_INTERNAL_ERROR):
+        if msg in (MSG_SUBTASK_ERROR, MSG_TASK_CHAIN_ERROR, MSG_INTERNAL_ERROR):
             line += " " + json.dumps(parsed.get("details", {}), ensure_ascii=False)
         print(line, flush=True)
 
@@ -619,16 +651,34 @@ class LiveDriver:
             "unattended_first_ending_proven": False,
         }
 
-    def wait(self, seconds=None):
+    def wait(self, seconds=None, *, artifact_limit=None):
         if seconds is not None and seconds < 0:
             raise ValueError("Wait limit cannot be negative")
+        if artifact_limit is None:
+            artifact_limit = RUN_ARTIFACT_LIMIT
+        if artifact_limit <= 0:
+            raise ValueError("Artifact limit must be positive")
         deadline = None if seconds is None else time.monotonic() + seconds
         observer = getattr(self, "_observation", None)
+        next_disk_check = 0.0
         while deadline is None or time.monotonic() < deadline:
             if not self.running():
                 if observer is not None:
                     observer.poll(self.snapshot, final=True)
                 return True
+            now = time.monotonic()
+            if now >= next_disk_check:
+                next_disk_check = now + 5
+                self._budget_exceeded |= (
+                    artifact_bytes(self.out_dir) + self._callback_bytes >= artifact_limit
+                    or shutil.disk_usage(self.out_dir).free <= MIN_DISK_FREE
+                )
+            if self._budget_exceeded:
+                print("Diagnostic storage budget reached; stopping in place", flush=True)
+                if observer is not None:
+                    observer.close()
+                self.stop()
+                return False
             # Cooperative diagnostic stops retain the normal final screenshot,
             # callback save and handle cleanup instead of killing Python.
             if (self.out_dir / "stop.request").is_file():
@@ -729,6 +779,12 @@ def main():
         help="每场最多采样次数（含重复帧和失败），默认 40",
     )
     parser.add_argument(
+        "--battle-observation-stage",
+        action="append",
+        default=[],
+        help="仅采样指定战斗名称，可重复指定；结算取证独立采集",
+    )
+    parser.add_argument(
         "--scan-account-modules",
         action=argparse.BooleanOptionalAction,
         default=True,
@@ -742,7 +798,7 @@ def main():
         help="探索间分配生命游戏点数；--no-life-game 用于独立验证尚未通过时的流程回归",
     )
     parser.add_argument(
-        "--diagnostics", choices=("normal", "full", "detailed"), default="full"
+        "--diagnostics", choices=("normal", "full", "detailed"), default="normal"
     )
     parser.add_argument(
         "--squad", default="远程战术分队", help="远程分队；黑流资源会按账号可用分队回退"
@@ -756,6 +812,8 @@ def main():
     args = parser.parse_args()
     if args.seconds < 0:
         parser.error("--seconds must be nonnegative; 0 waits for native completion")
+    if args.battle_observation_stage and args.battle_observation_interval == 0:
+        parser.error("--battle-observation-stage requires an observation interval")
 
     out_dir = pathlib.Path(args.out) if args.out else default_out_dir()
     if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
@@ -770,11 +828,27 @@ def main():
                 out_dir,
                 args.battle_observation_interval,
                 args.battle_observation_limit,
+                stages=args.battle_observation_stage,
             )
         except ValueError as error:
             parser.error(str(error))
 
     print(f"out dir: {out_dir}", flush=True)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(out_dir).free <= MIN_DISK_FREE:
+        print("Insufficient free space for run evidence; no task was started", flush=True)
+        return 4
+    seen_links = set()
+    previous_run_bytes = sum(
+        artifact_bytes(run, seen_links=seen_links)
+        for run in out_dir.parent.iterdir()
+        if run != out_dir and (run / MANAGED_RUN_MARKER).is_file()
+    )
+    run_artifact_limit = min(RUN_ARTIFACT_LIMIT, MANAGED_ARTIFACT_LIMIT - previous_run_bytes)
+    if run_artifact_limit <= 0:
+        print("Managed run storage limit reached; no task was started", flush=True)
+        return 4
+    (out_dir / MANAGED_RUN_MARKER).touch()
     driver = LiveDriver(out_dir, args.core_dir)
     driver._observation = observer
     try:
@@ -840,13 +914,14 @@ def main():
             params["roles"] = args.roles
         if args.core_char:
             params["core_char_list"] = [{"name": args.core_char, "use_support": False}]
-        print("params: " + json.dumps(params, ensure_ascii=False), flush=True)
+        public_params = {key: value for key, value in params.items() if key != "account_cache_file"}
+        print("params: " + json.dumps(public_params, ensure_ascii=False), flush=True)
         driver.append_task("Roguelike", params)
         if not driver.start():
             print("AsstStart failed", flush=True)
             return 2
         print("task started", flush=True)
-        finished = driver.wait(None if args.seconds == 0 else args.seconds)
+        finished = driver.wait(None if args.seconds == 0 else args.seconds, artifact_limit=run_artifact_limit)
         path = driver.fresh_snapshot("final_screen.png")
         print(f"final snapshot: {path}", flush=True)
         require_settlement = args.mode == 0 and args.starts > 0
@@ -867,6 +942,8 @@ def main():
             "finished": finished,
             "stop_requested": (out_dir / "stop.request").is_file(),
             "wait_limit_seconds": args.seconds,
+            "storage_budget_bytes": run_artifact_limit,
+            "storage_budget_exceeded": driver._budget_exceeded,
             "task_exit_code": exit_code,
             "settlement_required": require_settlement,
             "final_lobby": final_lobby,

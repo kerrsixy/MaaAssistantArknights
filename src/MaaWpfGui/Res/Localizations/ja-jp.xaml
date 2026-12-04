@@ -1521,6 +1521,7 @@ DEBUGディレクトリに保存される画像には数量制限があり、超
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetDog.Tip">次の探索の開始時に希望を1追加で獲得。</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent">襁褓の羽蛇</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent.Tip">次の探索の支援選択肢に、ランダムな青色の襁褓の生き物が1つ追加される。育成するこの探索では少なくとも2つの層を通過する必要がある。</system:String>
+    <system:String x:Key="Roguelike.BlackFlow.DifficultyUnconfirmed">黒流の目標難度を確認できませんでした。指定 {0}、認識 {1}。探索は開始されていません。</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending">目標エンディング</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending1">第一エンディング · 強制再起動（仮）</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending2">第二エンディング · 次元再構築（仮）</system:String>

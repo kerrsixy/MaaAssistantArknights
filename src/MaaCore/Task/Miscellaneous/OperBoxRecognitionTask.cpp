@@ -105,7 +105,10 @@ bool asst::OperBoxRecognitionTask::swipe_and_analyze()
             else if (!swipe_page()) {
                 return false;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(700));
+            // Traversal profiles already wait for the page in the swipe task.
+            if (!m_traversal_profile && !sleep(700)) {
+                return false;
+            }
         }
         first_page = false;
         if (m_page_guard && !m_page_guard()) {

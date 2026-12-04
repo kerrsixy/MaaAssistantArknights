@@ -109,6 +109,9 @@ enum class SubRole
     Special_Alchemist,        // 炼金师; 投掷炼金单元协助作战, 引星棘刺, 锡人
     Special_SkyWalker,        // 巡空者; 起飞后阻挡2个飞行敌人, 予愿安洁莉娜, 云迹
     Special_Dispatcher,       // 调遣师; 行铃
+
+    // 罗兰
+    Sniper_MechanizedRifleman,
 };
 
 // 统一变量名：

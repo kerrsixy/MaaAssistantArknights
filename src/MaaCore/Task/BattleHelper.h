@@ -245,6 +245,7 @@ protected:
     std::unordered_map<battle::OperNameTag, int> m_skill_error_count;
     // 上次使用技能的时间, <实际职业,名称> -> <时间>
     std::unordered_map<battle::OperNameTag, std::chrono::steady_clock::time_point> m_last_use_skill_time;
+    bool m_deployment_drag_diagnostics = false;
     int m_camera_count = 0;
     bool m_in_speedup = false; // 是否处于2倍速
     std::pair<double, double> m_camera_shift = { 0., 0. };

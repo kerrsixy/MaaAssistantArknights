@@ -17,6 +17,7 @@
 #include "MaaUtils/ImageIo.h"
 #include "MaaUtils/Time.hpp"
 #include "RoguelikeOperEvidence.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 #include "Utils/WorkingDir.hpp"
 #include "Vision/Roguelike/RoguelikeSkillSelectionImageAnalyzer.h"
@@ -204,6 +205,9 @@ json::value asst::commit_preparation_observations(
     std::filesystem::create_directories(directory, error);
     const auto filename = MAA_NS::format_now_for_filename() + "_preparation_" + std::to_string(sequence) + ".png";
     const auto path = directory / utils::path(filename);
+    if (!error && !frame.empty()) {
+        utils::filenum_ctrl(directory, 23);
+    }
     const bool saved = !error && !frame.empty() && MAA_NS::imwrite(path, frame);
     if (!saved) {
         LogWarn << __FUNCTION__ << "Preparation frame evidence could not be persisted" << path;

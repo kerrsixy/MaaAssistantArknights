@@ -231,13 +231,20 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_blackflow_expedition_member
         };
         callback(AsstMsg::SubTaskExtraInfo, receipt);
     };
-    auto image = ctrler()->get_image();
-    auto observed = observe_expedition_selector(image, members);
-    for (int attempt = 0; !observed.selector_verified && attempt < 2 && !need_exit(); ++attempt) {
-        sleep(350);
+    cv::Mat image;
+    const auto read_selector = [&] {
         image = ctrler()->get_image();
-        observed = observe_expedition_selector(image, members);
-    }
+        auto observation = observe_expedition_selector(image, members);
+        for (int retry = 0; !observation.selector_verified && retry < 2 && !need_exit(); ++retry) {
+            if (!sleep(350)) {
+                break;
+            }
+            image = ctrler()->get_image();
+            observation = observe_expedition_selector(image, members);
+        }
+        return observation;
+    };
+    auto observed = read_selector();
     const auto cancel_to_rest = [&] {
         if (need_exit() || !observed.selector_verified || !observed.back) {
             report("selector_or_back_unverified", false, false);
@@ -281,13 +288,11 @@ bool asst::RoguelikeStageEncounterTaskPlugin::select_blackflow_expedition_member
         if (!sleep(250)) {
             return false;
         }
-        image = ctrler()->get_image();
-        observed = observe_expedition_selector(image, members);
+        observed = read_selector();
     }
     // A new capture binds the exact footer name and enabled confirmation in
     // the same frame. A preview click or remembered portrait is not authority.
-    image = ctrler()->get_image();
-    observed = observe_expedition_selector(image, members);
+    observed = read_selector();
     if (!observed.selector_verified || observed.selected_name != m_expedition_candidate || !observed.confirm ||
         need_exit()) {
         return cancel_to_rest();

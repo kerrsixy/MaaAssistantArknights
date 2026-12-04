@@ -20,7 +20,10 @@ void BlackFlowPauseTransition::observe(const PauseTransitionFrame& frame)
             frame.received_ms - m_pause->captured_ms > SuccessorMaxAgeMs) {
             reject("pending_expired_or_clock_unknown");
         }
-        else if (frame.strong_running) {
+        else if (frame.strong_running && (!frame.hud_known || frame.kills != m_pause->total)) {
+            // The completion animation can restore the running glyph briefly
+            // while the same completed counter stays visible. Keep waiting
+            // for the positive result task without issuing battle input.
             reject("strong_running_returned");
         }
         else if (frame.hud_known && frame.total != m_pause->total) {

@@ -28,6 +28,7 @@
 #include "Controller/Controller.h"
 #include "Task/AbstractTask.h"
 #include "Task/ProcessTask.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 #include "Utils/StringMisc.hpp"
 #include "Vision/OCRer.h"
@@ -375,6 +376,10 @@ bool BlackFlowTaskPort::preview(
     std::filesystem::create_directories(preview_dir, ec);
     const auto frame_id = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     const auto frame_path = preview_dir / utils::path("preview-" + frame_id + ".png");
+    if (!ec) {
+        // Frame and receipt are stored together for each recent preview.
+        utils::filenum_ctrl(preview_dir, 46);
+    }
     const bool frame_saved = !ec && MAA_NS::imwrite(frame_path, image);
     bind_move_preview_identity_frame(
         preview,

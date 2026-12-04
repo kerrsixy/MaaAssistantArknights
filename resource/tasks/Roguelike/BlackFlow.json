@@ -19,6 +19,13 @@
         "text": ["干员列表"],
         "roi": [880, 105, 180, 55]
     },
+    "BlackFlowExpeditionListText": {
+        "algorithm": "OcrDetect",
+        "text": ["干员列表"],
+        "fullMatch": true,
+        "withoutDet": true,
+        "roi": [904, 119, 90, 30]
+    },
     "BlackFlowExpeditionAvailable": {
         "algorithm": "OcrDetect",
         "text": ["以上干员可被调遣"],
@@ -247,6 +254,7 @@
             "BlackFlow@Roguelike@AccountMonthlySignInClose",
             "BlackFlow@Roguelike@AccountAnnouncementClose",
             "BlackFlow@Roguelike@AccountMissionCompletedReturn",
+            "BlackFlow@Roguelike@AccountProfileReturn",
             "BlackFlow@Roguelike@AccountHome",
             "BlackFlow@Roguelike@AccountHomeCurrent",
             "BlackFlow@Roguelike@AccountFloorIntro",
@@ -366,6 +374,11 @@
     "BlackFlow@Roguelike@AccountFloorIntro": {
         "Doc": "A saved exploration may already show its floor introduction. Use the guarded title-plus-quote entry, then return to account verification before routing.",
         "baseTask": "BlackFlow@Roguelike@ResumeFloorIntro",
+        "next": ["BlackFlow@Roguelike@AccountBegin"]
+    },
+    "BlackFlow@Roguelike@AccountProfileReturn": {
+        "baseTask": "BlackFlowAccountIdentity@ReturnFromSelfProfile",
+        "template": ["Return.png", "Return-White.png"],
         "next": ["BlackFlow@Roguelike@AccountBegin"]
     },
     "BlackFlow@Roguelike@AccountMapReturn": {
@@ -564,6 +577,22 @@
         "postDelay": 800,
         "template": "BlackFlow@Roguelike@StartExplore.png",
         "roi": [958, 530, 322, 189]
+    },
+    "BlackFlow@Roguelike@ChooseDifficulty_AnalyzeCurrentDifficulty": {
+        "baseTask": "Roguelike@ChooseDifficulty_AnalyzeCurrentDifficulty",
+        "roi": [438, 321, 185, 121]
+    },
+    "BlackFlow@Roguelike@ChooseDifficultyHigher": {
+        "baseTask": "Roguelike@ChooseDifficultyConfirm",
+        "action": "ClickRect",
+        "specificRect": [525, 218, 10, 10],
+        "postDelay": 650
+    },
+    "BlackFlow@Roguelike@ChooseDifficultyLower": {
+        "baseTask": "Roguelike@ChooseDifficultyConfirm",
+        "action": "ClickRect",
+        "specificRect": [525, 527, 10, 10],
+        "postDelay": 650
     },
     "BlackFlow@Roguelike@ChooseOper": {
         "next": [
@@ -1787,7 +1816,8 @@
     },
     "BlackFlow@Roguelike@MovementPanelBackClick": {
         "algorithm": "JustReturn",
-        "sub": ["BlackFlow@Roguelike@MovementPanelBackClickOnce*2", "BlackFlow@Roguelike@MovementPanelBackClickWait"]
+        "sub": ["BlackFlow@Roguelike@MovementPanelBackClickOnce", "BlackFlow@Roguelike@MovementPanelBackClickWait"],
+        "Doc": "Close once per attempt. The movement plugin rechecks the panel title before another input."
     },
     "BlackFlow@Roguelike@MovementPanelBackClickLoaded": {
         "algorithm": "JustReturn"
@@ -3784,9 +3814,12 @@
         "Doc": "The service Leave button first changes to Confirm Leave; this second positive OCR is required.",
         "algorithm": "OcrDetect",
         "action": "ClickSelf",
-        "roi": [1170, 550, 110, 75],
+        "roi": [1100, 550, 180, 80],
         "text": ["确认离开"],
+        "ocrReplace": [["^天确认离开$", "确认离开"]],
         "fullMatch": true,
+        "withoutDet": true,
+        "requiredPage": "BlackFlow@Roguelike@StashedRecruitReady",
         "maxTimes": 3,
         "postDelay": 500,
         "next": [
@@ -4009,6 +4042,7 @@
         "algorithm": "JustReturn",
         "action": "DoNothing",
         "next": [
+            "BlackFlowAccountIdentity@ReturnFromSelfProfile",
             "BlackFlowAccountScan@Home",
             "BlackFlowAccountScan@HomeCurrent",
             "BlackFlowAccountScan@Home@QuickSwitch@ToHome#next"
@@ -4017,6 +4051,7 @@
     "BlackFlowAccountScan@Home": {
         "baseTask": "Home",
         "template": ["SwitchTheme@ToggleSettingsMenu.png", "SwitchTheme@ToggleSettingsMenu-v2.png"],
+        "requiredPage": "BlackFlow@Roguelike@AccountHomeTerminal",
         "action": "DoNothing",
         "next": []
     },
@@ -4568,6 +4603,19 @@
         "action": "DoNothing",
         "next": []
     },
+    "BlackFlowAccountIdentity@ReturnFromSelfProfile": {
+        "baseTask": "ReturnButton",
+        "template": ["Return.png", "Return-White.png"],
+        "requiredPage": "BlackFlowAccountIdentity@OwnInfo",
+        "maxTimes": 1,
+        "postDelay": 900,
+        "next": [
+            "BlackFlowAccountScan@Home",
+            "BlackFlowAccountScan@HomeCurrent",
+            "BlackFlowAccountScan@Home@QuickSwitch@ToHome#next"
+        ],
+        "onErrorNext": []
+    },
     "BlackFlowAccountIdentity@OpenSelfProfile": {
         "requiredPage": "BlackFlow@Roguelike@AccountHomeTerminal",
         "excludedPages": [
@@ -4577,7 +4625,7 @@
         ],
         "maxTimes": 1,
         "postDelay": 1000,
-        "next": ["BlackFlowAccountIdentity@SelectSelfProfile"],
+        "next": ["BlackFlowAccountIdentity@SelfProfilePage", "BlackFlowAccountIdentity@SelectSelfProfile"],
         "algorithm": "OcrDetect",
         "roi": [250, 500, 200, 200],
         "text": ["好友"],

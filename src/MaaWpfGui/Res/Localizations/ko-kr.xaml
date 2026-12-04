@@ -1519,6 +1519,7 @@ OF-1 스테이지가 개방되지 않은 경우에는 선택하지 마세요.</s
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetDog.Tip">다음 탐험 시작 시 희망 1을 추가로 획득합니다.</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent">포대기의 깃털 뱀</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent.Tip">다음 탐험의 지원 선택지에 무작위 파란색 포대기 생물이 하나 추가됩니다. 육성하는 이번 탐험에서 최소 2개 층을 통과해야 합니다.</system:String>
+    <system:String x:Key="Roguelike.BlackFlow.DifficultyUnconfirmed">블랙플로 목표 난이도를 확인하지 못했습니다. 지정 {0}, 감지 {1}. 탐사는 시작되지 않았습니다.</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending">목표 엔딩</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending1">제1 엔딩 · 강제 재시작 (强制重启)</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending2">제2 엔딩 · 차원 재구성 (维度重构)</system:String>

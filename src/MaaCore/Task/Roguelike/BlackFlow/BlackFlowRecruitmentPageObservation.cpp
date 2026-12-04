@@ -7,6 +7,7 @@
 #include "Config/Roguelike/RoguelikeTrainingConfig.h"
 #include "MaaUtils/ImageIo.h"
 #include "MaaUtils/Time.hpp"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 
 namespace asst::blackflow::recruitment_page_observation_detail
@@ -58,6 +59,10 @@ json::value make_recruitment_page_observation(
         }
         else {
             try {
+                // Retain recent evidence for quote auditing without accumulating
+                // a screenshot for every recruitment page indefinitely.
+                constexpr size_t max_recruitment_frames = 60;
+                utils::filenum_ctrl(directory, max_recruitment_frames - 1);
                 frame_saved = MAA_NS::imwrite(path, frame);
                 if (!frame_saved) {
                     frame_error = "evidence_frame_write_failed";

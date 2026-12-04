@@ -35,7 +35,7 @@ class BattleObservationRecorder:
     TERMINAL_CAPTURE_LIMIT = 48
     TERMINAL_EVENT_LIMIT = 32
 
-    def __init__(self, out_dir, interval, limit):
+    def __init__(self, out_dir, interval, limit, *, stages=()):
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError("Observation interval must be positive and finite")
         if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
@@ -46,6 +46,7 @@ class BattleObservationRecorder:
         self.terminal_directory.mkdir(parents=True, exist_ok=False)
         self.interval = interval
         self.limit = limit
+        self.stages = frozenset(stages)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._generation = 0
@@ -234,6 +235,7 @@ class BattleObservationRecorder:
                 state is not None
                 and (not self._task_ended or (final and terminal_due))
                 and (not final or terminal_due)
+                and (terminal_due or not self.stages or state["stage"] in self.stages)
                 and now >= state["next_due"]
                 and state["attempt"]
                 < (self.TERMINAL_BURST_LIMIT if terminal_due else self.limit)

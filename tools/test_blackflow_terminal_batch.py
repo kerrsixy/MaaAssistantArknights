@@ -43,6 +43,8 @@ class TerminalBatchTests(unittest.TestCase):
     def driver(self, running):
         driver = object.__new__(live.LiveDriver)
         driver.out_dir = self.root
+        driver._callback_bytes = 0
+        driver._budget_exceeded = False
         driver._done = threading.Event()
         driver.running = Mock(side_effect=running)
         driver.stop = Mock()

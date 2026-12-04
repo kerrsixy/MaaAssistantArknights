@@ -802,10 +802,8 @@ void BlackFlowSession::request_diagnostics(DiagnosticTrigger trigger, json::obje
     }
     // 常规推图也保留逐层图像证据，供人工核对地图识别、Buff 范围和路线。
     bool include_images = allow_images;
-    // Full diagnostics is explicitly used for manual per-floor verification;
-    // do not silently drop later route snapshots after the package cap.
-    if (include_images && m_diagnostics.level != DiagnosticLevel::Full &&
-        m_persisted_image_packages >= m_diagnostics.image_package_limit) {
+    // Preserve route snapshots after the image quota is exhausted.
+    if (include_images && m_persisted_image_packages >= m_diagnostics.image_package_limit) {
         include_images = false;
     }
     if (!include_images && m_diagnostics.level == DiagnosticLevel::Normal) {

@@ -552,20 +552,27 @@ bool asst::RoguelikeFormationTaskPlugin::select(RoguelikeFormationImageAnalyzer:
     }
     Log.info(__FUNCTION__, "select oper", oper.name, "on page", cur_page);
     if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
-        if (!formation_operator_name_known(oper.name)) {
+        const auto identities = formation_operator_identities(oper.name);
+        if (identities.empty()) {
             return false;
         }
         RoguelikeFormationImageAnalyzer current(ctrler()->get_image());
-        if (!current.analyze(
-                m_config->get_theme() == RoguelikeTheme::BlackFlow ? "BlackFlow@RoguelikeFormationOcr"
-                                                                   : "RoguelikeFormationOcr")) {
+        constexpr auto ocr_task = "BlackFlow@RoguelikeFormationOcr";
+        const auto same_name = [&](const auto& card) {
+            return card.name == oper.name;
+        };
+        // A stable, uniquely named card normally stays in place after a selection.
+        // If it moved or its name is unclear, use the same frame for a full lookup.
+        const bool located = identities.size() == 1 && current.analyze(ocr_task, oper.rect) &&
+                             current.get_result().size() == 1 && same_name(current.get_result().front());
+        if (!located && !current.analyze(ocr_task)) {
             return false;
         }
         const auto& cards = current.get_result();
-        if (std::ranges::count_if(cards, [&](const auto& x) { return x.name == oper.name; }) != 1) {
+        if (std::ranges::count_if(cards, same_name) != 1) {
             return false;
         }
-        const auto target = std::ranges::find_if(cards, [&](const auto& x) { return x.name == oper.name; });
+        const auto target = std::ranges::find_if(cards, same_name);
         if (!formation_member_available(*target)) {
             return false;
         }

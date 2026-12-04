@@ -1519,6 +1519,7 @@ DEBUG 目錄下儲存的圖片有數量限制，超出後會自動清理舊圖�
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetDog.Tip">下一局開局額外獲得 1 希望。</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent">襁褓羽蛇</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent.Tip">下一局的支援選項裡多一個隨機的藍色襁褓生靈。培育所在的這一局須至少通過兩層。</system:String>
+    <system:String x:Key="Roguelike.BlackFlow.DifficultyUnconfirmed">黑流樹海未能確認目標保密等級。目標 {0}，辨識 {1}。本輪探索尚未開始。</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending">目標結局</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending1">一結局 · 強制重啟</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending2">二結局 · 維度重構</system:String>

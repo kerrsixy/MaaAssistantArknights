@@ -10,6 +10,7 @@
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 #include "Utils/Platform.hpp"
 #include "Utils/WorkingDir.hpp"
@@ -96,9 +97,9 @@ std::optional<LifeGameScreenObservation> BlackFlowLifeGameTaskPlugin::observe_st
         const auto directory = UserDir.get() / utils::path("debug/blackflow/life_game");
         std::filesystem::create_directories(directory, ec);
         if (!ec) {
-            const auto file = directory / utils::path(
-                                              "life_" + m_config->account_client() + "_" + m_config->account_uid() +
-                                              "_" + m_last_observation_stamp + ".png");
+            constexpr std::size_t EvidenceLimit = 32;
+            utils::filenum_ctrl(directory, EvidenceLimit - 1);
+            const auto file = directory / utils::path("life_" + m_last_observation_stamp + ".png");
             try {
                 if (cv::imwrite(utils::path_to_utf8_string(file), stable_image)) {
                     m_last_evidence_file = file;

@@ -1518,6 +1518,7 @@ Recruitment permits are consumed faster than acquired; normally the timer expire
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetDog.Tip">Gain 1 extra Hope at the start of the next run.</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent">Swaddled Feathered Serpent</system:String>
     <system:String x:Key="Roguelike.BlackFlow.CultivationTargetFeatheredSerpent.Tip">Adds a random blue swaddled creature to the support options in the next run. The run in which it is cultivated must pass through at least two floors.</system:String>
+    <system:String x:Key="Roguelike.BlackFlow.DifficultyUnconfirmed">Could not confirm the BlackFlow difficulty. Requested {0}, detected {1}. Exploration has not started.</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending">Target Ending</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending1">Ending 1 · 强制重启 (Forced Restart)</system:String>
     <system:String x:Key="Roguelike.BlackFlow.Ending2">Ending 2 · 维度重构 (Dimensional Reconstruction)</system:String>

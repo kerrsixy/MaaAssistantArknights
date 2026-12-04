@@ -1843,6 +1843,19 @@ public class AsstProxy
 
     private static void ProcSubTaskError(JObject details)
     {
+        if (details["what"]?.ToString() == "BlackFlowDifficultySelectionFailed")
+        {
+            var requested = details["details"]?["requested"]?.ToObject<int>();
+            var observed = details["details"]?["observed"]?.ToObject<int>();
+            Instances.TaskQueueViewModel.AddLog(
+                LocalizationHelper.GetStringFormat(
+                    "Roguelike.BlackFlow.DifficultyUnconfirmed",
+                    requested?.ToString() ?? "?",
+                    observed is >= 0 ? observed.ToString() : "?"),
+                UiLogColor.Error);
+            return;
+        }
+
         string subTask = details["subtask"]?.ToString() ?? string.Empty;
         AsstTaskId taskId = details["taskid"]?.ToObject<AsstTaskId>() ?? 0;
         switch (subTask)

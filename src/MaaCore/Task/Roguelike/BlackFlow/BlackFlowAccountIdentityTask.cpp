@@ -58,7 +58,9 @@ bool asst::blackflow::BlackFlowAccountIdentityTask::_run()
             return false;
         }
         ProcessTask open(*this, { "BlackFlowAccountIdentity@OpenSelfProfile" });
-        open.set_retry_times(1);
+        // The friend entry can open the remembered tab several seconds after the input.
+        // Retry page recognition while limiting the entry and tab actions to one each.
+        open.set_retry_times(5);
         open.set_times_limit("BlackFlowAccountIdentity@OpenSelfProfile", 1);
         if (open.run()) {
             for (int shot = 0; shot < 3 && !need_exit(); ++shot) {

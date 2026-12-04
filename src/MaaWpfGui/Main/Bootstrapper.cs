@@ -75,8 +75,6 @@ public class Bootstrapper : Bootstrapper<RootViewModel>
     private static string KeepAwakeDataName => "MAA_KEEPAWAKEDATA_" + InstanceKey;
 
     public static readonly string UiLogFile = Path.Combine(PathsHelper.DebugDir, "gui.log");
-    public static readonly string UiLogBakFile = Path.Combine(PathsHelper.DebugDir, "gui.bak.log");
-    public static readonly string UiLogTmpFile = Path.Combine(PathsHelper.DebugDir, "gui.tmp.log");
     public static readonly string CoreLogFile = Path.Combine(PathsHelper.DebugDir, "asst.log");
     public static readonly string CoreLogBakFile = Path.Combine(PathsHelper.DebugDir, "asst.bak.log");
 
@@ -605,27 +603,14 @@ public class Bootstrapper : Bootstrapper<RootViewModel>
     /// <param name="args">命令行参数，用于横幅记录。</param>
     private static void InitializeLogger(string[] args)
     {
-        if (File.Exists(UiLogFile) && new FileInfo(UiLogFile).Length > 4 * 1024 * 1024)
-        {
-            try
-            {
-                // 先腾开 gui.log 再动 bak：日志句柄被另一实例持有时在此步失败，bak 完好，下次启动再滚动；
-                // overwrite 覆盖上次滚动中途退出残留的 tmp
-                File.Move(UiLogFile, UiLogTmpFile, overwrite: true);
-                File.Delete(UiLogBakFile);
-                File.Move(UiLogTmpFile, UiLogBakFile);
-            }
-            catch (Exception)
-            {
-                // 滚动失败（多实例占用、权限等）不挡启动，append 现有 gui.log 继续；此时 logger 未建，无法记日志
-            }
-        }
-
         // Bootstrap serilog
         var loggerConfiguration = new LoggerConfiguration()
             .WriteTo.Debug(outputTemplate: "[{Timestamp:HH:mm:ss}][{Level:u3}]{ClassName} <{ThreadId}> {Message:lj}{NewLine}{Exception}")
             .WriteTo.File(
                 UiLogFile,
+                fileSizeLimitBytes: 4 * 1024 * 1024,
+                rollOnFileSizeLimit: true,
+                retainedFileCountLimit: 2,
                 outputTemplate: "[{Timestamp:yyyy-MM-dd HH:mm:ss.fff}][{Level:u3}]{ClassName} <{ThreadId}> {Message:lj}{NewLine}{Exception}")
             .Enrich.With<ClassNameEnricher>()
             .Enrich.FromLogContext()

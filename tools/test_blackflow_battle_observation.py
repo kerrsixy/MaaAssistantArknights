@@ -61,6 +61,18 @@ class ObservationTests(ObservationFixture, unittest.TestCase):
             )
         )
 
+    def test_stage_filter_samples_only_the_requested_battle(self):
+        self.recorder = BattleObservationRecorder(
+            self.root / "filtered", 2, 3, stages=["光荣远征"]
+        )
+        self.recorder.callback(20_003, event())
+        self.recorder.poll(self.snapshot, 0)
+        self.assertEqual(self.calls, 0)
+        self.recorder.callback(20_003, event(name="光荣远征"))
+        self.recorder.poll(self.snapshot, 1)
+        self.assertEqual(self.calls, 1)
+        self.assertEqual(self.rows()[0]["stage"], "光荣远征")
+
     def test_same_stage_new_battle_does_not_inherit_hash_or_label(self):
         self.recorder.callback(20_003, event())
         self.recorder.poll(self.snapshot, 0)
@@ -333,6 +345,8 @@ class DriverWaitEvidenceTests(unittest.TestCase):
     def fake_driver(self, observer, root, running):
         class Fake:
             out_dir = root
+            _callback_bytes = 0
+            _budget_exceeded = False
             _observation = observer
             _done = threading.Event()
             stopped = False

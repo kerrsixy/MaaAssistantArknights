@@ -1039,8 +1039,12 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     // 页码小于一半: 划回最左边再往右
     bool is_rtl = false;
 
+    // Refind will read the current page again before clicking the selected card.
+    const bool first_page_still_visible = raw_paging && forward_swipe_calls == 1 && last_observed_step == 1 &&
+                                          paging_stop_reason == "raw_geometry_unchanged" &&
+                                          selected_oper->page_index == 0;
     // 如果划动过，判断目标角色离哪个方向更近
-    if (i != 0) {
+    if (i != 0 && !first_page_still_visible) {
         is_rtl = (selected_oper->page_index * 2) >= i;
         if (!is_rtl) {
             // 从左往右需要先划回最左边

@@ -59,6 +59,8 @@ class RuntimeBindingTests(unittest.TestCase):
     def test_requested_live_stop_exits_wait_without_destroying_driver(self):
         driver = object.__new__(live.LiveDriver)
         driver.out_dir = self.root
+        driver._callback_bytes = 0
+        driver._budget_exceeded = False
         driver._done = threading.Event()
         driver.running = Mock(return_value=True)
         driver.stop = Mock(return_value=True)
@@ -85,6 +87,26 @@ class RuntimeBindingTests(unittest.TestCase):
         self.assertIn(
             "BlackFlow@Roguelike@LastReward-EnterPoint",
             tasks["BlackFlow@Roguelike@SquadConfirmLeave"]["next"],
+        )
+
+    def test_profile_recovery_handles_the_remembered_card_tab(self):
+        tasks = json.loads(
+            (live.REPO_ROOT / "resource/tasks/Roguelike/BlackFlow.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        identity = "BlackFlowAccountIdentity@"
+        self.assertEqual(
+            tasks[identity + "OpenSelfProfile"]["next"],
+            [identity + "SelfProfilePage", identity + "SelectSelfProfile"],
+        )
+        back = tasks[identity + "ReturnFromSelfProfile"]
+        guard = tasks[back["requiredPage"]]
+        self.assertEqual(guard["action"], "DoNothing")
+        self.assertFalse(guard.get("requiredPage") or guard.get("excludedPages"))
+        self.assertEqual(
+            tasks["BlackFlow@Roguelike@AccountProfileReturn"]["template"],
+            back["template"],
         )
 
     def setUp(self):
@@ -220,6 +242,7 @@ class RuntimeBindingTests(unittest.TestCase):
                 out = self.root / f"run-{scan}"
                 out.mkdir()
                 driver = Mock()
+                driver._budget_exceeded = False
                 driver.result_summary.return_value = {}
                 driver.fresh_snapshot.return_value = image
                 driver.save.return_value = (self.root / "callbacks.jsonl", 0)
@@ -254,7 +277,7 @@ class RuntimeBindingTests(unittest.TestCase):
                 self.assertEqual(task, "Roguelike")
                 self.assertEqual(params["scan_account_modules"], scan)
                 self.assertEqual(params["account_cache_file"], "same-uid.json")
-                driver.wait.assert_called_once_with(None)
+                driver.wait.assert_called_once_with(None, artifact_limit=live.RUN_ARTIFACT_LIMIT)
                 driver.completion_exit_code.assert_called_once_with(
                     True, require_settlement=True, lobby_verified=True
                 )

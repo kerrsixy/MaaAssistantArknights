@@ -918,8 +918,9 @@ PolicyDecision PolicyExecutor::choose(
 
         append_binding_groups();
         for (const PolicyRule* rule : active_rules) {
-            if (rule->kind == RuleKind::Prefer && rule->tier == PolicyTier::ResourceReserve) {
-                add_rule(*rule, DecisionReasonCategory::ResourceReserve);
+            if (rule->kind == RuleKind::Prefer &&
+                (rule->tier == PolicyTier::Safety || rule->tier == PolicyTier::ResourceReserve)) {
+                add_rule(*rule, category_for_tier(rule->tier));
             }
         }
         append_milestone_groups(MilestoneKind::Preferred, DecisionReasonCategory::PreferredGoal);

@@ -32,6 +32,7 @@
 #include "Task/Roguelike/BlackFlow/BlackFlowHunterPreludeController.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowSoulEvidenceBuffer.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowSummonRetreat.h"
+#include "Utils/DebugImageHelper.hpp"
 #include "Utils/Logger.hpp"
 #include "Utils/WorkingDir.hpp"
 #include "Vision/Matcher.h"
@@ -111,9 +112,11 @@ void asst::RoguelikeBattleTaskPlugin::reset_in_run_variables()
     flush_pause_classification("run_reset");
 }
 
-bool asst::RoguelikeBattleTaskPlugin::load_params([[maybe_unused]] const json::value& params)
+bool asst::RoguelikeBattleTaskPlugin::load_params(const json::value& params)
 {
     invalidate_prepared_primary();
+    const auto diagnostics = params.get("blackflow_diagnostics", std::string("normal"));
+    m_deployment_drag_diagnostics = diagnostics == "full" || diagnostics == "detailed";
 #ifdef ASST_DEBUG
     m_resume_stage = params.get("battle_resume_stage", std::string());
 #endif
@@ -303,8 +306,13 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         }
     }
     speed_up();
-    bool timeout = false;
+    const bool track_battle_progress = m_config->get_theme() == RoguelikeTheme::BlackFlow;
+    // Preserve the two-minute recovery interval when the first intervention is delayed by recent progress.
+    constexpr auto stall_window = 2min;
     auto start_time = std::chrono::steady_clock::now();
+    auto last_progress = start_time;
+    int most_kills_observed = 0;
+    std::optional<std::chrono::steady_clock::time_point> timeout_recovery;
     cv::Mat image, image_prev;
     while (!need_exit()) {
         const auto iteration_started = std::chrono::steady_clock::now();
@@ -322,19 +330,32 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         }
         image_prev = std::move(image);
 
+        const auto now = std::chrono::steady_clock::now();
         if (m_waiting_for_manual_resume) {
-            start_time += std::chrono::steady_clock::now() - iteration_started;
+            const auto paused_duration = now - iteration_started;
+            start_time += paused_duration;
+            last_progress += paused_duration;
+            if (timeout_recovery) {
+                *timeout_recovery += paused_duration;
+            }
             continue;
         }
 
-        auto duration = std::chrono::steady_clock::now() - start_time;
-        if (!timeout && duration > 8min) {
-            timeout = true;
+        if (track_battle_progress && m_total_kills > 0 && m_kills <= m_total_kills && m_kills > most_kills_observed) {
+            most_kills_observed = m_kills;
+            last_progress = now;
+        }
+        const auto duration = now - start_time;
+        const bool stalled = !track_battle_progress || now - last_progress >= stall_window;
+        if (!timeout_recovery && duration > 8min && stalled) {
             Log.info("Timeout, retreat!");
             // 超时了，一般是某个怪被干员卡住了，一直不结束。
             all_melee_retreat();
+            timeout_recovery = std::chrono::steady_clock::now();
         }
-        else if (timeout && duration > 10min) {
+        else if (
+            timeout_recovery && duration > 10min && stalled &&
+            (!track_battle_progress || now - *timeout_recovery >= stall_window)) {
             Log.info("Timeout again, abandon!");
             // 超时撤退了还一直卡着，只能放弃了
             abandon();
@@ -2939,8 +2960,11 @@ std::string
                           utils::path(std::to_string(pause_observation_clock()) + ".png");
         std::error_code error;
         std::filesystem::create_directories(path.parent_path(), error);
-        if (!error && MAA_NS::imwrite(path, image)) {
-            return utils::path_to_utf8_string(path);
+        if (!error) {
+            utils::filenum_ctrl(path.parent_path(), 15);
+            if (MAA_NS::imwrite(path, image)) {
+                return utils::path_to_utf8_string(path);
+            }
         }
     }
     catch (...) {

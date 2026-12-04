@@ -16,7 +16,7 @@ bool asst::RoguelikeFormationImageAnalyzer::analyze()
     return analyze("RoguelikeFormationOcr");
 }
 
-bool asst::RoguelikeFormationImageAnalyzer::analyze(const std::string& ocr_task_name)
+bool asst::RoguelikeFormationImageAnalyzer::analyze(const std::string& ocr_task_name, std::optional<Rect> expected_card)
 {
     m_result.clear();
 
@@ -35,11 +35,23 @@ bool asst::RoguelikeFormationImageAnalyzer::analyze(const std::string& ocr_task_
         const auto& templ = TemplResource::get_instance().get_templ(stable->templ_names.front());
         const auto grid = legacy->roi;
         card_domain = grid;
-        analyzer.set_roi(
-            { grid.x - card_move.x,
-              grid.y - card_move.y,
-              grid.width - card_move.width + templ.cols,
-              grid.height - card_move.height + templ.rows });
+        Rect search { grid.x - card_move.x,
+                      grid.y - card_move.y,
+                      grid.width - card_move.width + templ.cols,
+                      grid.height - card_move.height + templ.rows };
+        if (expected_card) {
+            constexpr int anchor_margin = 14;
+            search = correct_rect(
+                { expected_card->x - card_move.x - anchor_margin,
+                  expected_card->y - card_move.y - anchor_margin,
+                  templ.cols + 2 * anchor_margin,
+                  templ.rows + 2 * anchor_margin },
+                search);
+            if (search.width < templ.cols || search.height < templ.rows) {
+                return false;
+            }
+        }
+        analyzer.set_roi(search);
         analyzer.set_flag_rect_move(card_move.move(Task.get(ocr_task_name)->roi));
     }
     auto replace_task = Task.get<OcrTaskInfo>("CharsNameOcrReplace");

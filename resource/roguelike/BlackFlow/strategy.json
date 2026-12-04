@@ -1068,6 +1068,21 @@
                     }
                 },
                 {
+                    "id": "ending1_critical_life_take_reachable_exit",
+                    "kind": "prefer",
+                    "tier": "safety",
+                    "rank": 10,
+                    "description": "At 1–2 confirmed life, prefer a directly reachable exit over optional rewards.",
+                    "when": {
+                        "all": [
+                            { "fact": "goal_life_known", "op": "eq", "value": true },
+                            { "fact": "goal_life", "op": "gt", "value": 0 },
+                            { "fact": "goal_life", "op": "le", "value": 2 }
+                        ]
+                    },
+                    "candidate_if": { "fact": "candidate.node_type", "op": "eq", "value": "final" }
+                },
+                {
                     "id": "ending1_low_life_limit_optional_combat",
                     "kind": "prefer",
                     "tier": "safety",

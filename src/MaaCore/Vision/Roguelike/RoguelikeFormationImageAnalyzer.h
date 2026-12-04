@@ -1,4 +1,7 @@
 #pragma once
+
+#include <optional>
+
 #include "Vision/VisionHelper.h"
 
 namespace asst
@@ -22,7 +25,7 @@ public:
     virtual ~RoguelikeFormationImageAnalyzer() override = default;
 
     bool analyze();
-    bool analyze(const std::string& ocr_task_name);
+    bool analyze(const std::string& ocr_task_name, std::optional<Rect> expected_card = std::nullopt);
 
     const std::vector<FormationOper>& get_result() const noexcept;
 

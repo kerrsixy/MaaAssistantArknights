@@ -2,6 +2,7 @@
 
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
+#include "MaaUtils/NoWarningCV.hpp"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
 #include "Vision/Matcher.h"
@@ -11,6 +12,7 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::load_params([[maybe_unused]] 
 {
     m_config->set_observed_difficulty(std::nullopt);
     m_current_difficulty = -1;
+    m_has_changed = false;
     const RoguelikeMode mode = m_config->get_mode();
 
     // 深入调查和月度小队模式不需要选择难度
@@ -84,6 +86,22 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::_run()
     const int difficulty = m_config->get_run_for_collectible() ? m_collectible_difficulty : m_config->get_difficulty();
     Log.info(__FUNCTION__, "| current_difficulty:", m_current_difficulty, "next difficulty:", difficulty);
 
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+        if (select_blackflow_difficulty(difficulty)) {
+            m_has_changed = true;
+            return true;
+        }
+
+        LogError << __FUNCTION__ << "Unable to verify BlackFlow difficulty; exploration was not started"
+                 << "requested:" << difficulty << "observed:" << m_current_difficulty;
+        auto info = basic_info();
+        info["what"] = "BlackFlowDifficultySelectionFailed";
+        info["details"] = json::object { { "requested", difficulty }, { "observed", m_current_difficulty } };
+        callback(AsstMsg::SubTaskError, info);
+        m_task_ptr->set_enable(false);
+        return false;
+    }
+
     // 仅在插件记录的当前难度与目标难度不一致时重新选择难度
     select_difficulty(difficulty);
 
@@ -96,9 +114,28 @@ int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty() co
     LogTraceFunction;
     m_config->set_observed_difficulty(std::nullopt);
 
-    const cv::Mat image = ctrler()->get_image();
+    cv::Mat image = ctrler()->get_image();
+    const auto name = m_config->get_theme() + "@Roguelike@ChooseDifficulty_AnalyzeCurrentDifficulty";
+    if (m_config->get_theme() == RoguelikeTheme::BlackFlow) {
+        const auto task = Task.get<OcrTaskInfo>(name);
+        const auto roi = make_rect<cv::Rect>(task->roi);
+        if (image.empty() || (roi & cv::Rect(0, 0, image.cols, image.rows)) != roi) {
+            return -1;
+        }
+
+        // The selected digit is saturated; the foliage printed behind it is
+        // muted and can make OCR mistake the upper loop of 9 for a complete 0.
+        image = image.clone();
+        cv::Mat hsv, digit;
+        cv::cvtColor(image(roi), hsv, cv::COLOR_BGR2HSV);
+        cv::inRange(hsv, cv::Scalar(0, 125, 98), cv::Scalar(179, 255, 255), digit);
+        if (cv::countNonZero(digit) < 500) {
+            return -1;
+        }
+        cv::cvtColor(digit, image(roi), cv::COLOR_GRAY2BGR);
+    }
     OCRer analyzer(image);
-    analyzer.set_task_info("Roguelike@ChooseDifficulty_AnalyzeCurrentDifficulty");
+    analyzer.set_task_info(name);
     if (analyzer.analyze()) {
         const std::string text = analyzer.get_result().front().text;
         Log.info("Detected difficulty text:", text);
@@ -131,6 +168,69 @@ int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty_with
         LogWarn << __FUNCTION__ << "| failed to detect current difficulty, retry:" << retry + 1 << "/" << max_retry + 1;
     }
     return difficulty;
+}
+
+bool asst::RoguelikeDifficultySelectionTaskPlugin::select_blackflow_difficulty(const int difficulty)
+{
+    if (difficulty == -1) {
+        return true;
+    }
+
+    const std::string prefix = "BlackFlow@Roguelike@ChooseDifficulty";
+    if (!ProcessTask(*this, { prefix + "Enter" }).set_retry_times(2).run()) {
+        return false;
+    }
+
+    OCRer confirm(ctrler()->get_image());
+    confirm.set_task_info(prefix + "Confirm");
+    if (!confirm.analyze()) {
+        return false;
+    }
+
+    if (difficulty == INT_MAX) {
+        for (int i = 0; i < 2; ++i) {
+            if (!ProcessTask(*this, { "SwipeToTheDown" }).set_retry_times(0).run()) {
+                return false;
+            }
+        }
+    }
+
+    m_current_difficulty = detect_current_difficulty_with_retry();
+    constexpr int max_difficulty = 20;
+    for (int step = 0; difficulty != INT_MAX && m_current_difficulty >= 0 && m_current_difficulty != difficulty &&
+                       step < max_difficulty;
+         ++step) {
+        const bool higher = m_current_difficulty < difficulty;
+        const int adjacent = m_current_difficulty + (higher ? 1 : -1);
+        const std::string task_name = prefix + (higher ? "Higher" : "Lower");
+        if (!ProcessTask(*this, { task_name }).set_retry_times(0).run()) {
+            return false;
+        }
+        const int previous = m_current_difficulty;
+        m_current_difficulty = detect_current_difficulty_with_retry();
+        if (m_current_difficulty != adjacent) {
+            LogWarn << __FUNCTION__ << "Difficulty did not move to the adjacent option" << previous << adjacent
+                    << m_current_difficulty;
+            return false;
+        }
+    }
+
+    if (m_current_difficulty < 0 || (difficulty != INT_MAX && m_current_difficulty != difficulty)) {
+        return false;
+    }
+    const int verified_difficulty = m_current_difficulty;
+    m_config->set_observed_difficulty(std::nullopt);
+    if (!ProcessTask(*this, { prefix + "Confirm" }).set_retry_times(2).run()) {
+        return false;
+    }
+
+    Matcher lobby(ctrler()->get_image());
+    lobby.set_task_info("BlackFlow@Roguelike@StartExplore-EnterCheck");
+    if (!lobby.analyze()) {
+        return false;
+    }
+    m_config->set_observed_difficulty(verified_difficulty);
+    return true;
 }
 
 bool asst::RoguelikeDifficultySelectionTaskPlugin::select_difficulty(const int difficulty)

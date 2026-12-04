@@ -46,8 +46,18 @@ asst::blackflow::ExpeditionSelectorObservation asst::blackflow::observe_expediti
     };
     observation.departure_verified = unique_text("BlackFlowExpeditionDepartureTitle", 0.90).has_value() &&
                                      unique_text("BlackFlowExpeditionDepartureReceipt", 0.95).has_value();
-    const bool member_markers = unique_text("BlackFlowExpeditionList", 0.95).has_value() &&
-                                unique_text("BlackFlowExpeditionAvailable", 0.95).has_value();
+    const bool available = unique_text("BlackFlowExpeditionAvailable", 0.95).has_value();
+    const auto back = unique_text("BlackFlowExpeditionBack", 0.95);
+    bool list_verified = unique_text("BlackFlowExpeditionList", 0.95).has_value();
+    if (available && back && !list_verified) {
+        // Re-read the fixed label without the moving decorations beside it.
+        OCRer list_label(image);
+        list_label.set_task_info("BlackFlowExpeditionListText");
+        if (const auto label = list_label.analyze(); label && label->size() == 1) {
+            list_verified = label->front().score >= 0.95 && label->front().text == "干员列表";
+        }
+    }
+    const bool member_markers = available && list_verified;
     bool title_verified = unique_text("BlackFlowExpeditionTitle", 0.90).has_value();
     if (member_markers && !title_verified) {
         // The decorative infinity is merged into the unselected heading by
@@ -62,7 +72,7 @@ asst::blackflow::ExpeditionSelectorObservation asst::blackflow::observe_expediti
     if (!observation.selector_verified) {
         return observation;
     }
-    if (const auto back = unique_text("BlackFlowExpeditionBack", 0.95)) {
+    if (back) {
         observation.back = back->rect;
     }
     const auto sentence = unique_text("BlackFlowExpeditionSelected", 0.95);

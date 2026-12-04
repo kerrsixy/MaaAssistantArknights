@@ -137,8 +137,6 @@ BattlefieldClassifier::SkillReadyResult BattlefieldClassifier::skill_ready_analy
         .base_point = m_base_point,
     };
 
-    static const bool save_infinitely = std::filesystem::exists("DEBUG_skill_ready.txt");
-
     // 为重新训练模型截图
     struct point_state
     {
@@ -213,7 +211,7 @@ BattlefieldClassifier::SkillReadyResult BattlefieldClassifier::skill_ready_analy
             prob[1],
             prob[2]);
 
-        save_skill_ready_debug_image(image, subfolder, filename, !save_infinitely);
+        save_skill_ready_debug_image(image, subfolder, filename);
     }
 
     return result;
@@ -337,6 +335,9 @@ void BattlefieldClassifier::init_skill_ready_file_queue_locked(
         }
 
         const auto path = entry.path();
+        if (path.extension() != ".png") {
+            continue;
+        }
         const auto write_time = std::filesystem::last_write_time(path, entry_ec);
         if (entry_ec) {
             Log.warn(__FUNCTION__, "failed to query image timestamp", path, entry_ec.message());
@@ -353,25 +354,15 @@ void BattlefieldClassifier::init_skill_ready_file_queue_locked(
         return lhs.second < rhs.second;
     });
 
-    const std::size_t excess = files.size() > SkillReadyAutoCleanLimit ? files.size() - SkillReadyAutoCleanLimit : 0;
-    for (std::size_t i = 0; i < excess; ++i) {
-        std::error_code ec;
-        std::filesystem::remove(files[i].second, ec);
-        if (ec) {
-            Log.warn(__FUNCTION__, "failed to remove old image", files[i].second, ec.message());
-        }
-    }
-
-    for (std::size_t i = excess; i < files.size(); ++i) {
-        file_queue.files.emplace_back(std::move(files[i].second));
+    for (auto& file : files) {
+        file_queue.files.emplace_back(std::move(file.second));
     }
 }
 
 bool BattlefieldClassifier::save_skill_ready_debug_image(
     const cv::Mat& image,
     const std::string& subfolder,
-    const std::string& filename,
-    bool auto_clean)
+    const std::string& filename)
 {
     if (image.empty()) {
         return false;
@@ -388,55 +379,29 @@ bool BattlefieldClassifier::save_skill_ready_debug_image(
         return false;
     }
 
-    if (auto_clean) {
-        static std::map<std::filesystem::path, SkillReadyFileQueue> s_file_queues;
-        static std::mutex s_mutex;
-
-        std::filesystem::path old_path;
-        bool remove_old_path = false;
-
-        {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            auto& file_queue = s_file_queues[absolute_dir];
-            init_skill_ready_file_queue_locked(absolute_dir, file_queue);
-
-            if (file_queue.files.size() >= SkillReadyAutoCleanLimit) {
-                old_path = std::move(file_queue.files.front());
-                file_queue.files.pop_front();
-                remove_old_path = true;
-            }
-
-            file_queue.files.emplace_back(absolute_path);
-        }
-
-        if (remove_old_path) {
-            std::error_code ec;
-            std::filesystem::remove(old_path, ec);
-            if (ec) {
-                Log.warn(__FUNCTION__, "failed to remove old image", old_path, ec.message());
-            }
-        }
-
-        Log.trace("Save image", absolute_path);
-        if (!MAA_NS::imwrite(absolute_path, image)) {
-            std::lock_guard<std::mutex> lock(s_mutex);
-            auto queue_iter = s_file_queues.find(absolute_dir);
-            if (queue_iter != s_file_queues.end()) {
-                auto& files = queue_iter->second.files;
-                for (auto iter = files.end(); iter != files.begin();) {
-                    --iter;
-                    if (*iter == absolute_path) {
-                        files.erase(iter);
-                        break;
-                    }
-                }
-            }
+    static std::map<std::filesystem::path, SkillReadyFileQueue> s_file_queues;
+    static std::mutex s_mutex;
+    std::lock_guard<std::mutex> lock(s_mutex);
+    auto& file_queue = s_file_queues[absolute_dir];
+    init_skill_ready_file_queue_locked(absolute_dir, file_queue);
+    if (std::ranges::find(file_queue.files, absolute_path) != file_queue.files.end()) {
+        return true;
+    }
+    while (file_queue.files.size() >= SkillReadyAutoCleanLimit) {
+        const auto& oldest = file_queue.files.front();
+        std::error_code remove_ec;
+        std::filesystem::remove(oldest, remove_ec);
+        if (remove_ec) {
+            Log.warn(__FUNCTION__, "failed to remove old image", oldest, remove_ec.message());
             return false;
         }
-
-        return true;
+        file_queue.files.pop_front();
     }
 
     Log.trace("Save image", absolute_path);
-    return MAA_NS::imwrite(absolute_path, image);
+    if (!MAA_NS::imwrite(absolute_path, image)) {
+        return false;
+    }
+    file_queue.files.emplace_back(absolute_path);
+    return true;
 }

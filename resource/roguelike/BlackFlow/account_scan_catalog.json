@@ -1,7 +1,7 @@
 {
     "schema_version": 1,
     "theme": "BlackFlow",
-    "snapshot_label": "2026-11-01",
+    "snapshot_label": "2026-12-04",
     "label_is_not_game_version_proof": true,
     "target_source": "recruitment.account_module joined to original equipment ownership and upgrade phases",
     "account_scan_performed": false,
@@ -167,21 +167,21 @@
         }
     ],
     "source_files": {
-        "recruitment": {
-            "name": "recruitment.json",
-            "sha256": "462e792889319d6d810ccce38d0e3bcd53cc0892dd9fc14fc8adab03d20e857a"
-        },
         "characters": {
-            "name": "character_table_20261101.json",
-            "sha256": "ab3aa4cda8293c8eb7563fd2a7fe8aee2940ef0e90e1f6bf8a2df20d67876423"
+            "name": "character_table.json",
+            "sha256": "2da6efabc403692b2d1275071323b5e3c96173a24df42de6ff3da38a36f099af"
         },
         "equipment": {
             "name": "uniequip_table.json",
-            "sha256": "bf52dd566a70dd73164ee18b0d1885f534a950c228ed3c7d8626b7231fe1dc41"
+            "sha256": "337eefbd84208a7f1ec7391d5de047bd1015a37edc071e2e2870faa7e78915b0"
         },
         "battle_equipment": {
             "name": "battle_equip_table.json",
-            "sha256": "c98bb981106069d31356233a4a2cf2e05991b52fb30c2771d79b3b30597e9702"
+            "sha256": "9442f13c6266e31e0fdfa952972ef876683e8a335879a461483da08499561cf4"
+        },
+        "recruitment": {
+            "name": "recruitment.json",
+            "sha256": "dd3aa76caef5f4251d9cfb46251272515889a358bc06ff02e7df50fcb12b6caf"
         }
     }
 }
