@@ -638,7 +638,7 @@
             "node_type": "fate"
         }
     ],
-    "avoided_combat_stages": ["未来见闻"],
+    "avoided_combat_stages": ["未来见闻", "灵魂归宿"],
     "combat_readiness_profiles": [
         {
             "id": "convergence_authored_sustain_v1",

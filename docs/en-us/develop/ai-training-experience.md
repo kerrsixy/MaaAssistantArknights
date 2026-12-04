@@ -1811,3 +1811,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An independent B-server N10 run with Wiš’adel and the ranged squad cleared floor 2 ｢无主地｣ at 32/32 with 6/6 life and two shield points. On floor 3 it skipped ｢圆石技艺｣ at the same action-point balance and cleared ｢铁腕迷思｣. Floor 4 stopped in stored recruitment before settlement because the leave limit included two earlier successful visits.
 - Each positively identified decision now resets the bounded leave and confirm retries. Both controls require the service page. Native replay used the original stuck frame and an unrelated reward screen. A live diagnostic follow-up completed both leave actions and returned to the exit event; later assisted entry into floor 5 makes this run ineligible for unattended regression.
+
+## Floor 5 ｢灵魂归宿｣ and settlement evidence
+
+- The assisted B-server N10 save walked through a floor 5 paired door, spending one action point from eight to seven, then reached the scrap shop. The following ordinary combat, ｢灵魂归宿｣, had no validated placement plan. Wiš’adel, Typhon and Mechanist deployed. The last observed count was 16 with one life before loss. The assisted settlement recorded 744 points and four completed floors.
+- Optional entry now cancels on this stage's positively identified preview. The final settlement display survived capture deduplication and the native receipt was kept. This sample is diagnostic and excluded from unattended clears.
