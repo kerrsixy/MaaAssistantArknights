@@ -146,6 +146,34 @@ class EvidenceRotationTests(unittest.TestCase):
         self.assertTrue(old[0].exists())
         self.assertTrue(all(path.exists() for path in new))
 
+    def test_historical_duplicate_evidence_shares_bytes_and_keeps_every_path(self):
+        completed = self.make_run("completed", 500)
+        frames = [
+            self.write(completed, f"terminal_observations/frame_{index}.png", size=8192)
+            for index in range(3)
+        ]
+        distinct = b"y" * 8192
+        frames[-1].write_bytes(distinct)
+        active = self.make_run("active")
+        active_frames = [
+            self.write(active, f"battle_observations/frame_{index}.png", size=8192)
+            for index in range(2)
+        ]
+        pinned = self.make_run("pinned", 500)
+        self.write(pinned, ".keep-evidence", 0)
+        pinned_frames = [
+            self.write(pinned, f"terminal_observations/frame_{index}.png", size=8192)
+            for index in range(2)
+        ]
+        before = managed_bytes(self.root)
+        self.assertEqual(rotate_completed(self.root, 0), before - 8192)
+        self.assertTrue(os.path.samefile(*frames[:2]))
+        self.assertEqual(frames[1].read_bytes(), b"x" * 8192)
+        self.assertEqual(frames[-1].read_bytes(), distinct)
+        self.assertFalse(os.path.samefile(frames[-1], frames[0]))
+        self.assertFalse(os.path.samefile(*active_frames))
+        self.assertFalse(os.path.samefile(*pinned_frames))
+
     def test_shared_files_free_space_only_after_last_managed_link(self):
         earlier = self.make_run("earlier", 600)
         later = self.make_run("later", 500)

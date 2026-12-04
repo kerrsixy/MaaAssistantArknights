@@ -61,6 +61,14 @@ def _plain_directory(path):
     return bool(info and stat.S_ISDIR(info.st_mode))
 
 
+def _file_signature(info):
+    return (
+        None
+        if info is None
+        else (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+    )
+
+
 def _files(directory):
     if not _plain_directory(directory):
         return
@@ -248,18 +256,7 @@ def _archive_large_logs(run):
                     != hashlib.file_digest(decoded, "sha256").digest()
                 ):
                     continue
-            current = _regular_file(source)
-            if current is None or (
-                current.st_dev,
-                current.st_ino,
-                current.st_mtime_ns,
-                current.st_size,
-            ) != (
-                original.st_dev,
-                original.st_ino,
-                original.st_mtime_ns,
-                original.st_size,
-            ):
+            if _file_signature(_regular_file(source)) != _file_signature(original):
                 continue
             os.utime(temporary, ns=(original.st_atime_ns, original.st_mtime_ns))
             # Link only into a new name. Another rotator may already own it.
@@ -271,6 +268,51 @@ def _archive_large_logs(run):
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+    return changed
+
+
+def _link_identical_observations(run):
+    """Keep old receipt paths and preserve each distinct image once on disk."""
+    if (run / ".keep-evidence").exists():
+        return False
+    changed = False
+    for name in ("terminal_observations", "battle_observations"):
+        folder = run / name
+        if not _plain_directory(folder):
+            continue
+        by_size = defaultdict(list)
+        for path in sorted(folder.glob("*.png")):
+            original = _regular_file(path)
+            if original and original.st_size > 0:
+                by_size[original.st_size].append((path, _file_signature(original)))
+        for same_size in by_size.values():
+            if len(same_size) < 2:
+                continue
+            first = {}
+            for path, signature in same_size:
+                try:
+                    with path.open("rb") as source:
+                        digest = hashlib.file_digest(source, "sha256").digest()
+                    if _file_signature(_regular_file(path)) != signature:
+                        continue
+                    canonical, canonical_signature = first.setdefault(
+                        digest, (path, signature)
+                    )
+                    if signature[:2] == canonical_signature[:2]:
+                        continue
+                    if _file_signature(_regular_file(canonical)) != canonical_signature:
+                        continue
+                    with tempfile.TemporaryDirectory(
+                        dir=folder, prefix=".evidence-link-"
+                    ) as staging:
+                        replacement = Path(staging) / path.name
+                        os.link(canonical, replacement)
+                        if _file_signature(_regular_file(path)) != signature:
+                            continue
+                        os.replace(replacement, path)
+                    changed = True
+                except OSError:
+                    continue
     return changed
 
 
@@ -289,6 +331,8 @@ def rotate_completed(root, target_bytes, *, exclude=None):
             complete.append((finished, run))
     for _, run in sorted(complete):
         if _archive_large_logs(run):
+            size = managed_bytes(root)
+        if size > target_bytes and _link_identical_observations(run):
             size = managed_bytes(root)
         if size > target_bytes and prune_run(run, size - target_bytes, cutoff=now):
             # A shared inode may still occupy space through another run's link.
