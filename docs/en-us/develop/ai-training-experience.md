@@ -1793,3 +1793,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An independent B-server N10 sample won two battles and lost on floor 3 in ｢圆石技艺｣. It settled at 267 points and two completed floors with zero workflow errors. Wiš’adel, Mechanist and Click were confirmed deployed, and Elite 1 Kal’tsit Esperanta later entered through a different placement path. The battle started at life 7, with the last positive observation at 2. The authored direct-healing duty was unfilled.
 - Optional entry now uses the existing readiness check for the ordinary healer at (8,4) facing up, using current characters and real base range. When eligibility cannot be established the preview is dismissed and the route recalculated. Native replay rejects Elite 1 Esperanta and missing preparation evidence, and admits confirmed Elite 1 Eyjafjalla the Hvít Aska. Survival and victory still require live verification.
+
+## Reconciling paired-door landings
+
+- An independent B-server N10 run reached floor 4 and spent two action points on a ｢曲折密道｣ transfer, from five to three. The old recognizer read the destination behind the character marker as an empty tile. Map recovery then abandoned the run at 592 points and three completed floors.
+- An empty tile under the current marker gets a local check for the exposed door glyph. An alternate landing on the same floor requires a bound same-frame door preview, a fresh current marker and door glyph, and an observed deduction matching the preview. Failed recovery of a committed move stops in place and preserves the run. Twelve native checks passed, including the original landing frame and a control with its local glyph obscured. Live continuation remains to be verified.

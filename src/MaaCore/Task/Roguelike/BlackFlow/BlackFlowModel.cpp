@@ -1535,8 +1535,7 @@ bool MoveTransaction::mark_page_resolved(std::string* error)
     return true;
 }
 
-// 确认这次移动是否真的落到了预期的地方。两种都算成功：
-// 留在本层且落点符合预期，或者走的是出口、观察到已经身处下一层。
+// 本层移动以落点确认，成对密道可使用已核实的实际落点；出口以进入下一层确认。
 bool MoveTransaction::observe(MoveObservation observation, std::string* error)
 {
     const bool returned_to_same_floor = observation.floor == m_source_floor;
@@ -1544,12 +1543,18 @@ bool MoveTransaction::observe(MoveObservation observation, std::string* error)
                                      ? observation.current_node == m_proposal.landing
                                      : std::ranges::find(m_proposal.possible_landings, observation.current_node) !=
                                            m_proposal.possible_landings.end();
+    const bool observed_door_landing =
+        !landing_matches && m_proposal.controllable && m_proposal.movement == MovementKind::Walk && m_preview &&
+        m_preview->displayed_type == NodeType::Door && m_preview->identity_revealed && m_preview->identity_same_frame &&
+        m_preview->identity_source_node == m_proposal.source && m_preview->identity_target_node == m_proposal.target &&
+        observation.landed_type == NodeType::Door && observation.current_node != InvalidNodeId &&
+        observation.current_node != m_proposal.source && observation.current_node != m_proposal.target;
     // 走出口之后落点在下一层，本层的 landing 无从比对，只能用楼层推进来确认。
     const bool advanced_after_terminal = observation.floor == m_source_floor + 1 && is_exit_node_type(m_target_type);
     const bool stage_accepts_observation =
         m_stage == MoveTransactionStage::Committed || m_stage == MoveTransactionStage::PageResolved;
     if (!stage_accepts_observation || observation.viewport_revision <= m_viewport_revision ||
-        !((returned_to_same_floor && landing_matches) || advanced_after_terminal)) {
+        !((returned_to_same_floor && (landing_matches || observed_door_landing)) || advanced_after_terminal)) {
         if (error != nullptr) {
             *error = "next map observation does not match the committed move";
         }

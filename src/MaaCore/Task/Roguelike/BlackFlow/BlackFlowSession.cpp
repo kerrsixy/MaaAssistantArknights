@@ -1328,12 +1328,40 @@ bool BlackFlowSession::reconcile_committed_move(const BlackFlowPerceptionSnapsho
         observation.target_progress = landed->progress;
     }
 
+    const MoveCandidate& proposal = m_transaction->proposal();
+    const auto& preview = m_transaction->preview();
+    const bool correcting_transfer = proposal.controllable && observation.floor == m_run.floor &&
+                                     observation.current_node != proposal.landing && preview &&
+                                     preview->displayed_type == NodeType::Door;
+    if (correcting_transfer) {
+        const auto marker = std::ranges::find(
+            snapshot.observation.nodes,
+            snapshot.observation.current_marker_temporary_id,
+            &PerceptionNodeObservation::temporary_id);
+        const auto observed_ap =
+            resolve_observed_action_points(snapshot.run.action_points, snapshot.observation.hud_action_points);
+        if (marker == snapshot.observation.nodes.end() || !marker->exists || marker->type != "door" ||
+            snapshot.observation.current_marker_score <= 0 || !observed_ap ||
+            *observed_ap != m_run.resources.action_points - m_transaction->authoritative_cost()) {
+            if (error != nullptr) {
+                *error = "door landing needs a fresh current marker and the verified action point deduction";
+            }
+            return false;
+        }
+    }
+
     if (!m_transaction->observe(observation, error) || !m_transaction->apply(m_run, error)) {
         queue_warning(
             "post_move_mismatch",
             error == nullptr ? "map return does not match the committed movement" : *error,
             DiagnosticTrigger::PostMoveMismatch);
         return false;
+    }
+
+    if (correcting_transfer) {
+        LogInfo << __FUNCTION__ << "Observed alternate door landing" << "entry" << proposal.target << "planned"
+                << proposal.landing << "actual" << observation.current_node << "observed AP"
+                << observation.action_points;
     }
 
     m_run.floor = observation.floor;

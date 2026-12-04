@@ -166,7 +166,13 @@ bool BlackFlowRoutingTaskPlugin::_run()
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@RecoverMap-Enter");
         }
         else {
-            m_session->fail("map_rebuild_failed", cycle.error, FailureDisposition::RestartRun);
+            const auto* pending_move = m_session->transaction();
+            const bool preserve = pending_move && (pending_move->stage() == MoveTransactionStage::Committed ||
+                                                   pending_move->stage() == MoveTransactionStage::PageResolved);
+            m_session->fail(
+                "map_rebuild_failed",
+                cycle.error,
+                preserve ? FailureDisposition::StopTask : FailureDisposition::RestartRun);
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         }
         report_outputs();

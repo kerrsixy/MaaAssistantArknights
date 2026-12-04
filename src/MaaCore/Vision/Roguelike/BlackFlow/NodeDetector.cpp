@@ -1,5 +1,7 @@
 #include "Vision/Roguelike/BlackFlow/NodeDetector.h"
 
+#include "Config/TemplResource.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -12,6 +14,30 @@ namespace asst::blackflow::perception
 {
 namespace
 {
+
+double covered_door_score(const cv::Mat& image, cv::Point2f center)
+{
+    // The current marker obscures the left of the door glyph. Match only its exposed right side.
+    const cv::Mat glyph = TemplResource::get_instance().get_templ("Roguelike/BlackFlow/BlackFlow@Roguelike@door.png");
+    if (glyph.empty()) {
+        return 0.0;
+    }
+    const int covered_width = glyph.cols * 3 / 10;
+    const cv::Rect exposed(covered_width, 0, glyph.cols - covered_width, glyph.rows);
+    constexpr int tolerance = 8;
+    const cv::Point origin(cvRound(center.x) - glyph.cols / 2, cvRound(center.y) - glyph.rows / 2);
+    const cv::Rect search =
+        (exposed + origin + cv::Point(-tolerance, -tolerance) + cv::Size(2 * tolerance, 2 * tolerance)) &
+        cv::Rect(0, 0, image.cols, image.rows);
+    if (search.width < exposed.width || search.height < exposed.height) {
+        return 0.0;
+    }
+    cv::Mat scores;
+    cv::matchTemplate(image(search), glyph(exposed), scores, cv::TM_CCOEFF_NORMED);
+    double best_score = 0.0;
+    cv::minMaxLoc(scores, nullptr, &best_score);
+    return best_score;
+}
 
 double mean_annulus(const cv::Mat& gray, cv::Point2f center, double min_radius, double max_radius)
 {
@@ -568,6 +594,23 @@ NodeDetectionResult NodeDetector::detect(const cv::Mat& image, int rows, int col
                 node.confidence = marker_hit.score;
                 node.presence_frame_hits = 1;
                 node.empty_frame_hits = 1;
+            }
+            if (node.type == "empty") {
+                constexpr double door_threshold = 0.90;
+                const auto glyph_center =
+                    marker_hit.center() + cv::Point2f(static_cast<float>(marker_hit.rect.width), 0.0F);
+                const double door_score = covered_door_score(image, glyph_center);
+                if (door_score >= door_threshold) {
+                    node.kind = NodeKind::Large;
+                    node.type = "door";
+                    node.display_name = m_bridge.display_name_for(node.type);
+                    node.visual_center = glyph_center;
+                    node.confidence = door_score;
+                    node.large_score = door_score;
+                    node.large_frame_hits = 1;
+                    node.empty_frame_hits = 0;
+                    node.evidence.push_back("current_marker_door_glyph");
+                }
             }
             output.current_marker_node_id = node.id;
             output.current_marker_score = marker_hit.score;
