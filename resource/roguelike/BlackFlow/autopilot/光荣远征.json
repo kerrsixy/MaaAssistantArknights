@@ -11,14 +11,10 @@
         }
     ],
     "doc": [
-        "历史下方站位候选，未获本场实机安全或通关证明；原R17d败北及最后一击未知保留。",
-        "恢复EW4,5朝上与医疗4,3朝下；医疗先占位，因为4,3在EW基础魂域内。主挡5,5朝上，普通右区禁位及推金条职责保留。",
-        "普通持续医疗沿原正向名单并须实际基础范围覆盖EW4,5与挡者5,5；思衡托另作常态友方治疗备选并禁止本职责自动开技能，不能把S2冲击奶当持续HPS。",
-        "无合格奶、医疗冷却或位置已占时沿原collector规则不硬等不存在的奶，允许EW上场但明确缺奶风险及晚奶魂占格风险。未获空格/回收证据不可盲拖。",
-        "EW精一与精二3-9基础范围均覆盖下炮2,5、下厨3,5、上厨3,2与中央5,3；精一/非S3仅是基础攻击降级，不保证六发S3爆发、迷彩或承伤。",
-        "不直击上炮2,2与上行5,1/6,1。上炮仅可能借上厨附近溅射受击，仍需真实闭炮/末弹证据；不虚报补齐此职责。",
-        "改位没有脱离Boss所有爆区。当前wiki半径2轰炸无视迷彩，两布局都暴露于部分中央通过；原表Boom2与wiki100%伤害差异未解，不计算N10生存。",
-        "实际R17d若按19挡+19思衡托+24EW，主核需累计62费用，相比挡+EW43晚19；这是卡价受控加和，不是实机截止时间或HPS证明。保留无奶/E1/技能空窗退化与首漏风险，不额外塞无合格位置的卡达/司霆。"
+        "主阻挡5,5朝上，EW4,5朝上。原站位N10实战确认三人均落地，随后连续漏怪；下方EW基础范围有上路覆盖缺口，最后漏怪身份未知。",
+        "医疗优先4,6朝上，要求基础范围覆盖EW4,5与主挡5,5。下方不合格时可回退4,3朝下。思衡托在两地均只承担常态治疗，禁自动开技能。",
+        "EW之后，符合本局精英阶段与基础射程的副输出在4,3朝上拦截上路3,1和5,1，优先扩大至6,1。若医疗已占该格，沿用原三人阵。召唤物须经既有身份核验和同格回收。",
+        "EW仍覆盖下炮2,5、下厨3,5、上厨3,2与中央5,3。上路候选不保证上炮关闭、投送分流击杀、在炮击下存活或本局通过。"
     ],
     "deploy_plan": [
         {
@@ -27,7 +23,61 @@
             "direction": "up",
             "minimum_elite": 1,
             "require_persistent_blocking": true,
-            "required_attack_tiles": [[5, 5]],
+            "required_attack_tiles": [
+                [5, 5]
+            ],
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["元素奶", "单奶", "群奶", "奶"],
+            "operator_names": [
+                "纯烬艾雅法拉",
+                "蜜莓",
+                "桑葚",
+                "哈洛德",
+                "褐果",
+                "Touch",
+                "流明",
+                "絮雨",
+                "闪灵",
+                "赫默",
+                "华法琳",
+                "苏苏洛",
+                "末药",
+                "嘉维尔",
+                "清流",
+                "安赛尔",
+                "芙蓉",
+                "锡兰",
+                "夜莺",
+                "白面鸮",
+                "调香师",
+                "微风",
+                "明椒",
+                "莎草"
+            ],
+            "minimum_elite": 1,
+            "prefer_group_order": true,
+            "location": [4, 6],
+            "direction": "up",
+            "required_range_tiles": [
+                [4, 5],
+                [5, 5]
+            ]
+        },
+        {
+            "groups": ["群奶"],
+            "operator_names": [
+                "凯尔希·思衡托"
+            ],
+            "location": [4, 6],
+            "direction": "up",
+            "minimum_elite": 1,
+            "required_range_tiles": [
+                [4, 5],
+                [5, 5]
+            ],
+            "allow_auto_skill": false,
             "prefer_group_order": true
         },
         {
@@ -65,11 +115,16 @@
             "required_range_tiles": [
                 [4, 5],
                 [5, 5]
+            ],
+            "exclusive_locations": [
+                [4, 6]
             ]
         },
         {
             "groups": ["群奶"],
-            "operator_names": ["凯尔希·思衡托"],
+            "operator_names": [
+                "凯尔希·思衡托"
+            ],
             "location": [4, 3],
             "direction": "down",
             "minimum_elite": 1,
@@ -78,11 +133,16 @@
                 [5, 5]
             ],
             "allow_auto_skill": false,
-            "prefer_group_order": true
+            "prefer_group_order": true,
+            "exclusive_locations": [
+                [4, 6]
+            ]
         },
         {
             "groups": ["益达"],
-            "operator_names": ["维什戴尔"],
+            "operator_names": [
+                "维什戴尔"
+            ],
             "location": [4, 5],
             "direction": "up",
             "minimum_elite": 1,
@@ -94,11 +154,41 @@
             ]
         },
         {
+            "groups": ["高台输出"],
+            "operator_names": [
+                "提丰",
+                "卡达",
+                "新约能天使",
+                "能天使",
+                "空弦",
+                "澄闪",
+                "荒芜拉普兰德"
+            ],
+            "location": [4, 3],
+            "direction": "up",
+            "minimum_elite": 1,
+            "exclude_starting_core": true,
+            "required_attack_tiles": [
+                [3, 1],
+                [5, 1]
+            ],
+            "preferred_attack_tiles": [
+                [6, 1]
+            ]
+        },
+        {
             "groups": ["其他地面"],
-            "operator_names": ["温蒂", "见行者", "阿消", "食铁兽"],
+            "operator_names": [
+                "温蒂",
+                "见行者",
+                "阿消",
+                "食铁兽"
+            ],
             "location": [5, 3],
             "direction": "down",
-            "required_attack_tiles": [[5, 4]]
+            "required_attack_tiles": [
+                [5, 4]
+            ]
         }
     ],
     "blacklist_location": [

@@ -177,12 +177,19 @@ int wmain(int argc, wchar_t** argv)
     }
     const auto& data = *stage;
     const auto blocker = plan_at(data, 0), medic = plan_at(data, 1), thinking_plan = plan_at(data, 2),
-               main = plan_at(data, 3);
+               medic_fallback = plan_at(data, 3), thinking_fallback = plan_at(data, 4), main = plan_at(data, 5),
+               upper = plan_at(data, 6);
     check(data.deploy_plan_only && data.reserve_deploy_cost, "strict authored-only behavior retained");
     check(
-        medic.location == Point { 4, 3 } && thinking_plan.location == medic.location &&
-            main.location == Point { 4, 5 } && main.direction == DeployDirection::Up,
-        "historical medic-before-core positions");
+        medic.location == Point { 4, 6 } && thinking_plan.location == medic.location &&
+            medic.direction == DeployDirection::Up && main.location == Point { 4, 5 } &&
+            main.direction == DeployDirection::Up && upper.location == Point { 4, 3 } &&
+            upper.direction == DeployDirection::Up && upper.rank > main.rank,
+        "lower healer frees the upper approach without spending DP before EW");
+    check(
+        medic_fallback.location == upper.location && thinking_fallback.location == upper.location &&
+            medic_fallback.direction == DeployDirection::Down && thinking_fallback.direction == DeployDirection::Down,
+        "original healing tile remains available as a directional fallback");
 
     DeploymentOper ew { .role = Role::Sniper, .name = "维什戴尔" };
     DeploymentOper mech { .role = Role::Tank, .name = "机械师" };
@@ -190,6 +197,7 @@ int wmain(int argc, wchar_t** argv)
     DeploymentOper carda { .role = Role::Caster, .name = "卡达" };
     DeploymentOper pure { .role = Role::Medic, .name = "纯烬艾雅法拉" };
     DeploymentOper leizi { .role = Role::Warrior, .name = "司霆惊蛰" };
+    DeploymentOper exusiai { .role = Role::Special, .name = "新约能天使" };
     ew.cost = 24;
     mech.cost = 19;
     thinking.cost = 19;
@@ -202,15 +210,31 @@ int wmain(int argc, wchar_t** argv)
     A::phase(actor, carda.name, 1);
     A::phase(actor, pure.name, 1);
     A::phase(actor, leizi.name, 2);
+    A::phase(actor, exusiai.name, 1);
     check(A::target(actor, mech, blocker.location) && A::hard(actor, mech, blocker), "E1 Mech real blocker gate");
+    check(
+        A::target(actor, carda, upper.location) && A::hard(actor, carda, upper),
+        "E1 Click covers the upper approach");
+    check(A::hard(actor, exusiai, upper), "E1 Exusiai covers the upper approach when still recruited");
+    check(
+        !A::hard(actor, ew, upper) && !A::hard(actor, leizi, upper),
+        "main core and ground DPS do not fill upper slot");
+    A::phase(actor, carda.name, 0);
+    check(!A::hard(actor, carda, upper), "E0 Click cannot cover both upper approach tiles");
+    A::phase(actor, carda.name, 1);
     check(A::target(actor, ew, main.location) && A::hard(actor, ew, main), "E2 EW legal historical job");
     check(
         A::target(actor, thinking, medic.location) && A::hard(actor, thinking, thinking_plan),
-        "E2 Thinking base dual-heal at legal4,3Down");
+        "E2 Thinking base dual-heal at legal4,6Up");
     check(A::hard(actor, pure, medic), "E1 true-medic base dual-heal");
+    check(A::hard(actor, pure, medic_fallback), "E1 true-medic base dual-heal from old position");
+    check(A::hard(actor, thinking, thinking_fallback), "E2 Thinking can still heal from the original tile");
     check(!A::hard(actor, thinking, medic), "Thinking cannot consume ordinary-medic alternative");
     check(!A::hard(actor, carda, thinking_plan), "caster is not healing replacement");
-    check(A::automatic_skill_denied(actor, thinking, 2), "real skill consumer keeps Thinking in normal healing mode");
+    check(
+        A::automatic_skill_denied(actor, thinking, thinking_plan.plan_index) &&
+            A::automatic_skill_denied(actor, thinking, thinking_fallback.plan_index),
+        "real skill consumer keeps Thinking in normal healing mode at both positions");
     check(
         thinking_plan.required_selected_skill == 0 && !thinking_plan.allow_auto_skill,
         "base healing not falsely dependent on S2 rank or active impact");
@@ -236,8 +260,9 @@ int wmain(int argc, wchar_t** argv)
             !A::covers(actor, ew, { 4, 3 }, DeployDirection::Up, { 2, 5 }),
         "upper layout has opposite cannon tradeoff");
     check(
-        A::covers(actor, ew, { 4, 5 }, DeployDirection::Up, { 4, 3 }),
-        "historical healer is inside core soul domain");
+        !A::covers(actor, ew, main.location, main.direction, medic.location) &&
+            A::covers(actor, ew, main.location, main.direction, upper.location),
+        "lower healer is outside the soul domain while upper output may need verified reclaim");
     check(
         !A::covers(actor, ew, { 4, 3 }, DeployDirection::Up, { 4, 5 }),
         "upper-layout healer is outside core soul domain");
@@ -256,21 +281,35 @@ int wmain(int argc, wchar_t** argv)
     check(!rows.empty() && rows[0].at("name").as_string() == mech.name, "actual collector guard before medic and core");
     check(A::safe_cost_wait(actor), "actual scheduler DP17 waits19 no input");
     A::occupy(actor, { 5, 5 }, mech);
-    A::set(actor, data, { ew, thinking, carda, leizi }, 18);
+    A::set(actor, data, { ew, thinking, leizi }, 18);
     rows = capture_rows("guard-set-med19-DP18");
     check(
         !rows.empty() && rows[0].at("name").as_string() == thinking.name,
         "actual collector puts held healer19 before core24");
     check(A::safe_cost_wait(actor), "actual scheduler DP18 waits healer19 no input");
-    A::occupy(actor, { 4, 3 }, thinking);
-    A::set(actor, data, { ew, carda, leizi }, 23);
+    A::occupy(actor, medic.location, thinking);
+    check(!A::hard(actor, pure, medic_fallback), "qualified occupied lower healer reserves upper slot for damage");
+    A::set(actor, data, { ew, leizi }, 23);
     rows = capture_rows("healer-set-core24-DP23");
     check(!rows.empty() && rows[0].at("name").as_string() == ew.name, "actual collector core after occupied healer");
     check(A::safe_cost_wait(actor), "actual scheduler DP23 waits core24 no input");
+    A::set(actor, data, { ew, carda, leizi }, 24);
+    rows = capture_rows("assembled-core-before-upper");
+    check(
+        rows.size() >= 2 && rows[0].at("name").as_string() == ew.name &&
+            rows[1].at("plan_index").as_integer() == upper.plan_index,
+        "in the actual failure roster Click now gets an upper-route plan after EW");
+    A::occupy(actor, main.location, ew);
+    A::set(actor, data, { carda, leizi }, 18);
+    rows = capture_rows("upper-after-core");
+    check(
+        rows.size() == 1 && rows[0].at("name").as_string() == carda.name &&
+            rows[0].at("plan_index").as_integer() == upper.plan_index,
+        "current surviving secondary gets the upper plan once the core is deployed");
 
     A::reset(actor);
     A::occupy(actor, { 5, 5 }, mech);
-    A::set(actor, data, { ew, carda, leizi }, 23);
+    A::set(actor, data, { ew, leizi }, 23);
     rows = capture_rows("no-healer");
     check(!rows.empty() && rows[0].at("name").as_string() == ew.name, "missing healer does not invent a reservation");
     check(A::safe_cost_wait(actor), "no-healer DP23 waits real core24 not phantom medical");
@@ -283,13 +322,12 @@ int wmain(int argc, wchar_t** argv)
     thinking.cooling = false;
     DeploymentOper soul { .role = Role::Drone, .name = "魂灵之影" };
     A::occupy(actor, { 4, 3 }, soul);
-    thinking.available = true;
-    A::set(actor, data, { ew, thinking, carda, leizi }, 23);
+    A::set(actor, data, { ew, thinking, leizi }, 18);
     rows = capture_rows("late-soul-occupancy");
     check(
         std::ranges::any_of(rows, [&](const auto& row) { return row.at("name").as_string() == thinking.name; }),
         "collector retains occupied row without deployment permission");
-    check(A::safe_cost_wait(actor), "actual scheduler skips available occupied medic and waits core24 without input");
+    check(A::safe_cost_wait(actor), "existing soul cannot block the separate lower healer DP reservation");
     check(
         std::ranges::any_of(rows, [&](const auto& row) { return row.at("name").as_string() == ew.name; }),
         "occupancy does not fabricate a global no-core gate");
