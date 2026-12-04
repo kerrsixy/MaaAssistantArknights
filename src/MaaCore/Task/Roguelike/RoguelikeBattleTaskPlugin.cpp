@@ -239,8 +239,9 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         const auto stamp =
             std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch())
                 .count();
-        const auto directory =
-            UserDir.get() / utils::path("BlackFlowEvidence/predeploy_variant") / utils::path(std::to_string(stamp));
+        const auto directory = UserDir.get() / utils::path("BlackFlowEvidence/predeploy_variant");
+        // Keep room for the four fresh captures in this battle.
+        utils::filenum_ctrl(directory, 60);
         const auto decision = blackflow::consume_predeploy_battle_variant(
             RoguelikeCopilot,
             m_stage_name,
@@ -256,7 +257,7 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
                 const auto frame = ctrler()->get_image_cache();
                 auto observation = blackflow::recognize_battle_variant_total(frame, sequence);
                 observation.capture_success = true;
-                const auto path = directory / utils::path(std::to_string(sequence) + ".png");
+                const auto path = directory / utils::path(std::format("{}-{}.png", stamp, sequence));
                 observation.frame_path = MAA_NS::path_to_utf8_string(path);
                 std::error_code image_error;
                 std::filesystem::create_directories(directory, image_error);
@@ -1525,8 +1526,13 @@ bool asst::RoguelikeBattleTaskPlugin::observe_hunter_prelude(const cv::Mat& imag
     };
     callback(AsstMsg::SubTaskExtraInfo, info);
     LogInfo << __FUNCTION__ << "Hunter opening observation" << info["details"].to_string();
+    const auto directory = UserDir.get() / "BlackFlowEvidence" / "hunter_prelude";
+    constexpr int evidence_cleanup_interval = 32;
+    if (m_hunter_observation_sequence % evidence_cleanup_interval == 1) {
+        // An interval can add at most 32 diagnostic pairs after cleanup.
+        utils::filenum_ctrl(directory, 128);
+    }
     if (m_hunter_observation_sequence <= 90 || decision.retreat_bait || decision.main_allowed) {
-        const auto directory = UserDir.get() / "BlackFlowEvidence" / "hunter_prelude";
         std::error_code error;
         std::filesystem::create_directories(directory, error);
         if (!error) {
