@@ -40,7 +40,8 @@ public:
     [[nodiscard]] LifeGameScreenObservation analyze(const std::vector<LifeGameNode>& nodes, bool details = true) const;
 
     [[nodiscard]] static std::optional<int> parse_number(std::string_view text);
-    [[nodiscard]] static std::optional<std::pair<int, int>> parse_collected(std::string_view text);
+    [[nodiscard]] static std::optional<std::pair<int, int>>
+        parse_collected(std::string_view text, std::optional<int> completed_catalog_size = std::nullopt);
     [[nodiscard]] static std::vector<Rect> selection_candidates(const cv::Mat& image, const Rect& area);
     [[nodiscard]] static std::optional<Rect>
         selected_candidate(const cv::Mat& image, const std::vector<Rect>& candidates);

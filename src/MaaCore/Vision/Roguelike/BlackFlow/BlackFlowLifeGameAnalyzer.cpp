@@ -73,9 +73,15 @@ std::optional<int> asst::blackflow::BlackFlowLifeGameAnalyzer::parse_number(std:
     return result;
 }
 
-std::optional<std::pair<int, int>> asst::blackflow::BlackFlowLifeGameAnalyzer::parse_collected(std::string_view text)
+std::optional<std::pair<int, int>> asst::blackflow::BlackFlowLifeGameAnalyzer::parse_collected(
+    std::string_view text,
+    std::optional<int> completed_catalog_size)
 {
-    const std::string value = life_game_vision::compact(text);
+    std::string value = life_game_vision::compact(text);
+    const bool leading_dot = value.starts_with('.');
+    if (leading_dot && completed_catalog_size) {
+        value.erase(0, 1);
+    }
     const auto slash = value.find('/');
     if (slash == std::string::npos || value.find('/', slash + 1) != std::string::npos) {
         return std::nullopt;
@@ -83,6 +89,11 @@ std::optional<std::pair<int, int>> asst::blackflow::BlackFlowLifeGameAnalyzer::p
     const auto count = parse_number(value.substr(0, slash));
     const auto total = parse_number(value.substr(slash + 1));
     if (!count || !total || *total == 0 || *count > *total || *total > 512) {
+        return std::nullopt;
+    }
+    // The completion screen can add a leading dot to the OCR text. Require
+    // the known complete catalog count on both sides of that reading.
+    if (leading_dot && (count != completed_catalog_size || total != completed_catalog_size)) {
         return std::nullopt;
     }
     return std::pair { *count, *total };
@@ -193,7 +204,9 @@ asst::blackflow::LifeGameScreenObservation
     }
     const auto counters = life_game_vision::read(m_image, "BlackFlow@Roguelike@LifeGameCollected");
     for (const auto& counter : counters) {
-        const auto parsed = parse_collected(counter.text);
+        const auto parsed = parse_collected(
+            counter.text,
+            result.collection_complete ? std::optional { static_cast<int>(nodes.size()) } : std::nullopt);
         if (!parsed) {
             continue;
         }
