@@ -10,6 +10,7 @@
 
 #include "AsstCaller.h"
 #include "MaaUtils/Encoding.h"
+#include "Task/Roguelike/BlackFlow/BlackFlowMovementRecognition.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowSession.h"
 
 using namespace asst::blackflow;
@@ -142,6 +143,21 @@ int wmain(int argc, wchar_t** argv)
             std::cerr << "FAIL " << label << '\n';
         }
     };
+    MovementInventoryFrame inventory_page;
+    inventory_page.labels = { { "气垫底座", { 599, 239, 68, 20 } }, { "待收集零件", { 999, 399, 88, 20 } } };
+    auto jittered_page = inventory_page;
+    jittered_page.labels[0].rect.x += 2;
+    jittered_page.labels[1].rect.y += 2;
+    expect(same_movement_inventory_page(inventory_page, jittered_page, 4), "stationary labels cross a bucket");
+    auto moved_page = jittered_page;
+    for (auto& card : moved_page.labels) {
+        card.rect.x -= 40;
+    }
+    expect(!same_movement_inventory_page(inventory_page, moved_page, 4), "real scrolling remains distinct");
+    auto new_card_page = jittered_page;
+    new_card_page.labels.emplace_back(MovementInventoryLabel { "重弹簧", { 850, 239, 65, 20 } });
+    expect(!same_movement_inventory_page(inventory_page, new_card_page, 4), "a newly visible card is still read");
+    expect(!same_movement_inventory_page({}, {}, 4), "empty recognitions do not prove an end page");
     const auto trace = [](const char* label, const BlackFlowSession& session, MovementKind movement) {
         std::cout << label << " charges=" << charges(session, movement) << " pieces=" << pieces(session, movement)
                   << " ap=" << session.run().resources.action_points << '\n';

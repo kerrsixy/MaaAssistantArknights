@@ -275,9 +275,11 @@ bool BlackFlowMovementTaskPlugin::scan_inventory_frame(MovementInventoryFrame& f
 
         has_unmatched_loaded_marker |= page.has_unmatched_loaded_marker;
 
-        // 末页的重复画面不再累加，避免滑动到边界时把同一批卡片重复计数。
-        if (!page_signatures.emplace(signature(page)).second) {
-            reached_end = true;
+        // Small OCR jitter can cross a signature bucket. Stop the scan in that case
+        // with a partial observation so unobserved inventory is retained.
+        const bool repeated_signature = !page_signatures.emplace(signature(page)).second;
+        if (repeated_signature || same_movement_inventory_page(previous_page, page, 4)) {
+            reached_end = repeated_signature;
             break;
         }
         if (!previous_page.items.empty()) {
