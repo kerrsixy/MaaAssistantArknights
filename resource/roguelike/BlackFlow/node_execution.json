@@ -657,6 +657,16 @@
                     "ordinary_healing_plans": [3]
                 }
             ]
+        },
+        {
+            "id": "cobblestone_right_lane_sustain_v1",
+            "stage_title": "圆石技艺",
+            "variants": [
+                {
+                    "stage_key": "圆石技艺",
+                    "ordinary_healing_plans": [3]
+                }
+            ]
         }
     ]
 }
