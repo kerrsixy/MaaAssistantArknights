@@ -3727,6 +3727,10 @@
         "action": "DoNothing",
         "specialParams": [6, 3, 10],
         "postDelay": 300,
+        "reduceOtherTimes": [
+            "BlackFlow@Roguelike@StashedRecruitLeave*2",
+            "BlackFlow@Roguelike@StashedRecruitLeaveConfirm*3"
+        ],
         "next": ["BlackFlow@Roguelike@StashedRecruitLeave"]
     },
     "BlackFlow@Roguelike@StashedRecruitVoucher": {
@@ -3763,6 +3767,7 @@
         "roi": [1100, 550, 180, 80],
         "text": ["离开"],
         "fullMatch": true,
+        "requiredPage": "BlackFlow@Roguelike@StashedRecruitReady",
         "postDelay": 500,
         "next": [
             "BlackFlow@Roguelike@StashedRecruitLeaveConfirm",

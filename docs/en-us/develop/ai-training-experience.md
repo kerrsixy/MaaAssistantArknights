@@ -1806,3 +1806,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An independent B-server N10 lost on floor 5 in ｢丛林法则｣ at 718 points, four completed floors and zero workflow errors. Wiš’adel (9,2), Mechanist (10,1), Horn (8,1) and Elite 2 S2 Esperanta (5,2) deployed. The ordinary healing slot at (10,2) was empty. Individual enemies responsible for the later life loss remain unconfirmed.
 - Optional entry checks that an ordinary healer at (10,2) facing left reaches Wiš’adel and both blockers. Native replay rejects the original roster, accepts known Elite 2 Eyjafjalla the Hvít Aska for base range, and keeps readiness unknown without preparation evidence. Without positive evidence the preview is dismissed and the route recalculated. Live avoidance and survival remain unverified.
+
+## Leaving stored recruitment across visits
+
+- An independent B-server N10 run with Wiš’adel and the ranged squad cleared floor 2 ｢无主地｣ at 32/32 with 6/6 life and two shield points. On floor 3 it skipped ｢圆石技艺｣ at the same action-point balance and cleared ｢铁腕迷思｣. Floor 4 stopped in stored recruitment before settlement because the leave limit included two earlier successful visits.
+- Each positively identified decision now resets the bounded leave and confirm retries. Both controls require the service page. Native replay used the original stuck frame and an unrelated reward screen. A live diagnostic follow-up completed both leave actions and returned to the exit event; later assisted entry into floor 5 makes this run ineligible for unattended regression.
