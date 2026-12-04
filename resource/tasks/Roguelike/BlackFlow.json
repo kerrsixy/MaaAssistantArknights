@@ -1145,6 +1145,28 @@
     "BlackFlow@Roguelike@GamePassTheEndConfirm": {
         "template": "BlackFlow@Roguelike@GamePassTheEndConfirm.png"
     },
+    "BlackFlow@Roguelike@ClickToStartPoint": {
+        "next": [
+            "BlackFlow@Roguelike@MissionFailedFlag2",
+            "BlackFlow@Roguelike@LifeGameLobby",
+            "BlackFlow@Roguelike@Stages#next",
+            "BlackFlow@Roguelike@GamePass",
+            "BlackFlow@Roguelike@TodoEnter",
+            "BlackFlow@Roguelike@Continue",
+            "BlackFlow@Roguelike@ReturnButtons#next",
+            "BlackFlow@Roguelike@ReturnConfirm",
+            "BlackFlow@Roguelike@StartUpThemes#next",
+            "BlackFlow@Roguelike@ClickToStartPoint"
+        ]
+    },
+    "BlackFlow@Roguelike@ClickToStartPointAfterFailed": {
+        "next": [
+            "BlackFlow@Roguelike@LifeGameLobby",
+            "BlackFlow@Roguelike@StartExploreCD",
+            "BlackFlow@Roguelike@StartUpThemes#next",
+            "BlackFlow@Roguelike@ClickToStartPointAfterFailed"
+        ]
+    },
     "BlackFlow@Roguelike@GetDrop": {
         "onErrorNext": ["BlackFlow@Roguelike@RecoveryFailed"],
         "next": [
