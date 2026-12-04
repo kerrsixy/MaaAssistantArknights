@@ -29,6 +29,7 @@ from blackflow_state_check import check as check_state
 REPO_ROOT = Path(__file__).resolve().parents[1]
 RUNNER = REPO_ROOT / "tools/blackflow_live_run.py"
 LOG_ROOT = Path(r"D:\dsh\明日方舟\日志")
+DEFAULT_EVIDENCE_STAGES = ("光荣远征", "永无安宁")
 
 
 def verified_round(outcome, client, expected_uid=None, expected_difficulty=None):
@@ -132,14 +133,19 @@ def main() -> int:
     parser.add_argument(
         "--battle-observation-interval",
         type=float,
-        default=1.0,
-        help="只读缓存帧采样间隔；验证批次默认1秒，0关闭，不发出游戏输入",
+        default=4.0,
+        help="指定关卡的只读缓存帧采样间隔；默认 4 秒，0 关闭",
     )
     parser.add_argument(
         "--battle-observation-limit",
         type=int,
-        default=1200,
-        help="每场采样次数上限，默认1200；缓存采样时间不是游戏帧时间",
+        default=70,
+        help="指定关卡每场最多采样次数，默认 70；结算截图独立取证",
+    )
+    parser.add_argument(
+        "--battle-observation-stage",
+        action="append",
+        help="限定战斗截图关卡，可重复指定；默认光荣远征、永无安宁",
     )
     parser.add_argument("--gap", type=int, default=0, help="轮间等待秒数，0 至 60")
     parser.add_argument("--tag", help="本批次唯一日志标记")
@@ -159,6 +165,13 @@ def main() -> int:
         parser.error(
             "rounds/observation limit must be positive; seconds/difficulty/finite observation interval nonnegative; gap in0..60"
         )
+    if args.battle_observation_stage and args.battle_observation_interval == 0:
+        parser.error(
+            "--battle-observation-stage requires a positive observation interval"
+        )
+    stages = tuple(args.battle_observation_stage or DEFAULT_EVIDENCE_STAGES)
+    if args.battle_observation_interval == 0:
+        stages = ()
     tag = args.tag or f"auto_{datetime.now():%Y%m%d_%H%M%S}"
     if not re.fullmatch(r"[\w.-]+", tag):
         parser.error("tag must not contain path separators")
@@ -180,6 +193,7 @@ def main() -> int:
             "enabled": args.battle_observation_interval > 0,
             "interval": args.battle_observation_interval,
             "limit": args.battle_observation_limit,
+            "stages": stages,
             "capture_source": "AsstGetImage cached frame; not engine frame time or scene classification",
             "gameplay_control_inputs": 0,
         },
@@ -253,6 +267,8 @@ def main() -> int:
             else "--no-scan-account-modules",
             "--life-game" if args.life_game else "--no-life-game",
         ]
+        for stage in stages:
+            command.extend(["--battle-observation-stage", stage])
         if cache:
             command.extend(["--account-cache-file", cache])
         if args.mumu_extras:
@@ -288,7 +304,7 @@ def main() -> int:
             {
                 "round": index,
                 "directory": str(out),
-                "uid": uid,
+                "account_verified": True,
                 "native_game_pass": game_pass,
                 "native_difficulty": outcome["settlements"][-1]["difficulty"],
                 "elapsed_seconds": time.monotonic() - started,

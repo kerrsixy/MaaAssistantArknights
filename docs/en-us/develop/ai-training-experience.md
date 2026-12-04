@@ -1777,6 +1777,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Live validation keeps the 384 MiB per-run and 1 GiB shared-root budgets. It makes room from the oldest completed managed runs before starting. Under per-run pressure it rotates only aged routine images from the current run, keeping the first and latest two in each family. Old native logs are archived as verified lossless gzip. Starting and final screens, selected battle frames, settlement evidence, callback records, and account caches remain in place.
 - Starting a live sample reclaimed about 330 MiB in the existing validation directory. Selected stages retain up to three candidate battle-result frames per event with a separate budget from ending capture. Checking the actual frame and settlement is still required. If protected evidence fills the budget, the runner stops additional writes.
+- Serial regression batches now sample only ｢光荣远征｣ and ｢永无安宁｣ by default, at four-second intervals and up to 70 attempts per battle. Final settlement evidence has its own budget. The batch report records account verification without copying the ID from local evidence.
 
 ## B-server recovery after post-battle data sync
 

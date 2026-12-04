@@ -453,10 +453,39 @@ class TerminalBatchTests(unittest.TestCase):
             self.assertEqual(command[command.index("--core-dir") + 1], "qualified-core")
             self.assertEqual(command[command.index("--address") + 1], "device1")
             self.assertEqual(command[command.index("--seconds") + 1], "0")
+            self.assertEqual(
+                command[command.index("--battle-observation-interval") + 1], "4.0"
+            )
+            self.assertEqual(
+                command[command.index("--battle-observation-limit") + 1], "70"
+            )
+            self.assertEqual(
+                [
+                    command[i + 1]
+                    for i, token in enumerate(command)
+                    if token == "--battle-observation-stage"
+                ],
+                ["光荣远征", "永无安宁"],
+            )
         self.assertEqual(preflight.call_count, 2)
         preflight.assert_called_with(address="device1")
         self.assertEqual(report["native_game_pass_count"], 0)
         self.assertFalse(report["stable_n10_proven"])
+        self.assertEqual(
+            report["battle_observation"]["stages"], ["光荣远征", "永无安宁"]
+        )
+        for sample in report["samples"]:
+            self.assertTrue(sample["account_verified"])
+            self.assertNotIn("uid", sample)
+
+    def test_requested_observation_stages_replace_defaults(self):
+        code, commands, report, _ = self.run_batch(
+            [terminal_outcome()], options=["--battle-observation-stage", "无主地"]
+        )
+        self.assertEqual(code, 0)
+        self.assertEqual(commands[0].count("--battle-observation-stage"), 1)
+        self.assertIn("无主地", commands[0])
+        self.assertEqual(report["battle_observation"]["stages"], ["无主地"])
 
     def test_saved_lobby_never_dispatches_a_fresh_sample(self):
         with (
