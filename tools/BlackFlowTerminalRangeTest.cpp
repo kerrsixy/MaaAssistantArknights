@@ -134,6 +134,37 @@ int wmain(int argc, wchar_t** argv)
         admits_current_authored_duty("古米", e0_gumi, three_block_task, groups, *stage, context, catalog, geometry) ==
             std::optional<bool>(false),
         "Gumi sourceE0 two-block phase never inherits currentE2 three-block qualification");
+    const auto& caster_plans = stage->deploy_plan.at("术师");
+    using battle::DeployDirection;
+    const auto upper = std::ranges::find_if(caster_plans, [](const auto& slot) {
+        return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Up;
+    });
+    const auto right = std::ranges::find_if(caster_plans, [](const auto& slot) {
+        return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Right;
+    });
+    expect(
+        upper != caster_plans.end() && right != caster_plans.end() && right->rank < upper->rank,
+        "existing C-phase coverage keeps priority on the shared high tile");
+    if (upper != caster_plans.end() && right != caster_plans.end()) {
+        const auto current_click = make("卡达", 1, 60, 2, 7);
+        const auto early_click = make("卡达", 0, 45, 1, 4);
+        const auto admits_click = [&](const auto& op, const auto& plan) {
+            return admits_current_authored_duty("卡达", op, plan, { "术师" }, *stage, context, catalog, geometry);
+        };
+        expect(
+            upper->required_attack_tiles == std::vector<Point> { { 5, 1 }, { 6, 1 }, { 7, 1 } } &&
+                admits_click(current_click, *upper) == std::optional<bool>(true),
+            "current E1 Click can cover the three upper corridor tiles");
+        expect(
+            admits_click(early_click, *upper) == std::optional<bool>(false) &&
+                admits_click(current_click, *right) == std::optional<bool>(false),
+            "E0 cannot claim the upper role and E1 Click cannot claim C-phase coverage");
+        expect(
+            upper->exclude_starting_core &&
+                std::ranges::find(upper->excluded_operator_names, context.core) != upper->excluded_operator_names.end(),
+            "upper fallback cannot redirect the starting Wiš’adel");
+    }
+
     if (partial) {
         const auto cfg_skill = [&](const std::string& name, int elite, int level) {
             const auto& cfg = RoguelikeRecruit.get_oper_info("BlackFlow", name);
