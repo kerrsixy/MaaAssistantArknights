@@ -35,6 +35,7 @@ private:
         BeginActiveRecovery,
         RecoveryIdentity,
         RecoveryRecruitSeen,
+        RecoveryVictoryPageSeen,
         RecoveryMapSeen,
         AlignRecoveryMap,
         StopActiveRecovery,
@@ -84,6 +85,7 @@ private:
     bool m_recovery_login_seen = false;
     bool m_recovery_identity_verified = false;
     bool m_recovery_recruit_seen = false;
+    bool m_recovery_victory_page_seen = false;
     mutable RecoveryTrigger m_pending_recovery_trigger = RecoveryTrigger::DataSync;
     std::string m_owned_run_id;
     std::string m_owned_uid;

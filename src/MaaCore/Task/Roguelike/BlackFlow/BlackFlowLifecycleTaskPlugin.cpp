@@ -72,6 +72,7 @@ bool BlackFlowLifecycleTaskPlugin::load_params(const json::value& params)
     m_recovery_login_seen = false;
     m_recovery_identity_verified = false;
     m_recovery_recruit_seen = false;
+    m_recovery_victory_page_seen = false;
     m_pending_recovery_trigger = RecoveryTrigger::DataSync;
     m_owned_run_id.clear();
     m_owned_uid.clear();
@@ -230,7 +231,8 @@ bool BlackFlowLifecycleTaskPlugin::verify(AsstMsg msg, const json::value& detail
         }
         if (msg == AsstMsg::SubTaskStart && m_recovery_login_seen && !m_recovery_identity_verified &&
             (task == "BlackFlow@Roguelike@ResumeSavedContinue" || task == "BlackFlow@Roguelike@ResumeSavedRecruit" ||
-             task == "BlackFlow@Roguelike@ResumeFloorIntro" || task == "BlackFlow@Roguelike@ResumeSavedMap")) {
+             task == "BlackFlow@Roguelike@BeginRecovery_Victory" || task == "BlackFlow@Roguelike@ResumeFloorIntro" ||
+             task == "BlackFlow@Roguelike@ResumeSavedMap")) {
             m_pending = PendingWork::StopActiveRecovery;
             return true;
         }
@@ -250,13 +252,19 @@ bool BlackFlowLifecycleTaskPlugin::verify(AsstMsg msg, const json::value& detail
             m_pending = PendingWork::RecoveryRecruitSeen;
             return true;
         }
+        if (msg == AsstMsg::SubTaskCompleted && task == "BlackFlow@Roguelike@BeginRecovery_Victory" &&
+            details.get("details", "required_page", "") == "BlackFlow@Roguelike@BattleSuccessPage") {
+            m_pending = PendingWork::RecoveryVictoryPageSeen;
+            return true;
+        }
         if (msg == AsstMsg::SubTaskCompleted && task == "BlackFlow@Roguelike@ResumeSavedMap") {
             m_pending = PendingWork::RecoveryMapSeen;
             return true;
         }
         if (msg == AsstMsg::SubTaskCompleted && task == "BlackFlow@Roguelike@MapPrepare-Ready") {
-            m_pending = m_recovery_recruit_seen && !m_recovery_map_seen ? PendingWork::RecoveryMapSeen
-                                                                        : PendingWork::AlignRecoveryMap;
+            m_pending = (m_recovery_recruit_seen || m_recovery_victory_page_seen) && !m_recovery_map_seen
+                            ? PendingWork::RecoveryMapSeen
+                            : PendingWork::AlignRecoveryMap;
             return true;
         }
     }
@@ -342,6 +350,7 @@ void BlackFlowLifecycleTaskPlugin::reset_in_run_variables()
     m_recovery_login_seen = false;
     m_recovery_identity_verified = false;
     m_recovery_recruit_seen = false;
+    m_recovery_victory_page_seen = false;
     m_pending_recovery_trigger = RecoveryTrigger::DataSync;
     m_owned_run_id.clear();
     m_owned_uid.clear();
@@ -428,6 +437,15 @@ bool BlackFlowLifecycleTaskPlugin::_run()
         report_active_recovery("recruitment_page_verified", "unfinished saved choice, not a committed recruitment");
         return true;
     }
+    if (work == PendingWork::RecoveryVictoryPageSeen) {
+        if (!owns_current_exploration() || (m_recovery_login_seen && !m_recovery_identity_verified)) {
+            stop_active_recovery("saved victory page lacks current owned login identity proof");
+            return true;
+        }
+        m_recovery_victory_page_seen = true;
+        report_active_recovery("battle_reward_page_verified");
+        return true;
+    }
     if (work == PendingWork::RecoveryMapSeen) {
         if (!owns_current_exploration()) {
             stop_active_recovery("map anchor belongs to an unverified exploration");
@@ -437,8 +455,8 @@ bool BlackFlowLifecycleTaskPlugin::_run()
         m_session->clear_current_floor();
         Task.set_task_base("BlackFlow@Roguelike@NextLevel", "Roguelike@NextLevel");
         report_active_recovery("map_anchor_verified");
-        // A resumed recruitment may return directly through the ordinary map
-        // acknowledgement. Let its existing routing hook recover the floor.
+        // Resumed recruitment and battle rewards can return through the ordinary
+        // map acknowledgement. Let its existing routing hook recover the floor.
         set_block(false);
         return true;
     }
@@ -871,6 +889,7 @@ bool BlackFlowLifecycleTaskPlugin::begin_active_recovery(RecoveryTrigger trigger
     m_recovery_login_seen = trigger == RecoveryTrigger::WakeUp;
     m_recovery_identity_verified = false;
     m_recovery_recruit_seen = false;
+    m_recovery_victory_page_seen = false;
     if (!process->override_next(
             "BlackFlow@Roguelike@ResumeSavedContinue",
             { "BlackFlow@Roguelike@ActiveRunRecovery" }) ||
@@ -918,6 +937,7 @@ bool BlackFlowLifecycleTaskPlugin::align_recovery_map(const BlackFlowPerceptionS
     m_recovery_login_seen = false;
     m_recovery_identity_verified = false;
     m_recovery_recruit_seen = false;
+    m_recovery_victory_page_seen = false;
     report_active_recovery(
         "map_aligned",
         "fresh map reconciliation cleared the previous page without asserting victory");
@@ -957,6 +977,7 @@ void BlackFlowLifecycleTaskPlugin::report_active_recovery(std::string_view statu
         { "login_seen", m_recovery_login_seen },
         { "fresh_identity_verified", m_recovery_identity_verified },
         { "unfinished_recruitment_seen", m_recovery_recruit_seen },
+        { "battle_reward_page_seen", m_recovery_victory_page_seen },
     };
     callback(AsstMsg::SubTaskExtraInfo, info);
 }
