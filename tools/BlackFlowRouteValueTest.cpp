@@ -118,9 +118,9 @@ int main()
     if (!ending1) {
         return 3;
     }
-    RunState first_floor;
-    first_floor.floor = 1;
-    first_floor.resources.action_points = 3;
+    RunState sample_run;
+    sample_run.floor = 1;
+    sample_run.resources.action_points = 3;
     PolicyCandidate exit_walk;
     exit_walk.safe = true;
     exit_walk.move.action_id = "exit_walk";
@@ -141,10 +141,10 @@ int main()
     PolicyExecutor executor;
     const auto choose = [&](int life, bool known, const std::vector<PolicyCandidate>& candidates) {
         FactStore life_facts;
-        life_facts.set("current_floor", std::int64_t { 1 });
+        life_facts.set("current_floor", static_cast<std::int64_t>(sample_run.floor));
         life_facts.set("goal_life_known", known);
         life_facts.set("goal_life", std::int64_t { life });
-        return executor.choose(*ending1, life_facts, {}, first_floor, ResourceRegistry {}, {}, candidates);
+        return executor.choose(*ending1, life_facts, {}, sample_run, ResourceRegistry {}, {}, candidates);
     };
     const auto selected = [](const PolicyDecision& decision, const char* id) {
         return decision.selected && decision.selected->action_id == id;
@@ -165,6 +165,27 @@ int main()
     expect(
         selected(choose(2, true, { exit_walk, emergency }), "emergency_combat"),
         "an unsafe exit cannot displace the only safe continuation");
+
+    auto hidden_battle = emergency;
+    hidden_battle.move.action_id = "unknown_battle";
+    hidden_battle.facts.set("candidate.node_type", std::string("hide_battle"));
+    hidden_battle.milestone_progress = { { "ending1_late_combat", 1 } };
+    auto door = exit_processing;
+    door.move.action_id = "secret_passage";
+    door.move.movement = MovementKind::M02;
+    door.facts.set("candidate.node_type", std::string("door"));
+    sample_run.floor = 4;
+    expect(
+        selected(choose(9, true, { door, hidden_battle }), "unknown_battle"),
+        "floor four retains its existing development ranking");
+    sample_run.floor = 5;
+    const auto late_route = choose(9, true, { door, hidden_battle });
+    expect(selected(late_route, "secret_passage"), "N10 floor five prefers the eligible secret passage");
+    expect(late_route.decisive_rule_id == "ending1_floor5_avoid_hidden_combat", "the route reports its safety rule");
+    door.safe = false;
+    expect(
+        selected(choose(9, true, { door, hidden_battle }), "unknown_battle"),
+        "the only safe continuation remains eligible");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

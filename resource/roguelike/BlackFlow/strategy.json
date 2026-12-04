@@ -1083,6 +1083,17 @@
                     "candidate_if": { "fact": "candidate.node_type", "op": "eq", "value": "final" }
                 },
                 {
+                    "id": "ending1_floor5_avoid_hidden_combat",
+                    "kind": "prefer",
+                    "tier": "safety",
+                    "rank": 15,
+                    "description": "On floor five, prefer an eligible continuation whose next node is not an unknown battle.",
+                    "when": { "fact": "current_floor", "op": "eq", "value": 5 },
+                    "candidate_if": {
+                        "not": { "fact": "candidate.node_type", "op": "eq", "value": "hide_battle" }
+                    }
+                },
+                {
                     "id": "ending1_low_life_limit_optional_combat",
                     "kind": "prefer",
                     "tier": "safety",
