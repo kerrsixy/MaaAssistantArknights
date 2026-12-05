@@ -248,8 +248,13 @@ bool asst::RoguelikeTask::run()
         }
         const bool result = InterfaceTask::run();
         const auto account = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowAccountTaskPlugin>();
-        const bool completed =
-            result && (!account || !account->startup_failed()) && (!preparation || !preparation->preparation_failed());
+        // The lifecycle stops the ProcessTask in place on an unrecoverable failure to preserve the game screen.
+        // A disabled ProcessTask can still return success, so propagate the strategy result to the task chain.
+        const bool strategy_failed = use_blackflow_map && m_blackflow_session_ptr->result().has_value() &&
+                                     !m_blackflow_session_ptr->result()->succeeded &&
+                                     m_blackflow_session_ptr->result()->next_action == "stop_run";
+        const bool completed = result && !strategy_failed && (!account || !account->startup_failed()) &&
+                               (!preparation || !preparation->preparation_failed());
         finish_run();
         return completed;
     }

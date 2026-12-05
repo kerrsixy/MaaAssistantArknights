@@ -2030,6 +2030,55 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         return lhs_processing < rhs_processing;
     });
     ResourceRegistry resources;
+    const auto use_safety_witness = [&](const SafetyAssessment& safety,
+                                        OnDemandStateGraph& graph,
+                                        const std::vector<OnDemandSafetyAction>& actions,
+                                        bool requires_preview) {
+        if (!safety.first_action.has_value() || safety.required_action_points > current_action_points) {
+            return false;
+        }
+        const auto witness = std::ranges::find_if(actions, [&](const OnDemandSafetyAction& action) {
+            return action.candidate.action_id == *safety.first_action &&
+                   (!requires_preview || action.candidate.controllable);
+        });
+        if (witness == actions.end()) {
+            return false;
+        }
+        PolicyCandidate candidate;
+        candidate.move = witness->candidate;
+        candidate.move.action_point_requirement = safety.required_action_points;
+        candidate.move.requires_preview_verification =
+            requires_preview || request.probe_target == candidate.move.target;
+        candidate.safe = true;
+        candidate.facts = on_demand_candidate_facts(
+            *request.map,
+            graph,
+            *witness,
+            *request.run,
+            binding_goal_nodes.contains(candidate.move.target));
+        candidate.facts.set("candidate.preview_required", candidate.move.requires_preview_verification);
+        auto decision = PolicyExecutor {}.choose(
+            *request.policy,
+            *request.facts,
+            *request.mission,
+            *request.run,
+            resources,
+            result.binding_milestone_ids,
+            { std::move(candidate) });
+        if (!decision.selected.has_value()) {
+            return false;
+        }
+        decision.reason_category = DecisionReasonCategory::SafetyFallback;
+        decision.decisive_rule_id = "route_scoring_limit";
+        decision.reason = "route scoring stopped at its limit; using the existing safety witness";
+        result.decision = std::move(decision);
+        result.confirmed_state_count = confirmed_graph.state_count();
+        result.relaxed_state_count = relaxed_graph.state_count();
+        result.route_search_expansions = route_search_budget.consumed_expansions();
+        result.route_search_time_exhausted = route_search_budget.time_exhausted();
+        result.route_search_expansions_exhausted = route_search_budget.remaining_expansions == 0;
+        return true;
+    };
     for (const OnDemandSafetyAction* action_pointer : ordered_root_actions) {
         const OnDemandSafetyAction& action = *action_pointer;
         PolicyCandidate candidate;
@@ -2132,8 +2181,14 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
                 reserve_requirements,
                 &error);
             if (!error.empty() || !relaxed_oracle.error().empty()) {
-                result.error =
-                    "candidate route calculation failed: " + (!error.empty() ? error : relaxed_oracle.error());
+                const std::string& route_error = error.empty() ? relaxed_oracle.error() : error;
+                if ((route_error.find(StateExpansionLimitReached) != std::string::npos ||
+                     route_error.find(SafetySearchDeadlineReached) != std::string::npos) &&
+                    (use_safety_witness(result.safety, confirmed_graph, *confirmed_root_action_list, false) ||
+                     use_safety_witness(result.relaxed_safety, relaxed_graph, *relaxed_root_action_list, true))) {
+                    return result;
+                }
+                result.error = "candidate route calculation failed: " + route_error;
                 return result;
             }
             const bool complete = relaxed_graph.is_terminal(route.state);

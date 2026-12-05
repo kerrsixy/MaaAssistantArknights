@@ -111,6 +111,17 @@ int main()
         uncertain && uncertain.decision.selected->movement == MovementKind::Walk && uncertain_uses == 0,
         "a zero lower bound does not spend persistent charges as guaranteed large rewards");
 
+    // This map can prove its exit before exploring all the reward detours.
+    request.maximum_states = 128;
+    const auto limited = planner.plan(request);
+    expect(
+        limited && limited.decision.reason_category == DecisionReasonCategory::SafetyFallback &&
+            limited.decision.decisive_rule_id == "route_scoring_limit" &&
+            limited.decision.selected->action_id == limited.safety.first_action &&
+            limited.decision.selected->action_point_requirement <= run.resources.action_points,
+        "route scoring exhaustion preserves the already proved first move");
+    request.maximum_states = 400'000;
+
     using namespace asst;
     if (!RoguelikeShopping.load(utils::path("resource/roguelike/BlackFlow/shopping.json")) ||
         !BlackFlowStrategy.load(utils::path("resource/roguelike/BlackFlow/strategy.json"))) {
