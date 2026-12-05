@@ -2192,7 +2192,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(cv::Mat& image, const cv::Mat& ima
 
     std::unordered_set<std::string> pre_cooling;
     for (const auto& oper : m_cur_deployment_opers) {
-        if (oper.cooling) {
+        if (oper.cooling && !oper.name.empty()) {
             pre_cooling.emplace(oper.name);
             m_deployed_time.erase({ oper.role, oper.name });
         }
@@ -2284,7 +2284,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(cv::Mat& image, const cv::Mat& ima
         }
 
         ++cur_deployments_count;
-        if (oper.cooling) {
+        if (oper.cooling && !oper.name.empty()) {
             current_departures.emplace(oper.name);
             m_deployed_time.erase({ oper.role, oper.name });
         }
