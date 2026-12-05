@@ -137,7 +137,10 @@ int wmain(int argc, wchar_t** argv)
     const auto& caster_plans = stage->deploy_plan.at("术师");
     using battle::DeployDirection;
     const auto upper = std::ranges::find_if(caster_plans, [](const auto& slot) {
-        return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Up;
+        return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Up && slot.minimum_elite == 1;
+    });
+    const auto upper_skill = std::ranges::find_if(caster_plans, [](const auto& slot) {
+        return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Up && slot.minimum_elite == 2;
     });
     const auto right = std::ranges::find_if(caster_plans, [](const auto& slot) {
         return slot.location == Point { 6, 2 } && slot.direction == DeployDirection::Right;
@@ -163,6 +166,43 @@ int wmain(int argc, wchar_t** argv)
             upper->exclude_starting_core &&
                 std::ranges::find(upper->excluded_operator_names, context.core) != upper->excluded_operator_names.end(),
             "upper fallback cannot redirect the starting Wiš’adel");
+    }
+    expect(
+        upper_skill != caster_plans.end() && upper != caster_plans.end() && right != caster_plans.end() &&
+            right->rank < upper_skill->rank && upper_skill->rank < upper->rank,
+        "right-side coverage stays first and the verified Elite 2 S3 precedes the general upper fallback");
+    if (upper_skill != caster_plans.end()) {
+        for (const std::string name : { "荒芜拉普兰德", "澄闪" }) {
+            const auto admit = [&](const RoguelikeOper& op) {
+                return admits_current_authored_duty(
+                    name,
+                    op,
+                    *upper_skill,
+                    { "术师" },
+                    *stage,
+                    context,
+                    catalog,
+                    geometry);
+            };
+            expect(
+                admit(make(name, 2, 90, 3, 7)) == std::optional<bool>(true),
+                name + ": prepared Elite 2 S3 qualifies for the upper corridor");
+            expect(
+                !admit(make(name, 2, 90, 2, 7)).value_or(false) && !admit(make(name, 1, 80, 2, 7)).value_or(false),
+                name + ": a different selected skill or promotion cannot claim the preferred role");
+        }
+        expect(
+            !admits_current_authored_duty(
+                 "卡达",
+                 make("卡达", 1, 60, 2, 7),
+                 *upper_skill,
+                 { "术师" },
+                 *stage,
+                 context,
+                 catalog,
+                 geometry)
+                 .value_or(false),
+            "Click remains eligible for the general upper fallback only");
     }
 
     const auto& guard_plans = stage->deploy_plan.at("近卫");
