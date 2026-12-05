@@ -2989,6 +2989,7 @@ void asst::RoguelikeBattleTaskPlugin::clear()
         m_soul_retreat->invalidate_input_permission();
     }
     flush_soul_evidence("clear_or_stage_change");
+    m_soul_evidence.reset();
     BattleHelper::clear();
     m_stage_name.clear();
 

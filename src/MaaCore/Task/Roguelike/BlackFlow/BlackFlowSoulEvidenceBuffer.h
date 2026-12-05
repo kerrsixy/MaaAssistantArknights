@@ -1,8 +1,12 @@
 #pragma once
 #include "Common/AsstTypes.h"
 #include "MaaUtils/NoWarningCVMat.hpp"
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <string>
+#include <string_view>
 #include <vector>
 
 namespace asst::blackflow
@@ -33,6 +37,18 @@ class BlackFlowSoulEvidenceBuffer
 public:
     static constexpr std::size_t MaxRecords = 16, MaxFrames = 8, MaxFrameBytes = 8 * 1280 * 720 * 3,
                                  MaxMetadataBytes = 256 * 1024;
+    static constexpr std::size_t MaxDiagnosticFrames = 12, MaxDiagnosticFramesPerReason = 2;
+
+    bool reserve_diagnostic_frame(std::string_view reason)
+    {
+        if (m_diagnostic_frame_reasons.size() >= MaxDiagnosticFrames ||
+            std::count(m_diagnostic_frame_reasons.begin(), m_diagnostic_frame_reasons.end(), reason) >=
+                static_cast<std::ptrdiff_t>(MaxDiagnosticFramesPerReason)) {
+            return false;
+        }
+        m_diagnostic_frame_reasons.emplace_back(reason);
+        return true;
+    }
 
     bool try_push(SoulEvidenceRecord record, const cv::Mat& frame = {})
     {
@@ -80,6 +96,7 @@ public:
 
 private:
     std::vector<SoulEvidenceRecord> m_records;
+    std::vector<std::string> m_diagnostic_frame_reasons;
     std::size_t m_frames = 0, m_frame_bytes = 0, m_metadata_bytes = 0;
 };
 }

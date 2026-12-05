@@ -1856,3 +1856,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An unattended B-server N10 run lost in floor 3 ｢生存习性｣. It settled at 289 points, two completed floors and zero flow errors. The native receipts show that Wiš’adel left the field about five seconds after deployment at (6,5) facing up. Mechanist deployed at (7,5) 22 seconds after her. Purestream came later. The last valid read was 8/22 and one life.
 - The opening reserves cost for a verified persistent two-block unit at (7,5) facing right before the main damage dealer. Healing at (5,5) facing right must reach both lower tiles, with coverage of the upper summon tile preferred. All 112 native layout checks passed. The new order and survival still need live verification.
+
+## Bound Soul rejection screenshot writes
+
+- R23 hit the live storage guard in ｢狂热敬虔｣ at 14 kills and eight life. Repeated Soul guard diagnostics accounted for about 255 MiB. After input stopped, the game eventually showed a battle victory at 3/8 life. The original run had no full settlement.
+- Each battle now keeps at most 12 rejected-observation frames and two per reason. Further observations keep metadata. Action evidence keeps its own images. The native check covered 200 repeated observations, quota across flushes, a preserved action frame and the next battle's fresh budget. Rotating the prior diagnostics reclaimed 274.6 MiB with all five sampled evidence hashes unchanged.

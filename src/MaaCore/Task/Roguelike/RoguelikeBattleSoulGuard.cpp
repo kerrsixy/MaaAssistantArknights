@@ -201,7 +201,11 @@ bool
         details["evidence_prepared_ms"] = recorded_ms;
         const auto directory = UserDir.get() / utils::path("BlackFlowEvidence/soul_guard_diagnostics");
         const auto stem = std::to_string(recorded_ms) + "-" + std::to_string(observation.sequence) + "-" + reason;
-        const bool write_rejected_frame = !frame.empty() && !input_accepted.has_value();
+        const bool rejected_frame_available = !frame.empty() && !input_accepted.has_value();
+        if (rejected_frame_available && !m_soul_evidence) {
+            m_soul_evidence = std::make_unique<BlackFlowSoulEvidenceBuffer>();
+        }
+        const bool write_rejected_frame = rejected_frame_available && m_soul_evidence->reserve_diagnostic_frame(reason);
         if (input_accepted.has_value()) {
             const auto original_frame =
                 UserDir.get() / utils::path("BlackFlowEvidence/soul_retreat") /
@@ -211,7 +215,9 @@ bool
             details["png_path"] = utils::path_to_utf8_string(original_frame);
         }
         else {
-            details["png_source"] = frame.empty() ? "unavailable_no_new_capture" : "rejected_observation";
+            details["png_source"] = frame.empty()          ? "unavailable_no_new_capture"
+                                    : write_rejected_frame ? "rejected_observation"
+                                                           : "rejected_observation_budget";
             details["png_path"] = write_rejected_frame
                                       ? utils::path_to_utf8_string(directory / utils::path(stem + ".png"))
                                       : std::string();
