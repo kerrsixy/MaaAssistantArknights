@@ -154,13 +154,22 @@ class EvidenceRotationTests(unittest.TestCase):
         pinned = self.make_run("pinned", 800)
         active = self.make_run("active")
         self.write(pinned, ".keep-evidence")
+        compactable = (
+            "debug/map_raw",
+            "debug/blackflow/preparation",
+            "debug/blackflow/recruitment",
+            "BlackFlowEvidence/soul_guard_diagnostics",
+        )
         for run in [old, *recent, pinned, active]:
-            for i in range(6):
-                self.write(run, f"debug/map_raw/{i}.png", age=450 - i)
+            for family in compactable:
+                for i in range(6):
+                    self.write(run, f"{family}/{i}.png", age=450 - i)
         proof = [
             self.write(
                 old, "BlackFlowEvidence/round-X/floor-2/recognition_overlay.png"
             ),
+            self.write(old, "BlackFlowEvidence/soul_guard_diagnostics/record.json"),
+            self.write(old, "BlackFlowEvidence/soul_retreat/action.png"),
             self.write(old, "debug/blackflow/complete-banner/verified.png"),
             self.write(old, "battle_observations/important.png"),
             self.write(old, "terminal_observations/settlement.png"),
@@ -171,13 +180,12 @@ class EvidenceRotationTests(unittest.TestCase):
             prune_run(active, 999, cutoff=self.now, compact_completed=True), 0
         )
         rotate_completed(self.root, 0)
-        self.assertEqual(
-            [p.name for p in (old / "debug/map_raw").glob("*.png")], ["5.png"]
-        )
-        for run in recent:
-            self.assertEqual(len(list((run / "debug/map_raw").glob("*.png"))), 3)
-        for run in (pinned, active):
-            self.assertEqual(len(list((run / "debug/map_raw").glob("*.png"))), 6)
+        for family in compactable:
+            self.assertEqual([p.name for p in (old / family).glob("*.png")], ["5.png"])
+            for run in recent:
+                self.assertEqual(len(list((run / family).glob("*.png"))), 3)
+            for run in (pinned, active):
+                self.assertEqual(len(list((run / family).glob("*.png"))), 6)
         self.assertTrue(all(path.exists() for path in proof))
 
     def test_historical_duplicate_evidence_shares_bytes_and_keeps_every_path(self):

@@ -36,15 +36,18 @@ ROUTINE_IMAGE_DIRS = (
     "BlackFlowEvidence/soul_guard_diagnostics",
     "BlackFlowEvidence/account_refresh",
 )
-# Second pass under sustained pressure. Keep recent rounds plus every
-# dedicated battle, settlement, map dossier and account evidence file.
+# Second pass under sustained pressure. Keep recent rounds, dedicated battle and
+# settlement evidence, map dossiers, account proofs and actual soul actions.
 COMPACT_COMPLETED_IMAGE_DIRS = (
     "debug/battle",
     "debug/blackflow/life_game",
+    "debug/blackflow/preparation",
+    "debug/blackflow/recruitment",
     "debug/map",
     "debug/map_raw",
     "debug/roguelike",
     "debug/skill_ready",
+    "BlackFlowEvidence/soul_guard_diagnostics",
 )
 FULL_CONTEXT_RECENT_RUNS = 2
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg"})
