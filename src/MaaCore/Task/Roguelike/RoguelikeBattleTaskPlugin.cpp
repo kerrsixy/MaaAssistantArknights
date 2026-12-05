@@ -2466,13 +2466,14 @@ std::optional<size_t> asst::RoguelikeBattleTaskPlugin::check_urgent(
         if (pre_cooling.find(name) != pre_cooling.cend()) {
             continue;
         }
-        LogInfo << name << "retreated";
-        auto pre_loc_iter =
-            std::ranges::find_if(pre_battlefield, [&](const auto& pair) { return pair.first.name == name; });
+        // A cooling card can be recognized again after its actual departure has already been processed.
+        const auto pre_loc_iter = std::ranges::find_if(pre_battlefield, [&](const auto& pair) {
+            return pair.first.name == name && !m_battlefield_opers.contains(pair.first);
+        });
         if (pre_loc_iter == pre_battlefield.cend()) {
-            Log.error("the oper", name, "was not on the battlefield before");
             continue;
         }
+        LogInfo << name << "retreated";
         Point pre_loc = pre_loc_iter->second;
 
         {
