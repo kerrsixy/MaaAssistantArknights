@@ -4,6 +4,8 @@ on:
   push:
     tags:
       - "v*"
+      # Fork tags use the separately verified Windows package on the existing release.
+      - "!v*-blackflow-progress-*"
     branches:
       - "dev-v2"
     paths:
