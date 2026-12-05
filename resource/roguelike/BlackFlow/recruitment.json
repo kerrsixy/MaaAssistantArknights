@@ -4268,12 +4268,6 @@
                     "name": "锡人"
                 },
                 {
-                    "name": "引星棘刺",
-                    "skill": 2,
-                    "recruit_priority": 680,
-                    "promote_priority": 710
-                },
-                {
                     "name": "死芒"
                 },
                 {
@@ -5321,6 +5315,6 @@
             "threshold": 1
         }
     ],
-    "excluded_opers": ["电弧"],
+    "excluded_opers": ["电弧", "引星棘刺"],
     "excluded_opers_Doc": "Excluded from automatic recruitment, formation and deployment in this theme."
 }

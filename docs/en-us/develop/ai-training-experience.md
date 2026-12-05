@@ -38,7 +38,6 @@ The next full official-server run exposed another wallet mismatch in round 14. T
 
 - One Risk opening moved the scrollbar down and immediately returned to the first viewport. Only general strategies entered scoring. If the lower viewport has no readable tile rows or scrollbar bookmark, capture another frame after it settles. With time remaining, move up a short distance if needed. Check the identified faction candidates and use the lower viewport capture and retry count for diagnosis.
 
-
 ## Location and naming
 
 Keep the source document at `docs/<locale>/develop/ai-training-experience.md` for every supported locale. Use the stable English slug `ai-training-experience.md` so GitHub searches and cross-language links remain predictable. Keep the frontmatter and the core section structure synchronized across locales.
@@ -1938,3 +1937,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - On floor five, walking from ｢送别仪式｣ to ｢得偿所愿｣ cost two points, from five to three. Inventory showed an air cushion, prototype exoskeleton and structural principle. The revised policy compares controllable shortcuts to the same target and landing at five or fewer points. A shortcut requires a complete continuation, a lower net action cost, and preserved reward, safety and reserve preferences. All 54 native route checks passed, and fresh random regression has started.
 
 - Under sustained pressure, older routine final-battle frames may be sampled only for verified failed assisted continuations with zero fresh explorations and confirmed roster restoration. Independent final-battle frames and all Glory Expedition frames stay in full. The pass reclaimed 100.5 MiB and preserved exact bytes across nine checked artifacts, including R32’s final combat image, N10 settlement and redacted summary.
+
+## N10 randomized regression and Specialist recruitment
+
+- Run R33 started a fresh N10 exploration on the Bilibili server with the ranged tactical squad and Wiš'adel. It cleared the floor-three boss and One Step Away, then lost the first-ending final battle after 84 kills were observed. The game settled at 874 points and four floors cleared with zero workflow errors and returned to the verified lobby. One autonomous clear has been confirmed so far. The revised Gloria Expedition stage did not appear in this run.
+- The default floor-five recruitment order picked a temporary Elite 2 level 90 Thorns the Lodestar for zero Hope, with no verified duty in the final battle. Live feedback led to removing his previous recruitment and promotion bonuses and using the existing BlackFlow exclusion list. The operator data remains available for account training, name recognition, and other modes.
