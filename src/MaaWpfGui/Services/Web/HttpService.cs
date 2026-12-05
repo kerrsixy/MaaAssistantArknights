@@ -22,6 +22,7 @@ using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -273,7 +274,7 @@ public class HttpService : IHttpService
         return result.Success;
     }
 
-    public async Task<HttpDownloadResult> DownloadFileWithResultAsync(Uri uri, string fileName, string? contentType = "application/octet-stream", Dictionary<string, string>? extraHeader = null, CancellationToken token = default)
+    public async Task<HttpDownloadResult> DownloadFileWithResultAsync(Uri uri, string fileName, string? contentType = "application/octet-stream", Dictionary<string, string>? extraHeader = null, CancellationToken token = default, string? expectedSha256 = null)
     {
         string fileDir = PathsHelper.BaseDir;
         string fileNameWithTemp = fileName + ".temp";
@@ -343,6 +344,17 @@ public class HttpService : IHttpService
             }
 
             token.ThrowIfCancellationRequested();
+            if (expectedSha256 is not null)
+            {
+                using var downloadedFile = File.OpenRead(fullFilePathWithTemp);
+                var digest = await SHA256.HashDataAsync(downloadedFile, token).ConfigureAwait(false);
+                if (!Convert.ToHexString(digest).Equals(expectedSha256, StringComparison.OrdinalIgnoreCase))
+                {
+                    _logger.Warning("SHA-256 mismatch for downloaded file {FileName}", fileName);
+                    return new(false, statusCode);
+                }
+            }
+
             File.Copy(fullFilePathWithTemp, fullFilePath, true);
             return new(true, statusCode);
         }

@@ -22,6 +22,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::load_params(const json::value&
     m_refresh_requested = params.get("scan_account_modules", true);
     m_cache_file = params.get("account_cache_file", std::string {});
     m_verified = false;
+    m_startup_failed = false;
     m_native_verified_client.clear();
     m_native_verified_uid.clear();
     m_refresh_attempted = false;
@@ -44,6 +45,13 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::verify(AsstMsg msg, const json
     return m_config->get_theme() == RoguelikeTheme::BlackFlow && msg == AsstMsg::SubTaskStart &&
            details.get("subtask", std::string()) == "ProcessTask" &&
            details.get("details", "task", "") == "BlackFlow@Roguelike@AccountRead";
+}
+
+bool asst::blackflow::BlackFlowAccountTaskPlugin::abort_startup()
+{
+    m_startup_failed = true;
+    m_task_ptr->set_enable(false);
+    return false;
 }
 
 bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
@@ -81,8 +89,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         if (!identity.run()) {
             LogError << __FUNCTION__
                      << "Independent self-profile identity or bounded home return could not be verified";
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         native_uid = identity.uid();
         cache_matches = matches_cache(native_uid);
@@ -97,8 +104,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         (!m_cache_file.empty() && !cache_matches && (known_cache_exists || !m_refresh_requested)) ||
         (client == "Bilibili" && !m_refresh_requested && known_cache_exists && !cache_matches)) {
         LogError << __FUNCTION__ << "Native identity or requested account cache could not be verified";
-        m_task_ptr->set_enable(false);
-        return false;
+        return abort_startup();
     }
     m_config->bind_account(client, native_uid);
     std::string cache_error;
@@ -121,8 +127,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
             (cache_exists &&
              (!previous || !BlackFlowAccountProfile::parse(*previous, client, native_uid, &cache_error)))) {
             LogError << __FUNCTION__ << "Account refresh prerequisites failed" << cache_error;
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         if (!previous) {
             const std::string package = client == "Official"   ? "com.hypergryph.arknights"
@@ -146,8 +151,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         refresh.configure(client, native_uid, catalog->targets(), std::move(opening_training_names));
         if (!refresh.run()) {
             LogError << __FUNCTION__ << "Account refresh could not return to the same UID home screen";
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         const auto& observed = refresh.observation();
         refreshed_targets = catalog->targets();
@@ -174,8 +178,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
                               utils::path(stamp) / utils::path(std::to_string(index) + ".png");
             if (!MAA_NS::imwrite(path, observed.modules[index].source_image)) {
                 LogError << __FUNCTION__ << "Could not persist exact module observation";
-                m_task_ptr->set_enable(false);
-                return false;
+                return abort_startup();
             }
             evidence_images.push_back(path);
         }
@@ -185,8 +188,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
                               utils::path(stamp) / utils::path("strength-" + fresh.observation.operator_id + ".png");
             if (!MAA_NS::imwrite(path, fresh.source_image)) {
                 LogError << __FUNCTION__ << "Could not persist exact detail strength observation";
-                m_task_ptr->set_enable(false);
-                return false;
+                return abort_startup();
             }
             strength_images.emplace(name, path);
         }
@@ -202,13 +204,11 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         if ((cache_exists && (!current || current->to_string() != previous->to_string())) ||
             (!cache_exists && std::filesystem::exists(cache_path, cache_ec)) || cache_ec) {
             LogError << __FUNCTION__ << "Account cache changed during the UI refresh; retained the newer file";
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         if (!staged || !BlackFlowAccountSnapshotStore::save_atomic(cache_path, *staged, stamp, &cache_error)) {
             LogError << __FUNCTION__ << "Account refresh cache transaction failed" << cache_error;
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         m_module_refresh_complete = observed.required_modules_complete();
         fresh_strength_count = observed.verified_strengths.size();
@@ -219,8 +219,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
     auto profile = BlackFlowAccountProfile::load(cache_path, client, native_uid, &cache_error);
     if ((m_refresh_attempted || !m_cache_file.empty()) && !profile) {
         LogError << __FUNCTION__ << "Required account cache could not be reloaded" << cache_error;
-        m_task_ptr->set_enable(false);
-        return false;
+        return abort_startup();
     }
     const bool cache_loaded = profile.has_value();
     size_t cached_operator_count = 0;
@@ -242,7 +241,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
             });
         cached_roster_complete = profile->roster_complete();
         if (!m_config->bind_account_profile(std::make_shared<BlackFlowAccountProfile>(std::move(*profile)))) {
-            return false;
+            return abort_startup();
         }
     }
     else {
@@ -256,8 +255,7 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
             snapshot && bound_profile ? parse_resume_roster(*snapshot, *bound_profile, &cache_error) : std::nullopt;
         if (!restored) {
             LogError << __FUNCTION__ << "Refused assisted roster restoration" << m_resume_roster_file << cache_error;
-            m_task_ptr->set_enable(false);
-            return false;
+            return abort_startup();
         }
         m_config->status().opers = *restored;
         auto restored_info = basic_info_with_what("BlackFlowRosterRestored");

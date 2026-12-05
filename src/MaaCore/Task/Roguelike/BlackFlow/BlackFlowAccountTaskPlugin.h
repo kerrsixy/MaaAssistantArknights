@@ -14,11 +14,15 @@ public:
     // Positive only after this startup performed the native UID scan.
     bool has_verified_current_native_identity() const;
 
+    bool startup_failed() const noexcept { return m_startup_failed; }
+
 protected:
     bool _run() override;
 
 private:
     friend class BlackFlowSavedIdentity219TestAccess;
+    bool abort_startup();
+    bool m_startup_failed = false;
     bool m_verified = false;
     std::string m_native_verified_client;
     std::string m_native_verified_uid;

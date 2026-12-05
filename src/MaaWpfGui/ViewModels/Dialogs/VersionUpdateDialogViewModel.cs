@@ -1647,14 +1647,18 @@ public partial class VersionUpdateDialogViewModel : Screen
             }
         }
 
-        if (_assetsObject == null && fullPackage != null && SettingsViewModel.VersionUpdateSettings.AutoDownloadUpdatePackage)
+        if (_assetsObject == null && fullPackage != null &&
+            (forkTag is not null || SettingsViewModel.VersionUpdateSettings.AutoDownloadUpdatePackage))
         {
             _assetsObject = fullPackage;
             _requiresFullPackageConfirmation = true;
-            _logger.Warning("No OTA package found, but full package found.");
-            using var toast = new ToastNotification(LocalizationHelper.GetString("VersionUpdate.NewVersionNoOtaPackage"));
-            toast.Show(30);
-            Instances.TaskQueueViewModel.AddLog(LocalizationHelper.GetString("VersionUpdate.NewVersionNoOtaPackage"), UiLogColor.Warning);
+            if (forkTag is null)
+            {
+                _logger.Warning("No OTA package found, but full package found.");
+                using var toast = new ToastNotification(LocalizationHelper.GetString("VersionUpdate.NewVersionNoOtaPackage"));
+                toast.Show(30);
+                Instances.TaskQueueViewModel.AddLog(LocalizationHelper.GetString("VersionUpdate.NewVersionNoOtaPackage"), UiLogColor.Warning);
+            }
         }
 
         return CheckUpdateRetT.OK;
@@ -1802,11 +1806,15 @@ public partial class VersionUpdateDialogViewModel : Screen
                 : null;
             async Task<HttpDownloadResult> DownloadAsync()
             {
+                var digest = assetsObject.Value<string>("digest");
+                var expectedSha256 = ForkUpdateChannel.InstalledTag is not null && digest?.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase) == true
+                    ? digest["sha256:".Length..]
+                    : null;
                 var result = await Instances.HttpService.DownloadFileWithResultAsync(
                     uri,
                     assetsObject["name"]!.ToString(),
                     headers is not null ? "application/octet-stream" : assetsObject["content_type"]?.ToString(),
-                    headers, cancellationToken).ConfigureAwait(false);
+                    headers, cancellationToken, expectedSha256).ConfigureAwait(false);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (headers is not null && request is { } check)
                 {

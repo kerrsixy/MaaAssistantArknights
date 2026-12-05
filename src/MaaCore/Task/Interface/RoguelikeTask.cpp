@@ -243,8 +243,10 @@ bool asst::RoguelikeTask::run()
     }
     try {
         const bool result = InterfaceTask::run();
+        const auto account = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowAccountTaskPlugin>();
+        const bool startup_failed = account && account->startup_failed();
         finish_run();
-        return result;
+        return result && !startup_failed;
     }
     catch (const std::filesystem::filesystem_error& e) {
         // 常见于 UTF-8 路径被当成 ANSI 转换（Win32 1113），把失败路径打出来便于定位

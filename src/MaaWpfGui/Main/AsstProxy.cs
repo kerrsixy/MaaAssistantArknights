@@ -3325,6 +3325,9 @@ public class AsstProxy
     {
         windowNotFound = false;
 
+        // Account verification also uses the client type on emulators that do not need it for ADB.
+        AsstSetInstanceOption(InstanceOptionKey.ClientType, SettingsViewModel.GameSettings.ClientType.ToCustomString());
+
         // 如果启用了 AttachWindow 模式，则使用窗口绑定而非 ADB 连接
         if (SettingsViewModel.ConnectSettings.IsPCConnectConfig)
         {
@@ -3580,17 +3583,6 @@ public class AsstProxy
         else if (SettingsViewModel.ConnectSettings.ExtraConfig is ModAvdExtra modAvd)
         {
             AsstSetConnectionExtrasModAvd(modAvd.Config);
-        }
-
-        switch (SettingsViewModel.ConnectSettings.ConnectConfig)
-        {
-            case ConnectConfig.WSA:
-            case ConnectConfig.Androws:
-                AsstSetInstanceOption(InstanceOptionKey.ClientType, SettingsViewModel.GameSettings.ClientType.ToCustomString());
-                break;
-            default:
-                AsstSetInstanceOption(InstanceOptionKey.ClientType, string.Empty);
-                break;
         }
 
         if (SettingsViewModel.ConnectSettings.AutoDetectConnection)

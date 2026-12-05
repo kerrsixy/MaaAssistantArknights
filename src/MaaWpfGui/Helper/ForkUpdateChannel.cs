@@ -17,6 +17,7 @@ using System;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Threading.Tasks;
 using MaaWpfGui.Constants;
 using Newtonsoft.Json;
@@ -98,13 +99,23 @@ internal static class ForkUpdateChannel
             }
         }
 
-        // A shared GitHub API rate limit should still allow checking which
-        // fork release is current. Only the API yields verified asset metadata.
+        // Resolve the public release and its published checksums when the GitHub API is unavailable.
         try
         {
             using var page = await Instances.HttpService.GetAsync(
                 new Uri($"https://github.com/{Repository}/releases/latest")).ConfigureAwait(false);
-            return page.IsSuccessStatusCode ? ReadReleasePage(page.RequestMessage?.RequestUri) : null;
+            var release = page.IsSuccessStatusCode ? ReadReleasePage(page.RequestMessage?.RequestUri) : null;
+            if (release?.Value<string>("tag_name") is { } tag)
+            {
+                var checksums = await Instances.HttpService.GetStringAsync(
+                    new Uri($"https://github.com/{Repository}/releases/download/{tag}/SHA256SUMS.txt")).ConfigureAwait(false);
+                if (checksums is not null)
+                {
+                    release["assets"] = ReadPackageChecksums(tag, checksums);
+                }
+            }
+
+            return release;
         }
         catch (System.Net.Http.HttpRequestException)
         {
@@ -130,6 +141,40 @@ internal static class ForkUpdateChannel
         }
 
         return new JObject { ["tag_name"] = parts[4], ["html_url"] = uri.AbsoluteUri, ["assets"] = new JArray() };
+    }
+
+    internal static JArray ReadPackageChecksums(string tag, string checksums)
+    {
+        if (!IsForkReleaseTag(tag))
+        {
+            return new JArray();
+        }
+
+        var x64 = GetFullPackageName(tag, "x64");
+        var arm64 = GetFullPackageName(tag, "arm64");
+        var packages = new Dictionary<string, JObject>(StringComparer.Ordinal);
+        using var reader = new StringReader(checksums);
+        while (reader.ReadLine() is { } line)
+        {
+            var fields = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+            if (fields.Length != 2 || (fields[1] != x64 && fields[1] != arm64) ||
+                fields[0].Length != 64 || !fields[0].All(Uri.IsHexDigit))
+            {
+                continue;
+            }
+
+            var name = fields[1];
+            if (!packages.TryAdd(name, new JObject {
+                ["name"] = name,
+                ["browser_download_url"] = $"https://github.com/{Repository}/releases/download/{tag}/{name}",
+                ["digest"] = $"sha256:{fields[0]}",
+            }))
+            {
+                return new JArray();
+            }
+        }
+
+        return new JArray(packages.Values);
     }
 
     public static string? GetFullPackageName(string tag, string architecture)

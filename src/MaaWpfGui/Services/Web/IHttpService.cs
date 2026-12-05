@@ -113,6 +113,7 @@ public interface IHttpService
     /// <param name="contentType">File content type.</param>
     /// <param name="extraHeader">Extra HTTP request headers.</param>
     /// <param name="token">Cancellation token to abort the download.</param>
+    /// <param name="expectedSha256">Optional expected SHA-256 in hexadecimal.</param>
     /// <returns>The download result, including any server retry delay.</returns>
-    Task<HttpDownloadResult> DownloadFileWithResultAsync(Uri uri, string fileName, string? contentType = null, Dictionary<string, string>? extraHeader = null, CancellationToken token = default);
+    Task<HttpDownloadResult> DownloadFileWithResultAsync(Uri uri, string fileName, string? contentType = null, Dictionary<string, string>? extraHeader = null, CancellationToken token = default, string? expectedSha256 = null);
 }
