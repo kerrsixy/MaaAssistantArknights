@@ -142,6 +142,7 @@ int main()
     const auto choose = [&](int life, bool known, const std::vector<PolicyCandidate>& candidates) {
         FactStore life_facts;
         life_facts.set("current_floor", static_cast<std::int64_t>(sample_run.floor));
+        life_facts.set("action_points", static_cast<std::int64_t>(sample_run.resources.action_points));
         life_facts.set("goal_life_known", known);
         life_facts.set("goal_life", std::int64_t { life });
         return executor.choose(*ending1, life_facts, {}, sample_run, ResourceRegistry {}, {}, candidates);
@@ -191,6 +192,8 @@ int main()
     boss.move.action_id = "direct_boss";
     boss.facts.set("candidate.node_type", std::string("battle_boss"));
     boss.facts.set("candidate.boss", true);
+    boss.facts.set("candidate.movement", std::string("walk"));
+    boss.facts.set("candidate.move_edges", std::int64_t { 1 });
     boss.milestone_progress.clear();
     emergency.milestone_progress = { { "ending1_late_combat", 2 } };
     emergency.facts.set("candidate.boss", false);
@@ -208,6 +211,34 @@ int main()
     expect(
         selected(choose(9, true, { boss, emergency }), "emergency_combat"),
         "the final-floor rule does not change earlier development decisions");
+
+    // The best observed N10 run used M08 with eight points remaining
+    // before a safe one-step shop and then entered the boss underdeveloped.
+    sample_run.floor = 5;
+    sample_run.resources.action_points = 8;
+    auto fly_to_boss = boss;
+    fly_to_boss.move.action_id = "fly_to_boss";
+    fly_to_boss.move.movement = MovementKind::M08;
+    fly_to_boss.facts.set("candidate.movement", std::string(to_string(MovementKind::M08)));
+    fly_to_boss.facts.set("candidate.move_edges", std::int64_t { 0 });
+    auto shop = exit_walk;
+    shop.safe = true;
+    shop.move.action_id = "walk_to_shop";
+    shop.facts.set("candidate.node_type", std::string("shop"));
+    shop.facts.set("candidate.movement", std::string("walk"));
+    shop.facts.set("candidate.move_edges", std::int64_t { 1 });
+    shop.milestone_progress = { { "ending1_non_empty_reward_density", 2 } };
+    const auto development = choose(9, true, { fly_to_boss, shop });
+    expect(
+        selected(development, "walk_to_shop") && development.decisive_rule_id != "ending1_floor5_take_reachable_boss",
+        "eight points and a safe shopping route do not trigger a forced flight to the boss");
+    expect(
+        selected(choose(9, true, { fly_to_boss }), "fly_to_boss"),
+        "processing can still reach the only eligible boss");
+    sample_run.resources.action_points = 2;
+    expect(
+        selected(choose(9, true, { fly_to_boss, shop }), "fly_to_boss"),
+        "a short action-point budget retains direct processing to the boss");
 
     // Reconstruct the last observed N10 floor-two map around the current
     // marker, the feather lookout and its nearest dim ground exit.

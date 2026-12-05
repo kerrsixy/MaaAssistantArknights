@@ -1842,3 +1842,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An unattended B-server N10 run passed ｢铁腕迷思｣ and lost in floor 4 ｢安魂节起义｣, settling at 505 points, three completed floors and zero flow errors. Wiš’adel entered redeployment cooldown about eight seconds after verified placement at (6,6). The roster lacked a direct lower-lane medic. Click deployed at (5,4). Neither Mechanist attempt at (5,1) produced a stable placement receipt.
 - Optional entry now checks for a current ordinary medic who can cover (6,6) from (5,6) facing right. The native readiness checks cover the observed failed roster, an Elite 1 Purestream addition and an unverified-training case. The check measures geometry. Live outcomes after this change still need verification.
+
+## Preserve development before the first-ending boss
+
+- The 822-point run had eight action points on floor 5. Its decision log chose M08 directly to the boss. A one-point walk to a shop and a one-point incident were the runners-up. The battle roster had one proven main persistent blocker.
+- The extra boss preference now applies to a one-edge walk or at most two remaining action points. At larger budgets the ordinary development comparison applies, and processing remains legal for the only eligible boss route. All 33 native route checks passed. Actual shop inventory and final battle impact still need a live sample.

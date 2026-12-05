@@ -1098,9 +1098,24 @@
                     "kind": "prefer",
                     "tier": "safety",
                     "rank": 18,
-                    "description": "On floor five, take an eligible direct boss entry before optional development. The move must still pass the normal route and live preview checks.",
+                    "description": "On floor five, prioritize the adjacent walking entry or an eligible boss entry when at most two action points remain.",
                     "when": { "fact": "current_floor", "op": "eq", "value": 5 },
-                    "candidate_if": { "fact": "candidate.boss", "op": "eq", "value": true }
+                    "candidate_if": {
+                        "all": [
+                            { "fact": "candidate.boss", "op": "eq", "value": true },
+                            {
+                                "any": [
+                                    { "fact": "action_points", "op": "le", "value": 2 },
+                                    {
+                                        "all": [
+                                            { "fact": "candidate.movement", "op": "eq", "value": "walk" },
+                                            { "fact": "candidate.move_edges", "op": "eq", "value": 1 }
+                                        ]
+                                    }
+                                ]
+                            }
+                        ]
+                    }
                 },
                 {
                     "id": "ending1_low_life_limit_optional_combat",
