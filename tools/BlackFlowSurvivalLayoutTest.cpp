@@ -71,6 +71,23 @@ int wmain(int argc, wchar_t** argv)
         data->deploy_plan_only && data->reserve_deploy_cost,
         "core budget is reserved and generic placement disabled");
     expect(main.location == Point(6, 5) && main.direction == DeployDirection::Up, "bottom main faces up");
+    expect(main.operator_names == std::vector<std::string> { "维什戴尔" }, "only EW owns the exposed lower main tile");
+    const auto& caster_plans = data->deploy_plan.at("术师");
+    const auto reserve = std::ranges::find_if(caster_plans, [](const auto& plan) {
+        return plan.location == Point(6, 4) && plan.direction == DeployDirection::Right;
+    });
+    expect(
+        std::ranges::none_of(caster_plans, [&](const auto& plan) { return plan.location == main.location; }),
+        "the early cheaper caster cannot permanently occupy the main tile");
+    expect(
+        reserve != caster_plans.end() && reserve->rank > main.rank &&
+            reserve->required_attack_tiles == std::vector<Point> { { 7, 3 }, { 7, 4 }, { 7, 5 } },
+        "independent caster may cover all three approach rows");
+    if (reserve != caster_plans.end()) {
+        const DeploymentOper click { .role = Role::Caster, .name = "卡达" };
+        probe.elite(click.name, 1);
+        expect(probe.deployment_requirements_met(click, *reserve), "the observed E1 Click can use the alternate tile");
+    }
     expect(
         blocker.location.y == main.location.y && blocker.location.x > main.location.x,
         "bottom interception is before the main on the right-to-left pig route");

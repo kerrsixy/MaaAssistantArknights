@@ -1901,3 +1901,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - The R27 Debug continuation reverified the Bilibili identity, restored three operators with account and run evidence, and avoided ｢未来见闻｣ on floor four from a verified preview. It then lost emergency ｢侵占家园｣ after 35 kills and settled normally at 505, with three floors completed. Four original placements and Typhon's preparation S2 were confirmed. The old layout had no Typhon deployment. This assisted segment is excluded from independent results.
 - Add Typhon at (5,2) facing left when the selected S2 and current base range cover (1,1), (2,1) and (3,1), the approach after the left teleporter. Existing healing stays earlier in the sequence. All six native checks passed. Live verification is pending.
+
+## Reserve Wiš’adel's tile in ｢生存习性｣
+
+- Independent Bilibili R28 placed Mechanist first. Wiš’adel's card was temporarily unavailable at 24 DP, and Click occupied (6,5). At 77 DP Wiš’adel was still in reserve with that tile occupied. The mission cleared 22/22 and went from nine to five life. The original frames establish the tile and DP, with the first leaked enemy unconfirmed.
+- The (6,5) upward site is reserved for Wiš’adel after the primary blocker. Other damage dealers can use (6,4) facing right if their current base range covers all three approach tiles. Typhon's upper assignment is retained. All 116 native checks passed. The new placement is pending live verification.
