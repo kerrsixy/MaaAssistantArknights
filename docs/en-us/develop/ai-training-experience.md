@@ -1926,3 +1926,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili R31 cleared ｢急不可耐｣ and resolved the next encounter. The nearby shop preview showed a cost of two action points, four available, and a visible exit. With ten confirmed links and one inferred link, it could not verify the rest of the route and settled early at 40. The original shop preview was retained.
 - When a preview fails to prove a continuation and no other route can be selected, the task resets the viewport and can reopen the map. New confirmed connectivity permits a fresh proof for previously unproven moves. Visually blocked moves remain excluded. The recovery limit persists until a move is committed. All 50 native route checks passed. A matching fixture tested rejection and recovery. The new behaviour awaits a matching live draw.
+
+## Evidence rotation under sustained regression load
+
+- The managed root remains capped at 2 GiB, with 384 MiB per run. When ordinary cleanup is insufficient, only routine battle frames from older finished runs are sampled. Openings, endings, periodic context and independently verified fresh captures are retained alongside the complete observation ledger. All ｢光荣远征｣ and ｢永无安宁｣ frames, settlement evidence and pinned proof stay in place.
+- The rotation reclaimed 99.3 MiB from older samples and raised the current run allowance from about 221 MiB to 321 MiB. SHA-256 matched for all six sampled boss, settlement and route artifacts. All 267 Python checks passed.

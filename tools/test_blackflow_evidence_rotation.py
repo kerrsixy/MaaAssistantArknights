@@ -74,6 +74,47 @@ class EvidenceRotationTests(unittest.TestCase):
             2,
         )
 
+    def test_sustained_pressure_samples_only_old_routine_battle_frames(self):
+        old = self.make_run("old", 600)
+        recent = self.make_run("recent", 500)
+        self.make_run("newest", 400)
+        ledger = []
+        proofs = [self.write(old, "terminal_observations/settlement.png")]
+        ordinary = []
+        for battle, stage in ((1, "铁腕迷思"), (2, "光荣远征"), (3, "永无安宁")):
+            for frame in range(1, 13):
+                name = f"battle_{battle:04}_frame_{frame:03}.png"
+                path = self.write(old, f"battle_observations/{name}", size=8192)
+                ledger.append(
+                    {
+                        "path": f"battle_observations\\{name}",
+                        "stage": stage,
+                        "classification": "unknown",
+                        "final_idle_poll": frame == 5,
+                        "battle_attribution_confirmed": True,
+                        "independent_fresh_capture_confirmed": frame == 8,
+                    }
+                )
+                (ordinary if battle == 1 else proofs).append(path)
+        receipt = self.write(old, "battle_observations/observations.jsonl")
+        receipt.write_text("\n".join(map(json.dumps, ledger)), encoding="utf-8")
+        recent_images = [
+            self.write(recent, entry["path"].replace("\\", "/"), size=8192)
+            for entry in ledger
+        ]
+        recent_receipt = self.write(recent, "battle_observations/observations.jsonl")
+        recent_receipt.write_bytes(receipt.read_bytes())
+        originals = {path: path.read_bytes() for path in (*proofs, *recent_images, receipt)}
+
+        rotate_completed(self.root, 1)
+        self.assertEqual(
+            [index for index, path in enumerate(ordinary, start=1) if path.exists()],
+            [1, 2, 5, 7, 8, 10, 11, 12],
+        )
+        self.assertEqual({path: path.read_bytes() for path in originals}, originals)
+        before = managed_bytes(self.root)
+        self.assertEqual(rotate_completed(self.root, 1), before)
+
     def test_unfinished_unmanaged_current_and_pinned_runs_are_skipped(self):
         live = self.make_run("live")
         saving = self.make_run("saving")

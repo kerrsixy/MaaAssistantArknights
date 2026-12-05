@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -51,6 +52,8 @@ COMPACT_COMPLETED_IMAGE_DIRS = (
 )
 FULL_CONTEXT_RECENT_RUNS = 2
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg"})
+FULL_CONTEXT_BATTLE_STAGES = frozenset({"光荣远征", "永无安宁"})
+BATTLE_SAMPLE_NAME = re.compile(r"battle_(\d+)_frame_(\d+)\.png")
 
 
 def _ordinary_stat(path):
@@ -211,19 +214,74 @@ def _record_rotation(run, count, size):
         temporary.unlink(missing_ok=True)
 
 
-def prune_run(run, target_bytes, *, cutoff, compact_completed=False):
+def _battle_sample_candidates(run, cutoff):
+    folder = run / "battle_observations"
+    ledger = folder / "observations.jsonl"
+    if not _within_plain_run(run, ledger) or not _regular_file(ledger):
+        return []
+
+    groups = defaultdict(list)
+    seen = set()
+    try:
+        with ledger.open(encoding="utf-8") as records:
+            for line in records:
+                record = json.loads(line)
+                if not isinstance(record, dict):
+                    return []
+                relative = record.get("path")
+                if not isinstance(relative, str):
+                    continue
+                parent, _, name = relative.replace("\\", "/").rpartition("/")
+                match = BATTLE_SAMPLE_NAME.fullmatch(name)
+                if parent != folder.name or match is None:
+                    continue
+                if name in seen:
+                    return []
+                seen.add(name)
+                stage = record.get("stage")
+                protected = (
+                    not isinstance(stage, str)
+                    or not stage
+                    or stage in FULL_CONTEXT_BATTLE_STAGES
+                    or record.get("classification") not in ("unknown", "battle")
+                    or record.get("final_idle_poll") is not False
+                    or record.get("independent_fresh_capture_confirmed") is True
+                )
+                groups[match[1]].append((int(match[2]), name, protected))
+    except (OSError, ValueError):
+        return []
+
+    candidates = []
+    for frames in groups.values():
+        frames.sort()
+        # Keep the original opening and finish as well as periodic context.
+        # The complete ledger makes these positions stable across rotations.
+        for index, (_, name, protected) in enumerate(frames[2:-3], start=2):
+            if protected or index % 6 == 0:
+                continue
+            path = folder / name
+            info = _regular_file(path)
+            if info and info.st_mtime < cutoff:
+                candidates.append((info.st_mtime_ns, path, info))
+    return sorted(candidates)
+
+
+def prune_run(run, target_bytes, *, cutoff, compact_completed=False, sample_battles=False):
     """Remove only excess known diagnostic images; retain proof files in place."""
     if not _plain_directory(run) or not _regular_file(run / MANAGED_RUN_MARKER):
         return 0
     if (run / ".keep-evidence").exists():
         return 0
-    if compact_completed and _completion_time(run, time.time()) is None:
+    if (compact_completed or sample_battles) and _completion_time(run, time.time()) is None:
         return 0
     count = 0
     unlinked = 0
-    for _, path, before in _rotation_candidates(
-        run, cutoff, compact_completed=compact_completed
-    ):
+    candidates = (
+        _battle_sample_candidates(run, cutoff)
+        if sample_battles
+        else _rotation_candidates(run, cutoff, compact_completed=compact_completed)
+    )
+    for _, path, before in candidates:
         if unlinked >= target_bytes:
             break
         if not _within_plain_run(run, path):
@@ -373,10 +431,16 @@ def rotate_completed(root, target_bytes, *, exclude=None):
             size = managed_bytes(root)
         if size <= target_bytes:
             break
-    if size > target_bytes:
+    for sample_battles in (False, True):
         for _, run in complete[:-FULL_CONTEXT_RECENT_RUNS]:
-            if prune_run(run, size - target_bytes, cutoff=now, compact_completed=True):
-                size = managed_bytes(root)
             if size <= target_bytes:
-                break
+                return size
+            if prune_run(
+                run,
+                size - target_bytes,
+                cutoff=now,
+                compact_completed=True,
+                sample_battles=sample_battles,
+            ):
+                size = managed_bytes(root)
     return size
