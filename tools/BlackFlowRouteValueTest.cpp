@@ -228,8 +228,8 @@ int main()
     const NodeId current = add_node({ 3, 1 }, NodeType::Empty, true);
     const NodeId transit = add_node({ 2, 1 }, NodeType::Empty, true);
     const NodeId lookout = add_node({ 2, 2 }, NodeType::Light, true);
-    const NodeId adjacent_exit = add_node({ 3, 2 }, NodeType::Final, false);
-    add_node({ 2, 4 }, NodeType::Final, false);
+    const NodeId adjacent_exit = add_node({ 3, 2 }, NodeType::Final, true);
+    add_node({ 2, 4 }, NodeType::Final, true);
     lookout_map.upsert_edge({ current, transit, EdgeKnowledge::Confirmed });
     lookout_map.upsert_edge({ transit, lookout, EdgeKnowledge::Confirmed });
     RunState lookout_run;
@@ -278,6 +278,11 @@ int main()
     lookout_map.remove_node(competing_exit);
     lookout_map.upsert_edge({ lookout, adjacent_exit, EdgeKnowledge::Absent });
     expect(!inspect_lookout().adjacent_exit_for_observation, "a known absent connection cannot justify a lookout move");
+    lookout_map.upsert_edge({ lookout, adjacent_exit, EdgeKnowledge::Confirmed });
+    const auto verified_route = inspect_lookout();
+    expect(
+        verified_route.safe && !verified_route.adjacent_exit_for_observation,
+        "a known connection keeps the original confirmed-route proof");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

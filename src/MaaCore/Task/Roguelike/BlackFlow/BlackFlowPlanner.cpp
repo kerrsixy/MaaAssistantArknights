@@ -55,10 +55,11 @@ std::optional<NodeId> adjacent_exit_reveal(
     std::optional<NodeId> hint;
     for (const NodeId id : request.map->nodes_within_manhattan(light->id, 1)) {
         const Node* terminal = request.map->find_node(id);
-        // A faded ground exit is a hint, never a confirmed successor edge.
-        if (terminal == nullptr || terminal->type != NodeType::Final || terminal->identity_revealed ||
-            terminal->progress != NodeProgress::Active || run.visited_nodes.contains(id) ||
-            request.map->edge_knowledge(light->id, id) == EdgeKnowledge::Absent ||
+        const auto edge = request.map->edge_knowledge(light->id, id);
+        // Icon recognition identifies a ground exit even on a faded tile.
+        // The uncertainty here is the connection from the lookout.
+        if (terminal == nullptr || terminal->type != NodeType::Final || terminal->progress != NodeProgress::Active ||
+            run.visited_nodes.contains(id) || edge != EdgeKnowledge::Unknown ||
             (request.forbidden_nodes && request.forbidden_nodes->contains(id))) {
             continue;
         }
