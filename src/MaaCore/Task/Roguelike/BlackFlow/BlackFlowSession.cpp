@@ -2846,7 +2846,8 @@ void BlackFlowSession::fail(std::string outcome, std::string reason, FailureDisp
         Log.warn(__FUNCTION__, "ignore failure; strategy result already present", outcome, reason);
         return;
     }
-    if (outcome == "map_rebuild_failed" || outcome == "routing_search_limit" || outcome == "routing_preview_unproven") {
+    if (outcome == "map_rebuild_failed" || outcome == "routing_search_limit" || outcome == "routing_preview_unproven" ||
+        outcome == "move_preview_unresolved") {
         queue_warning(outcome, reason, DiagnosticTrigger::MapRebuildFailed);
     }
     else if (outcome == "page_recovery_failed") {

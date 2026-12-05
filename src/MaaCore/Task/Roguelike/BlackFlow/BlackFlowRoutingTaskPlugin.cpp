@@ -14,6 +14,7 @@ namespace
 {
 // 首次完整确认耗尽时关闭预览面板并重新选择；再次耗尽时重开当前局。
 constexpr int MoveConfirmationDismissRetryLimit = 1;
+constexpr int MovePreviewDismissRetryLimit = 2;
 }
 
 bool movement_inventory_map_ready(const cv::Mat& image)
@@ -61,10 +62,6 @@ bool BlackFlowRoutingTaskPlugin::verify(AsstMsg msg, const json::value& details)
         m_pending = PendingWork::ObserveAndPlan;
         return true;
     }
-    if (task == "BlackFlow@Roguelike@RoutingReplan") {
-        m_pending = PendingWork::ReplanCurrentMap;
-        return true;
-    }
     if (task == "BlackFlow@Roguelike@RoutingResume") {
         m_pending = PendingWork::ResumePendingMove;
         return true;
@@ -77,7 +74,7 @@ void BlackFlowRoutingTaskPlugin::reset_in_run_variables()
     m_pending = PendingWork::None;
     m_map_recovery_stage = MapRecoveryStage::None;
     m_recovering_unverified_route = false;
-    m_replan_current_map = false;
+    m_move_preview_dismiss_retries = 0;
     m_move_confirmation_dismiss_retries = 0;
     m_inventory_preflight_allowed = true;
 }
@@ -136,15 +133,11 @@ bool BlackFlowRoutingTaskPlugin::_run()
         m_config->account_uid(),
         m_config->get_core_char()));
     m_session->set_observed_difficulty(m_config->get_observed_difficulty());
-    const bool inventory_entry_verified = work == PendingWork::ObserveAndPlan && !m_replan_current_map &&
-                                          identity_verified && m_inventory_preflight_allowed &&
-                                          session_allows_inventory_before_refresh(*m_session) &&
-                                          movement_inventory_map_ready(ctrler()->get_image());
+    const bool inventory_entry_verified =
+        work == PendingWork::ObserveAndPlan && identity_verified && m_inventory_preflight_allowed &&
+        session_allows_inventory_before_refresh(*m_session) && movement_inventory_map_ready(ctrler()->get_image());
     const RoutingCycleOutcome cycle =
-        work == PendingWork::ResumePendingMove ? execute_pending_routing_cycle(*m_session, *m_port)
-        : work == PendingWork::ReplanCurrentMap || m_replan_current_map
-            ? execute_replanning_cycle(*m_session, *m_port)
-            : execute_routing_cycle(*m_session, *m_port, inventory_entry_verified, &m_inventory_preflight_allowed);
+        execute_routing_cycle(*m_session, *m_port, inventory_entry_verified, &m_inventory_preflight_allowed);
     LogInfo << __FUNCTION__ << "BlackFlow routing cycle outcome" << "status" << static_cast<int>(cycle.status)
             << "failure" << cycle.failure_code << "error" << cycle.error;
     if (cycle.status == RoutingCycleStatus::NoSafeStageAlternative) {
@@ -162,7 +155,6 @@ bool BlackFlowRoutingTaskPlugin::_run()
             cycle.failure_code == "routing_search_limit" || cycle.failure_code == "routing_preview_unproven";
         if (unresolved_route) {
             m_recovering_unverified_route = true;
-            m_replan_current_map = false;
         }
         if (m_map_recovery_stage == MapRecoveryStage::None) {
             m_map_recovery_stage = MapRecoveryStage::ViewportReset;
@@ -206,22 +198,26 @@ bool BlackFlowRoutingTaskPlugin::_run()
         report_outputs();
         return true;
     }
-    if (cycle.status == RoutingCycleStatus::PreviewNeedsReplan) {
-        m_replan_current_map = true;
-        Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@CancelNodeSelectionForReplan");
-        report_outputs();
-        return true;
-    }
-    if (cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
-        if (!cycle.failure_code.empty() || !cycle.error.empty()) {
-            Log.info("BlackFlow move preview dismissed", cycle.failure_code, cycle.error);
+    if (cycle.status == RoutingCycleStatus::PreviewNeedsReplan ||
+        cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
+        // Dismissal can recenter the map. Reusing the prior viewport would click the old tile.
+        m_inventory_preflight_allowed = false;
+        if (cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
+            if (m_move_preview_dismiss_retries >= MovePreviewDismissRetryLimit) {
+                m_session->fail("move_preview_unresolved", cycle.error, FailureDisposition::StopTask);
+                Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
+                report_outputs();
+                return true;
+            }
+            ++m_move_preview_dismiss_retries;
+            LogInfo << __FUNCTION__ << "Refresh map after unreadable move preview" << m_move_preview_dismiss_retries
+                    << cycle.failure_code << cycle.error;
         }
         Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@CancelNodeSelection");
         report_outputs();
         return true;
     }
     if (cycle.status == RoutingCycleStatus::InventoryCleaned) {
-        m_replan_current_map = false;
         m_move_confirmation_dismiss_retries = 0;
         LogInfo << "BlackFlow inventory | event=routing_resumed_after_cleanup";
         Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@MapPrepare");
@@ -245,22 +241,17 @@ bool BlackFlowRoutingTaskPlugin::_run()
         report_outputs();
         return true;
     }
-    if (cycle.status == RoutingCycleStatus::MoveCommittedToMap) {
-        m_replan_current_map = false;
+    if (cycle.status == RoutingCycleStatus::MoveCommitted || cycle.status == RoutingCycleStatus::MoveCommittedToMap) {
+        m_move_preview_dismiss_retries = 0;
         m_move_confirmation_dismiss_retries = 0;
-        Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@MapPrepare");
-        report_outputs();
-        return true;
-    }
-    if (cycle.status == RoutingCycleStatus::MoveCommitted) {
-        m_replan_current_map = false;
-        m_move_confirmation_dismiss_retries = 0;
-        Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@NodeDispatch");
+        Task.set_task_base(
+            "BlackFlow@Roguelike@RoutingAction",
+            cycle.status == RoutingCycleStatus::MoveCommittedToMap ? "BlackFlow@Roguelike@MapPrepare"
+                                                                   : "BlackFlow@Roguelike@NodeDispatch");
         report_outputs();
         return true;
     }
     if (cycle.status == RoutingCycleStatus::SessionTerminated) {
-        m_replan_current_map = false;
         Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         report_outputs();
         return true;
