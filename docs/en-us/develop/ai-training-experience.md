@@ -1837,3 +1837,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - On B-server N10, a floor 2 lookout preview twice showed a non-combat node costing two of three action points to walk to. One adjacent tile bore a dim exit marker. The previous confirmation gate canceled the move when it could not verify the full exit route. The run settled at 187 points with one completed floor.
 - The Ending 1 fallback applies when floor 2 has no confirmed route. The current preview must verify an unused lookout, the walk must leave at least one point, and exactly one adjacent ordinary exit must have an unconfirmed connection. Replaying the original map through native recognition passed the pre-confirmation check on the second lookout preview. All 30 route checks passed. The eventual in-game landing and exit still need live verification.
+
+## Floor 4 Requiem Uprising lower-lane healing requirement
+
+- An unattended B-server N10 run passed ｢铁腕迷思｣ and lost in floor 4 ｢安魂节起义｣, settling at 505 points, three completed floors and zero flow errors. Wiš’adel entered redeployment cooldown about eight seconds after verified placement at (6,6). The roster lacked a direct lower-lane medic. Click deployed at (5,4). Neither Mechanist attempt at (5,1) produced a stable placement receipt.
+- Optional entry now checks for a current ordinary medic who can cover (6,6) from (5,6) facing right. The native readiness checks cover the observed failed roster, an Elite 1 Purestream addition and an unverified-training case. The check measures geometry. Live outcomes after this change still need verification.

@@ -25,7 +25,8 @@ int wmain(int argc, wchar_t** argv)
     const auto blackflow = resource / "roguelike/BlackFlow";
     const auto profile = BlackFlowNodeExecution.combat_readiness_profile("圆石技艺");
     const auto jungle = BlackFlowNodeExecution.combat_readiness_profile("丛林法则");
-    if (!profile || !jungle ||
+    const auto requiem = BlackFlowNodeExecution.combat_readiness_profile("安魂节起义");
+    if (!profile || !jungle || !requiem ||
         !catalog.load(
             blackflow / "recruitment_duties.json",
             blackflow / "operator_training.json",
@@ -80,8 +81,28 @@ int wmain(int argc, wchar_t** argv)
     std::cout << "JUNGLE_READINESS missing=" << jungle_lacks_direct_healing
               << " covered=" << jungle_has_necessary_healer << " unverified=" << jungle_unverified
               << " device_inputs=0\n";
+
+    status.run_id = "observed-requiem-roster";
+    status.opers.erase("纯烬艾雅法拉");
+    status.opers.erase("号角");
+    status.opers.erase("桃金娘");
+    status.opers.erase("伊桑");
+    status.opers["机械师"] = current("机械师", 1, 80, 2);
+    status.opers["梅"] = current("梅", 1, 60, 1);
+    status.opers["圣聆初雪"] = current("圣聆初雪", 1, 80, 2);
+    const auto requiem_readiness = [&] {
+        return evaluate_combat_readiness(requiem->get(), catalog, status, "Bilibili", "100000001", "维什戴尔", true)
+            .state;
+    };
+    const bool requiem_lacks_direct_healing = requiem_readiness() == CombatReadinessState::Missing;
+    status.opers["清流"] = current("清流", 1, 60, 1);
+    const bool requiem_has_lower_healer = requiem_readiness() == CombatReadinessState::Supported;
+    status.opers.at("清流").preparation = {};
+    const bool requiem_unverified = requiem_readiness() == CombatReadinessState::Unknown;
+    std::cout << "REQUIEM_READINESS missing=" << requiem_lacks_direct_healing << " covered=" << requiem_has_lower_healer
+              << " unverified=" << requiem_unverified << " device_inputs=0\n";
     return unsupported && supported && unknown && jungle_lacks_direct_healing && jungle_has_necessary_healer &&
-                   jungle_unverified
+                   jungle_unverified && requiem_lacks_direct_healing && requiem_has_lower_healer && requiem_unverified
                ? 0
                : 1;
 }

@@ -677,6 +677,16 @@
                     "ordinary_healing_plans": [2]
                 }
             ]
+        },
+        {
+            "id": "requiem_lower_lane_sustain_v1",
+            "stage_title": "安魂节起义",
+            "variants": [
+                {
+                    "stage_key": "安魂节起义",
+                    "ordinary_healing_plans": [4]
+                }
+            ]
         }
     ]
 }
