@@ -208,6 +208,76 @@ int main()
     expect(
         selected(choose(9, true, { boss, emergency }), "emergency_combat"),
         "the final-floor rule does not change earlier development decisions");
+
+    // Reconstruct the last observed N10 floor-two map around the current
+    // marker, the feather lookout and its nearest dim ground exit.
+    MapSnapshot lookout_map;
+    const auto add_node = [&](GridPosition position, NodeType type, bool revealed) {
+        const NodeId id = *make_stable_node_id(2, position);
+        lookout_map.upsert_node(
+            Node { .id = id,
+                   .floor = 2,
+                   .position = position,
+                   .type = type,
+                   .traversal = default_traversal_for(type),
+                   .identity_state = revealed ? NodeIdentityState::Classified : NodeIdentityState::Hidden,
+                   .identity_revealed = revealed,
+                   .light_reward_verified = type == NodeType::Light });
+        return id;
+    };
+    const NodeId current = add_node({ 3, 1 }, NodeType::Empty, true);
+    const NodeId transit = add_node({ 2, 1 }, NodeType::Empty, true);
+    const NodeId lookout = add_node({ 2, 2 }, NodeType::Light, true);
+    const NodeId adjacent_exit = add_node({ 3, 2 }, NodeType::Final, false);
+    add_node({ 2, 4 }, NodeType::Final, false);
+    lookout_map.upsert_edge({ current, transit, EdgeKnowledge::Confirmed });
+    lookout_map.upsert_edge({ transit, lookout, EdgeKnowledge::Confirmed });
+    RunState lookout_run;
+    lookout_run.floor = 2;
+    lookout_run.current_node = current;
+    lookout_run.resources.action_points = 3;
+    const MoveCandidate lookout_move { .action_id = "walk_to_lookout",
+                                       .source = current,
+                                       .target = lookout,
+                                       .landing = lookout,
+                                       .path = { transit, lookout },
+                                       .requires_preview_verification = true };
+    FactStore lookout_facts;
+    lookout_facts.set("current_floor", std::int64_t { 2 });
+    const MissionState lookout_mission;
+    BlackFlowPlanRequest lookout_request { .map = &lookout_map,
+                                           .run = &lookout_run,
+                                           .policy = &*ending1,
+                                           .facts = &lookout_facts,
+                                           .mission = &lookout_mission };
+    const auto inspect_lookout = [&](int cost = 2) {
+        return BlackFlowPlanner {}.verify_previewed_move(lookout_request, lookout_move, cost);
+    };
+    const auto observed = inspect_lookout();
+    expect(
+        observed.error.empty() && !observed.safe && observed.adjacent_exit_for_observation == adjacent_exit &&
+            observed.action_points_after == 2 && !observed.proof_depth,
+        "the real-shaped lookout can reveal one adjacent exit without asserting route proof");
+    expect(!inspect_lookout(3).adjacent_exit_for_observation, "no probe without one point before the reward");
+
+    auto uncertain_light = *lookout_map.find_node(lookout);
+    uncertain_light.light_reward_verified = false;
+    lookout_map.upsert_node(uncertain_light);
+    expect(!inspect_lookout().adjacent_exit_for_observation, "the map glyph cannot prove the resource reward");
+    uncertain_light.light_reward_verified = true;
+    lookout_map.upsert_node(uncertain_light);
+    lookout_run.consumed_one_time_nodes.emplace(lookout);
+    expect(!inspect_lookout().adjacent_exit_for_observation, "a used lookout cannot be probed again");
+    lookout_run.consumed_one_time_nodes.clear();
+    const std::unordered_set<NodeId> forbidden { adjacent_exit };
+    lookout_request.forbidden_nodes = &forbidden;
+    expect(!inspect_lookout().adjacent_exit_for_observation, "forbidden exits cannot justify a lookout move");
+    lookout_request.forbidden_nodes = nullptr;
+    const NodeId competing_exit = add_node({ 2, 3 }, NodeType::Final, false);
+    expect(!inspect_lookout().adjacent_exit_for_observation, "two competing adjacent exits are ambiguous");
+    lookout_map.remove_node(competing_exit);
+    lookout_map.upsert_edge({ lookout, adjacent_exit, EdgeKnowledge::Absent });
+    expect(!inspect_lookout().adjacent_exit_for_observation, "a known absent connection cannot justify a lookout move");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

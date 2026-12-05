@@ -50,6 +50,7 @@ struct PreviewSafetyVerification
     int action_points_after = 0;
     int required_action_points_after = UnreachableActionPointRequirement;
     std::optional<std::size_t> proof_depth;
+    std::optional<NodeId> adjacent_exit_for_observation;
     std::string error;
 };
 

@@ -36,6 +36,40 @@ struct ReachableFeatures
 // 前两圈在观测里本来就是已揭示的，所以规划器只需要预测踩上去多开出来的第三圈。
 constexpr int LightRevealRadius = 3;
 
+std::optional<NodeId> adjacent_exit_reveal(
+    const BlackFlowPlanRequest& request,
+    const MoveCandidate& move,
+    int exact_cost,
+    const ProjectedMoveOutcome& outcome)
+{
+    const auto& run = *request.run;
+    if (request.policy->profile_id != "ending1" || run.floor != 2 || !request.binding_milestone_candidates.empty() ||
+        move.movement != MovementKind::Walk || move.landing != move.target || exact_cost <= 0 ||
+        run.resources.action_points <= exact_cost || outcome.action_point_gain != 1) {
+        return std::nullopt;
+    }
+    const Node* light = request.map->find_node(move.target);
+    if (light == nullptr || light->type != NodeType::Light) {
+        return std::nullopt;
+    }
+    std::optional<NodeId> hint;
+    for (const NodeId id : request.map->nodes_within_manhattan(light->id, 1)) {
+        const Node* terminal = request.map->find_node(id);
+        // A faded ground exit is a hint, never a confirmed successor edge.
+        if (terminal == nullptr || terminal->type != NodeType::Final || terminal->identity_revealed ||
+            terminal->progress != NodeProgress::Active || run.visited_nodes.contains(id) ||
+            request.map->edge_knowledge(light->id, id) == EdgeKnowledge::Absent ||
+            (request.forbidden_nodes && request.forbidden_nodes->contains(id))) {
+            continue;
+        }
+        if (hint.has_value()) {
+            return std::nullopt;
+        }
+        hint = id;
+    }
+    return hint;
+}
+
 bool revealed_by_consumed_light(
     const MapSnapshot& map,
     const OnDemandStateGraph& graph,
@@ -1813,6 +1847,9 @@ PreviewSafetyVerification BlackFlowPlanner::verify_previewed_move_impl(
     result.safe = result.required_action_points_after < UnreachableActionPointRequirement;
     if (result.safe) {
         result.proof_depth = oracle.cached_depth(graph.initial_state(), result.required_action_points_after);
+    }
+    else {
+        result.adjacent_exit_for_observation = adjacent_exit_reveal(request, move, exact_action_point_cost, *projected);
     }
     return result;
 }

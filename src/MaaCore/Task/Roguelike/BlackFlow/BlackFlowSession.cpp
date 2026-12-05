@@ -2099,7 +2099,9 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
             }
             return PreviewDisposition::Failed;
         }
-        if (!verification.safe) {
+        const bool reveal_exit = verification.adjacent_exit_for_observation.has_value() && m_last_plan.has_value() &&
+                                 m_last_plan->safety.required_action_points >= UnreachableActionPointRequirement;
+        if (!verification.safe && !reveal_exit) {
             m_unreachable_actions.emplace(proposal.action_id);
             queue_warning(
                 "preview_has_no_confirmed_safe_route",
@@ -2109,6 +2111,17 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
             m_transaction.reset();
             m_transaction_id.clear();
             return PreviewDisposition::ReplanAfterDismiss;
+        }
+        if (reveal_exit) {
+            m_telemetry_events.emplace_back(
+                BlackFlowTelemetryEvent {
+                    "BlackFlowLightExitObservation",
+                    json::object { { "target", proposal.target },
+                                   { "adjacent_exit_hint", *verification.adjacent_exit_for_observation },
+                                   { "exact_walk_cost", preview.exact_action_point_cost },
+                                   { "action_points_before", m_run.resources.action_points },
+                                   { "confirmed_route", false },
+                                   { "map_reobservation_required", true } } });
         }
         m_verified_move_arc = VerifiedMoveArc {
             proposal.action_id,
