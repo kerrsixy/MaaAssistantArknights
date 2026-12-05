@@ -1,0 +1,66 @@
+{
+    "stage_name": "诞生礼",
+    "doc": [
+        "B服N10 R25遇到紧急诞生礼，入场4生命。EW在(5,3)落地后退场，5杀之前两次漏怪；桃金娘先占(4,4)，机械师到5杀才接左门，(6,4)仅有司霆惊蛰。最终10/31败北。日志未确认每一只漏怪的身份。",
+        "源关卡的左路和右路分别经(4,4)及(6,4)后进入(5,4)，多次传送的单位最后也走左路。两个门前位置分配不同的常驻阻挡者，各要求基础挡2；结构性原理只作右路临时补位。",
+        "主阻挡后，EW移到内侧高台(5,5)朝上，用当前基础射程覆盖两条进入蓝门的路。该移动降低靠近开场敌人的程度；不能据距离判定能规避圣堂射手或榴弹溅射。医疗(4,5)朝右须覆盖两个主挡与EW。",
+        "卡达等术师若以实际基础范围达到两个门前格，可从(3,4)朝右补输出。缺少人员时继续部署合格角色，不重复计入单个重装。全布局待实测。"
+    ],
+    "deploy_plan_only": true,
+    "reserve_deploy_cost": true,
+    "deploy_plan": [
+        {
+            "groups": ["机械师", "重装", "铁卫", "奶盾", "地面阻挡"],
+            "location": [4, 4],
+            "direction": "up",
+            "minimum_elite": 1,
+            "minimum_base_block_count": 2,
+            "require_persistent_blocking": true,
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["益达"],
+            "operator_names": ["维什戴尔"],
+            "location": [5, 5],
+            "direction": "up",
+            "minimum_elite": 1,
+            "required_attack_tiles": [[4, 4], [6, 4], [4, 2], [6, 2]]
+        },
+        {
+            "groups": ["单奶", "群奶", "元素奶", "奶"],
+            "operator_names": [
+                "纯烬艾雅法拉", "蜜莓", "桑葚", "哈洛德", "褐果", "Touch", "流明", "絮雨",
+                "闪灵", "赫默", "华法琳", "苏苏洛", "末药", "嘉维尔", "清流", "安赛尔",
+                "芙蓉", "锡兰", "夜莺", "白面鸮", "调香师", "微风", "明椒", "莎草"
+            ],
+            "location": [4, 5],
+            "direction": "right",
+            "minimum_elite": 1,
+            "required_range_tiles": [[4, 4], [5, 5], [6, 4]],
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["重装", "铁卫", "奶盾", "地面阻挡", "机械师"],
+            "location": [6, 4],
+            "direction": "up",
+            "minimum_elite": 1,
+            "minimum_base_block_count": 2,
+            "require_persistent_blocking": true,
+            "prefer_group_order": true
+        },
+        {
+            "groups": ["其他地面"],
+            "operator_names": ["结构性原理"],
+            "location": [6, 4],
+            "direction": "up",
+            "max_deployments": 1
+        },
+        {
+            "groups": ["术师"],
+            "location": [3, 4],
+            "direction": "right",
+            "minimum_elite": 1,
+            "required_attack_tiles": [[4, 4], [6, 4]]
+        }
+    ]
+}

@@ -1876,3 +1876,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili N10 R24 passed ｢无主地｣ and lost here at 29/30, settling at 331 with zero workflow errors. Only Mechanist, Myrtle and Wiš’adel landed. Typhon and Click had verified S2 selections and stayed in reserve. R21 cleared the same battle 30/30 with Kal'tsit healing and all ten life. The different rosters preclude attributing the loss to a specific enemy or a sole cause.
 - Keep healer, Wiš’adel and blocking priorities. Add downward Typhon at (3,3) and a caster at (4,3). Eligibility uses current promotion, Typhon's confirmed S2 and actual range over the authored post-teleport and lower-lane targets. Eight native checks passed. Live verification is pending.
+
+## Live evidence limits and both ｢诞生礼｣ lanes
+
+- Independent N10 R25 cleared ｢狂热敬虔｣ at 24/24 and went from seven to four life. Stage receipts associate 380 diagnostic records with nine diagnostic frames and a further ten soul retreat action frames. The storage guard did not interrupt. Rotation reclaimed ordinary diagnostics, reducing measured managed usage from 1527.5 MiB to 1500.6 MiB.
+- R25 lost the floor-four emergency ｢诞生礼｣ at 10/31 after starting with four life. It settled at 480, three completed floors, and zero flow errors. Wiš’adel landed at (5,3) and went into cooldown. Two life were lost before five kills, and Mechanist reached the left gate at five kills. The new layout opens with the durable left block, moves Wiš’adel to (5,5) up for both approaches, and qualifies the medic, right block and supplemental damage by their current capabilities. Normal and emergency geometry agree, and 11 native checks passed. Live verification is pending.
