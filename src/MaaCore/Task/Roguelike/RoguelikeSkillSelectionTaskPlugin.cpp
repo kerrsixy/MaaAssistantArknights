@@ -374,6 +374,7 @@ bool asst::RoguelikeSkillSelectionTaskPlugin::interrupt_before_battle(std::strin
     auto incomplete = basic_info_with_what("BlackFlowPreparationIncomplete");
     incomplete["details"] = json::object { { "reason", std::string(reason) }, { "battle_started", false } };
     callback(AsstMsg::SubTaskExtraInfo, incomplete);
+    m_preparation_failed = true;
     m_task_ptr->set_enable(false);
     return true;
 }

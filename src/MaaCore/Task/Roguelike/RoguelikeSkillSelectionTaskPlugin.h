@@ -16,6 +16,10 @@ public:
 
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
 
+    void reset_preparation_failure() noexcept { m_preparation_failed = false; }
+
+    bool preparation_failed() const noexcept { return m_preparation_failed; }
+
 protected:
     virtual bool _run() override;
 
@@ -28,5 +32,6 @@ private:
         const std::optional<blackflow::FormationRoleProposal>& proposal = std::nullopt);
     bool run_blackflow_preparation();
     bool interrupt_before_battle(std::string_view reason);
+    bool m_preparation_failed = false;
 };
 }

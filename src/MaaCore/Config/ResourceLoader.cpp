@@ -228,7 +228,7 @@ bool asst::ResourceLoader::load(const std::filesystem::path& path)
             return false;
         }
     }
-    else {
+    else if (!m_loaded) {
         RoguelikeTraining.clear();
         LogWarn << __FUNCTION__ << "Operator training rules unavailable; preserve unknown preparation fields";
     }
@@ -239,11 +239,14 @@ bool asst::ResourceLoader::load(const std::filesystem::path& path)
     const auto duty_custom = path / "opening_duty_custom.json"_p;
     const auto training_custom = path / "operator_training_custom.json"_p;
     const auto battle_custom = path / "battle_data_custom.json"_p;
-    if (!blackflow::opening_duty_catalog().load(
-            std::filesystem::exists(duty_custom) ? duty_custom : path / duty_path,
-            std::filesystem::exists(training_custom) ? training_custom : path / training_path,
-            std::filesystem::exists(battle_custom) ? battle_custom : path / "battle_data.json"_p)) {
-        LogWarn << __FUNCTION__ << "Opening duty facts unavailable or incompatible; preserve unknown duties";
+    // Sparse activity overlays omit both files and must retain the base catalog.
+    if (!m_loaded || std::filesystem::exists(path / duty_path) || std::filesystem::exists(duty_custom)) {
+        if (!blackflow::opening_duty_catalog().load(
+                std::filesystem::exists(duty_custom) ? duty_custom : path / duty_path,
+                std::filesystem::exists(training_custom) ? training_custom : path / training_path,
+                std::filesystem::exists(battle_custom) ? battle_custom : path / "battle_data.json"_p)) {
+            LogWarn << __FUNCTION__ << "Opening duty facts unavailable or incompatible; preserve unknown duties";
+        }
     }
 
     // Shopping Config

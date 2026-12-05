@@ -842,6 +842,9 @@
         "Doc": "bilibili 活动的该内容不再展示右上角的关闭按钮",
         "next": ["StartUpThemes#next"]
     },
+    "StartUp@Interrupts": {
+        "algorithm": "JustReturn"
+    },
     "StartUpBegin": {
         "algorithm": "JustReturn",
         "next": [

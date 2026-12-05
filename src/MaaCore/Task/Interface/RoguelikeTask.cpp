@@ -242,11 +242,16 @@ bool asst::RoguelikeTask::run()
         }
     }
     try {
+        const auto preparation = m_roguelike_task_ptr->find_plugin<RoguelikeSkillSelectionTaskPlugin>();
+        if (preparation) {
+            preparation->reset_preparation_failure();
+        }
         const bool result = InterfaceTask::run();
         const auto account = m_roguelike_task_ptr->find_plugin<blackflow::BlackFlowAccountTaskPlugin>();
-        const bool startup_failed = account && account->startup_failed();
+        const bool completed =
+            result && (!account || !account->startup_failed()) && (!preparation || !preparation->preparation_failed());
         finish_run();
-        return result && !startup_failed;
+        return completed;
     }
     catch (const std::filesystem::filesystem_error& e) {
         // 常见于 UTF-8 路径被当成 ANSI 转换（Win32 1113），把失败路径打出来便于定位
