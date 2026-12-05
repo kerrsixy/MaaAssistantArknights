@@ -926,6 +926,11 @@
                     ]
                 },
                 {
+                    "name": "珊比",
+                    "skill": 2,
+                    "alternate_skill": 1
+                },
+                {
                     "name": "年",
                     "skill": 2,
                     "recruit_priority": 623,
@@ -3313,6 +3318,9 @@
                 },
                 {
                     "name": "星熊"
+                },
+                {
+                    "name": "珊比"
                 },
                 {
                     "name": "涤火杰西卡"
