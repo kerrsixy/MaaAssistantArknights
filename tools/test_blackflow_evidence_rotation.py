@@ -115,6 +115,29 @@ class EvidenceRotationTests(unittest.TestCase):
         before = managed_bytes(self.root)
         self.assertEqual(rotate_completed(self.root, 1), before)
 
+        result = self.write(old, "outcome.json")
+        result.write_text(
+            json.dumps(
+                {
+                    "native_game_pass": False,
+                    "fresh_exploration_starts": 0,
+                    "assisted_roster_restorations": 1,
+                }
+            ),
+            encoding="utf-8",
+        )
+        rotate_completed(self.root, 1)
+        final_frames = [path for path in proofs if path.name.startswith("battle_0003_")]
+        self.assertEqual(
+            [index for index, path in enumerate(final_frames, start=1) if path.exists()],
+            [1, 2, 5, 7, 8, 10, 11, 12],
+        )
+        preserved = [path for path in proofs if path not in final_frames]
+        self.assertEqual(
+            {path: path.read_bytes() for path in preserved},
+            {path: originals[path] for path in preserved},
+        )
+
     def test_unfinished_unmanaged_current_and_pinned_runs_are_skipped(self):
         live = self.make_run("live")
         saving = self.make_run("saving")

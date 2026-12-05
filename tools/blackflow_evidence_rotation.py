@@ -220,6 +220,23 @@ def _battle_sample_candidates(run, cutoff):
     if not _within_plain_run(run, ledger) or not _regular_file(ledger):
         return []
 
+    protected_stages = FULL_CONTEXT_BATTLE_STAGES
+    outcome_path = run / "outcome.json"
+    if _regular_file(outcome_path):
+        try:
+            outcome = json.loads(outcome_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            outcome = None
+        if (
+            isinstance(outcome, dict)
+            and outcome.get("native_game_pass") is False
+            and type(outcome.get("fresh_exploration_starts")) is int
+            and outcome["fresh_exploration_starts"] == 0
+            and type(outcome.get("assisted_roster_restorations")) is int
+            and outcome["assisted_roster_restorations"] > 0
+        ):
+            protected_stages = FULL_CONTEXT_BATTLE_STAGES - {"永无安宁"}
+
     groups = defaultdict(list)
     seen = set()
     try:
@@ -242,7 +259,7 @@ def _battle_sample_candidates(run, cutoff):
                 protected = (
                     not isinstance(stage, str)
                     or not stage
-                    or stage in FULL_CONTEXT_BATTLE_STAGES
+                    or stage in protected_stages
                     or record.get("classification") not in ("unknown", "battle")
                     or record.get("final_idle_poll") is not False
                     or record.get("independent_fresh_capture_confirmed") is True
