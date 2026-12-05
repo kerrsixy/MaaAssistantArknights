@@ -1094,6 +1094,33 @@
                     }
                 },
                 {
+                    "id": "ending1_floor5_short_route_over_optional_combat",
+                    "kind": "prefer",
+                    "tier": "safety",
+                    "rank": 17,
+                    "description": "On floor five with three action points, prefer the confirmed structural approach to the boss or a known service over another optional battle.",
+                    "when": {
+                        "all": [
+                            { "fact": "current_floor", "op": "eq", "value": 5 },
+                            { "fact": "action_points", "op": "eq", "value": 3 }
+                        ]
+                    },
+                    "candidate_if": {
+                        "any": [
+                            {
+                                "all": [
+                                    { "fact": "candidate.boss", "op": "eq", "value": true },
+                                    { "fact": "candidate.movement", "op": "eq", "value": "rogue_6_scrap_M_11" }
+                                ]
+                            },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "shop" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "scrap_shop" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "rest" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "light" }
+                        ]
+                    }
+                },
+                {
                     "id": "ending1_floor5_take_reachable_boss",
                     "kind": "prefer",
                     "tier": "safety",

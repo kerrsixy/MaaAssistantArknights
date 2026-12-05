@@ -239,6 +239,33 @@ int main()
     expect(
         selected(choose(9, true, { fly_to_boss, shop }), "fly_to_boss"),
         "a short action-point budget retains direct processing to the boss");
+
+    auto structural_boss = fly_to_boss;
+    structural_boss.move.action_id = "structural_boss";
+    structural_boss.move.movement = MovementKind::M11;
+    structural_boss.facts.set("candidate.movement", std::string(to_string(MovementKind::M11)));
+    auto optional_combat = emergency;
+    optional_combat.move.action_id = "optional_combat";
+    optional_combat.facts.set("candidate.node_type", std::string("battle_normal"));
+    sample_run.resources.action_points = 3;
+    const auto short_route = choose(9, true, { optional_combat, structural_boss });
+    expect(
+        selected(short_route, "structural_boss") &&
+            short_route.decisive_rule_id == "ending1_floor5_short_route_over_optional_combat",
+        "R29 structural boss entry outranks a further normal battle with three points");
+    expect(
+        selected(choose(9, true, { structural_boss, shop }), "walk_to_shop"),
+        "a known service can still win the normal value comparison");
+    structural_boss.safe = false;
+    expect(
+        selected(choose(9, true, { structural_boss, optional_combat }), "optional_combat"),
+        "an unconfirmed structural move cannot displace the only safe continuation");
+    structural_boss.safe = true;
+    sample_run.resources.action_points = 4;
+    expect(
+        selected(choose(9, true, { optional_combat, structural_boss }), "optional_combat"),
+        "the short-route preference does not apply with more action points");
+
     sample_run.resources.action_points = 7;
     auto incident = shop;
     incident.move.action_id = "unrevealed_incident";

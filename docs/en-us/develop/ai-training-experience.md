@@ -1911,3 +1911,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili R28 entered floor-five ｢物欲遮天｣ with seven life. Typhon, Wiš’adel, Mechanist and upper-lane casters deployed. The sustained healer and upper blocker were missing, while Kal'tsit's S2 was confirmed in preparation and she stayed in reserve. R28 lost after 29 kills and settled at 748, four completed floors and zero flow errors. The specific leak cause remains unconfirmed.
 - If the ordinary medic site at (4,4) is empty, Kal'tsit with confirmed S2 can face left at (2,4) to reach the five authored tiles. The main block retains priority. This assignment disables automatic skill activation to preserve baseline healing. All six native checks passed. Live verification is pending.
+
+## Floor-five routing with three action points
+
+- Independent Bilibili R29 finished four normal or emergency floor-three battles at 13 life, reached floor four with 11, and cleared ｢恶意讨薪｣ on floor five. With nine life and three action points, it chose ｢一步之遥｣. The runner-up was a Structural Principle move to the boss projected to cost one point. The optional battle ended after 22 kills, settling at 925, four completed floors and zero flow errors.
+- On ending-one floor five with three action points, an eligible Structural Principle boss entry and known shops, rest or lookouts rank ahead of another optional battle. Existing value still compares those services to the boss, and normal pre-move checks remain in force. All 40 native route checks passed. Live verification is pending.
