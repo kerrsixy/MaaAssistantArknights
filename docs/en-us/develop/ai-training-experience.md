@@ -1861,3 +1861,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - R23 hit the live storage guard in ｢狂热敬虔｣ at 14 kills and eight life. Repeated Soul guard diagnostics accounted for about 255 MiB. After input stopped, the game eventually showed a battle victory at 3/8 life. The original run had no full settlement.
 - Each battle now keeps at most 12 rejected-observation frames and two per reason. Further observations keep metadata. Action evidence keeps its own images. The native check covered 200 repeated observations, quota across flushes, a preserved action frame and the next battle's fresh budget. Rotating the prior diagnostics reclaimed 274.6 MiB with all five sampled evidence hashes unchanged.
+
+## Low-life choices around unknown floor 5 incidents
+
+- The assisted R23 continuation entered floor 5 at five life. A one-point walk to a generic incident reached ｢黑诞｣. The default retreat choice left two life at the next fresh map reading.
+- Ending 1 floor 5 now prefers eligible shops, rest, lookouts and exits at a confirmed 1–5 life. An incident remains legal if it is the sole viable move. Higher or unread life keeps the regular reward ranking. All 36 native route checks passed.

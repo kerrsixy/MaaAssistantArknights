@@ -1118,6 +1118,30 @@
                     }
                 },
                 {
+                    "id": "ending1_floor5_low_life_prefer_known_destinations",
+                    "kind": "prefer",
+                    "tier": "safety",
+                    "rank": 19,
+                    "description": "On floor five at confirmed 1–5 life, prefer the known noncombat services and the required exit over an unrevealed incident.",
+                    "when": {
+                        "all": [
+                            { "fact": "current_floor", "op": "eq", "value": 5 },
+                            { "fact": "goal_life_known", "op": "eq", "value": true },
+                            { "fact": "goal_life", "op": "gt", "value": 0 },
+                            { "fact": "goal_life", "op": "le", "value": 5 }
+                        ]
+                    },
+                    "candidate_if": {
+                        "any": [
+                            { "fact": "candidate.node_type", "op": "eq", "value": "shop" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "scrap_shop" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "rest" },
+                            { "fact": "candidate.node_type", "op": "eq", "value": "light" },
+                            { "fact": "candidate.exit", "op": "eq", "value": true }
+                        ]
+                    }
+                },
+                {
                     "id": "ending1_low_life_limit_optional_combat",
                     "kind": "prefer",
                     "tier": "safety",

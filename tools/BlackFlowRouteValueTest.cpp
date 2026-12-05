@@ -239,6 +239,21 @@ int main()
     expect(
         selected(choose(9, true, { fly_to_boss, shop }), "fly_to_boss"),
         "a short action-point budget retains direct processing to the boss");
+    sample_run.resources.action_points = 7;
+    auto incident = shop;
+    incident.move.action_id = "unrevealed_incident";
+    incident.facts.set("candidate.node_type", std::string("incident"));
+    incident.milestone_progress = { { "ending1_late_incident", 1 }, { "ending1_non_empty_reward_density", 3 } };
+    const auto known_destination = choose(5, true, { incident, shop });
+    expect(
+        selected(known_destination, "walk_to_shop") &&
+            known_destination.decisive_rule_id == "ending1_floor5_low_life_prefer_known_destinations",
+        "five confirmed life prefers a known shop to a high value unrevealed incident");
+    expect(
+        selected(choose(6, true, { incident, shop }), "unrevealed_incident") &&
+            selected(choose(5, false, { incident, shop }), "unrevealed_incident"),
+        "healthy or unread life retains the ordinary reward comparison");
+    expect(selected(choose(5, true, { incident }), "unrevealed_incident"), "the last viable incident remains legal");
 
     // Reconstruct the last observed N10 floor-two map around the current
     // marker, the feather lookout and its nearest dim ground exit.
