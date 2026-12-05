@@ -7,6 +7,7 @@
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/Roguelike/RoguelikeCopilotConfig.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
+#include "Config/Roguelike/RoguelikeTrainingConfig.h"
 #include "Task/Roguelike/RoguelikeBattleTaskPlugin.h"
 #include "Utils/Platform.hpp"
 
@@ -22,6 +23,12 @@ public:
     using RoguelikeBattleTaskPlugin::get_attack_range;
 
     void elite(const std::string& name, int value) { m_oper_elite[name] = value; }
+
+    void observe_blocker(const std::string& name, int elite_phase, int level)
+    {
+        elite(name, elite_phase);
+        m_config->status().opers[name] = { .elite = elite_phase, .level = level };
+    }
 };
 
 int wmain(int argc, wchar_t** argv)
@@ -35,6 +42,7 @@ int wmain(int argc, wchar_t** argv)
     std::filesystem::create_directories(out);
     if (!BattleData.load(repo / utils::path("resource/battle_data.json")) ||
         !RoguelikeRecruit.load(repo / utils::path("resource/roguelike/BlackFlow/recruitment.json")) ||
+        !RoguelikeTraining.load(repo / utils::path("resource/roguelike/BlackFlow/operator_training.json")) ||
         !RoguelikeCopilot.load(repo / utils::path("resource/roguelike/BlackFlow/autopilot"))) {
         return 3;
     }
@@ -66,13 +74,27 @@ int wmain(int argc, wchar_t** argv)
     expect(
         blocker.location.y == main.location.y && blocker.location.x > main.location.x,
         "bottom interception is before the main on the right-to-left pig route");
-    expect(main.rank < blocker.rank && blocker.rank < medic.rank, "healing cannot spend the opening core budget first");
+    expect(blocker.rank < main.rank && main.rank < medic.rank, "reserve the front blocker before exposing the core");
+    expect(
+        blocker.require_persistent_blocking && blocker.minimum_base_block_count == 2,
+        "the first deployment requires verified persistent two-block capacity");
+    const DeploymentOper mechanic { .role = Role::Tank, .name = "机械师" };
+    probe.observe_blocker(mechanic.name, 1, 80);
+    expect(probe.deployment_requirements_met(mechanic, blocker), "the real R22 Elite 1 blocker qualifies");
+    const DeploymentOper myrtle { .role = Role::Pioneer, .name = "桃金娘" };
+    probe.observe_blocker(myrtle.name, 1, 60);
+    expect(!probe.deployment_requirements_met(myrtle, blocker), "a one-block flagbearer cannot reserve the front tile");
     expect(
         medic.location != main.location && medic.location != blocker.location,
         "medical and combat sites are distinct");
     expect(
-        medic.required_attack_tiles.empty(),
-        "medical placement does not misuse damage-only eligibility constraints");
+        medic.required_attack_tiles.empty() &&
+            medic.required_range_tiles == std::vector<Point> { main.location, blocker.location } &&
+            medic.preferred_attack_tiles == std::vector<Point> { token.location },
+        "healing must cover the core and blocker with the upper token as optional coverage");
+    const DeploymentOper purestream { .role = Role::Medic, .name = "清流" };
+    probe.elite(purestream.name, 1);
+    expect(probe.deployment_requirements_met(purestream, medic), "the real R22 medic covers both required tiles");
     for (const auto& [group, plans] : data->deploy_plan) {
         for (const auto& plan : plans) {
             const auto tile = level.get_item(plan.location.y, plan.location.x);

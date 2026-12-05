@@ -1851,3 +1851,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 ## Second-pass rotation of older diagnostics
 
 - If normal rotation leaves insufficient room, the older completed runs keep only the latest frame per routine battle, map, encounter and skill diagnostic family. The two newest completed runs retain normal context. Designated stage frames, route dossiers, battle results and settlements remain protected. The actual completed-run footprint fell from 1336.9 MiB to 1219.9 MiB. All five sampled evidence SHA-256 hashes matched.
+
+## Survival Habits opening deployment budget
+
+- An unattended B-server N10 run lost in floor 3 ｢生存习性｣. It settled at 289 points, two completed floors and zero flow errors. The native receipts show that Wiš’adel left the field about five seconds after deployment at (6,5) facing up. Mechanist deployed at (7,5) 22 seconds after her. Purestream came later. The last valid read was 8/22 and one life.
+- The opening reserves cost for a verified persistent two-block unit at (7,5) facing right before the main damage dealer. Healing at (5,5) facing right must reach both lower tiles, with coverage of the upper summon tile preferred. All 112 native layout checks passed. The new order and survival still need live verification.
