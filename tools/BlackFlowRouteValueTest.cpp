@@ -284,6 +284,41 @@ int main()
         "healthy or unread life retains the ordinary reward comparison");
     expect(selected(choose(5, true, { incident }), "unrevealed_incident"), "the last viable incident remains legal");
 
+    sample_run.resources.action_points = 5;
+    PolicyCandidate wish_walk;
+    wish_walk.safe = true;
+    wish_walk.move.action_id = "wish_walk_two";
+    wish_walk.move.target = wish_walk.move.landing = *make_stable_node_id(5, { 1, 2 });
+    wish_walk.move.predicted_action_point_cost = 2;
+    wish_walk.facts.set("candidate.node_type", std::string("wish"));
+    wish_walk.facts.set("candidate.combat", false);
+    wish_walk.facts.set("route.resources.complete", true);
+    auto wish_shortcut = wish_walk;
+    wish_shortcut.move.action_id = "wish_exoskeleton_one";
+    wish_shortcut.move.movement = MovementKind::M06;
+    wish_shortcut.move.predicted_action_point_cost = 1;
+    wish_shortcut.processing_move_count = wish_shortcut.persistent_processing_move_count = 1;
+    const auto wish_choice = choose(16, true, { wish_walk, wish_shortcut });
+    expect(
+        selected(wish_choice, "wish_exoskeleton_one") &&
+            wish_choice.decisive_metric == "same_destination_action_points_saved",
+        "in floor five, a proven one-point move to the same rewarding node beats a two-point walk");
+    wish_shortcut.facts.set("route.resources.complete", false);
+    expect(
+        selected(choose(16, true, { wish_walk, wish_shortcut }), "wish_walk_two"),
+        "an incomplete continuation does not justify using a shortcut");
+    wish_shortcut.facts.set("route.resources.complete", true);
+    wish_shortcut.move.landing = *make_stable_node_id(5, { 1, 3 });
+    expect(
+        selected(choose(16, true, { wish_walk, wish_shortcut }), "wish_walk_two"),
+        "a different landing does not override the value comparison");
+    wish_shortcut.move.landing = wish_walk.move.landing;
+    sample_run.floor = 4;
+    expect(
+        selected(choose(16, true, { wish_walk, wish_shortcut }), "wish_walk_two"),
+        "a shortcut charge can still be saved for a later floor");
+    sample_run.floor = 5;
+
     // Reconstruct the last observed N10 floor-two map around the current
     // marker, the feather lookout and its nearest dim ground exit.
     MapSnapshot lookout_map;

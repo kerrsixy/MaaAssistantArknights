@@ -970,6 +970,39 @@ PolicyDecision PolicyExecutor::choose(
         return lhs.candidate->move.action_id < rhs.candidate->move.action_id;
     });
 
+    bool chose_shortcut = false;
+    const PolicyCandidate& walking_choice = *ranked.front().candidate;
+    if (policy.profile_id == "ending1" && run.floor == 5 && run.resources.action_points <= 5 &&
+        walking_choice.move.movement == MovementKind::Walk && walking_choice.move.target != InvalidNodeId) {
+        const auto shortcut = std::find_if(std::next(ranked.begin()), ranked.end(), [&](const RankedCandidate& entry) {
+            const auto& candidate = *entry.candidate;
+            const auto& move = candidate.move;
+            const auto& walk = walking_choice.move;
+            const auto* route_proof = candidate.facts.find("route.resources.complete");
+            const auto* complete = route_proof == nullptr ? nullptr : std::get_if<bool>(route_proof);
+            if (move.movement == MovementKind::Walk || !move.controllable || move.target != walk.target ||
+                move.landing != walk.landing || move.predicted_action_point_cost >= walk.predicted_action_point_cost ||
+                move.predicted_action_point_gain < walk.predicted_action_point_gain || complete == nullptr ||
+                !*complete || candidate.battle_count > walking_choice.battle_count) {
+                return false;
+            }
+            const bool keeps_rewards = std::ranges::all_of(active_milestones, [&](const Milestone* milestone) {
+                return milestone_value(candidate, *milestone) >= milestone_value(walking_choice, *milestone);
+            });
+            const bool loses_preference = std::ranges::any_of(active_rules, [&](const PolicyRule* rule) {
+                return rule->kind == RuleKind::Prefer &&
+                       (rule->tier == PolicyTier::Safety || rule->tier == PolicyTier::ResourceReserve) &&
+                       rule_matches_candidate(*rule, facts, walking_choice.facts) &&
+                       !rule_matches_candidate(*rule, facts, candidate.facts);
+            });
+            return keeps_rewards && !loses_preference;
+        });
+        if (shortcut != ranked.end()) {
+            std::rotate(ranked.begin(), shortcut, std::next(shortcut));
+            chose_shortcut = true;
+        }
+    }
+
     // 页面意图不在这里决定。地图阶段只知道节点在地图上的身份，隐藏节点要进去才认得出，
     // 提前绑定会把秘境行商这类节点分流到通用页面。意图由 BlackFlowSession 在进入并分类之后解析。
     decision.selected = ranked.front().candidate->move;
@@ -979,7 +1012,11 @@ PolicyDecision PolicyExecutor::choose(
     for (std::size_t index = 1; index < std::min<std::size_t>(ranked.size(), 3); ++index) {
         decision.runners_up.emplace_back(ranked[index].candidate->move);
     }
-    if (ranked.size() >= 2) {
+    if (chose_shortcut) {
+        decision.reason_category = DecisionReasonCategory::RouteCost;
+        decision.decisive_metric = "same_destination_action_points_saved";
+    }
+    else if (ranked.size() >= 2) {
         const std::size_t dimensions = std::min(ranked[0].score.size(), ranked[1].score.size());
         for (std::size_t index = 0; index < dimensions; ++index) {
             if (ranked[0].score[index] == ranked[1].score[index]) {
@@ -1026,7 +1063,8 @@ PolicyDecision PolicyExecutor::choose(
         decision.reason_category = DecisionReasonCategory::SafetyFallback;
         decision.decisive_rule_id = "safety";
     }
-    decision.reason = "selected by lexicographic policy order";
+    decision.reason =
+        chose_shortcut ? "lower action point cost to the same destination" : "selected by lexicographic policy order";
     return decision;
 }
 
