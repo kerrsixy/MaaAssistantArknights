@@ -87,20 +87,20 @@ bool asst::blackflow::BlackFlowAccountTaskPlugin::_run()
         native_uid = identity.uid();
         cache_matches = matches_cache(native_uid);
     }
-    // Explicit cache is a requested identity-bound input. Failure cannot silently
-    // become a zero-training run, even when scanning is disabled.
-    std::error_code explicit_cache_error;
-    const bool explicit_cache_exists =
-        !m_cache_file.empty() && std::filesystem::exists(utils::path(m_cache_file), explicit_cache_error);
-    if (client.empty() || native_uid.empty() || explicit_cache_error ||
-        (!m_cache_file.empty() && !cache_matches && (explicit_cache_exists || !m_refresh_requested)) ||
-        (client == "Bilibili" && !m_refresh_requested && !cache_matches)) {
+    const auto cache_path = cache_for(native_uid);
+    std::error_code cache_status_error;
+    const bool check_cache_status = !m_cache_file.empty() || (client == "Bilibili" && !m_refresh_requested);
+    const bool known_cache_exists = check_cache_status && std::filesystem::exists(cache_path, cache_status_error);
+    // A fresh install with scanning disabled may start after native identity verification.
+    // An explicitly selected or existing Bilibili cache still requires a matching account.
+    if (client.empty() || native_uid.empty() || cache_status_error ||
+        (!m_cache_file.empty() && !cache_matches && (known_cache_exists || !m_refresh_requested)) ||
+        (client == "Bilibili" && !m_refresh_requested && known_cache_exists && !cache_matches)) {
         LogError << __FUNCTION__ << "Native identity or requested account cache could not be verified";
         m_task_ptr->set_enable(false);
         return false;
     }
     m_config->bind_account(client, native_uid);
-    const auto cache_path = cache_for(native_uid);
     std::string cache_error;
     json::array refresh_unknown_targets;
     std::size_t fresh_strength_count = 0;
