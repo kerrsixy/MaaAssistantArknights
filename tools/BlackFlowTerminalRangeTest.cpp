@@ -286,6 +286,47 @@ int wmain(int argc, wchar_t** argv)
         }
     }
 
+    const auto& economy_plans = stage->deploy_plan.at("投锋");
+    const auto& tank_plans = stage->deploy_plan.at("重装");
+    const Point final_approach { 7, 1 };
+    const auto flagbearer =
+        std::ranges::find(economy_plans, final_approach, &battle::roguelike::DeployInfoWithRank::location);
+    const auto gate_blocker =
+        std::ranges::find(tank_plans, final_approach, &battle::roguelike::DeployInfoWithRank::location);
+    const auto right_blocker =
+        std::ranges::find(tank_plans, Point { 9, 2 }, &battle::roguelike::DeployInfoWithRank::location);
+    expect(
+        flagbearer != economy_plans.end() && gate_blocker != tank_plans.end() && flagbearer->max_deployments == 1 &&
+            gate_blocker->max_deployments == 1 && flagbearer->plan_index != gate_blocker->plan_index,
+        "the one-time economy opener and the late blocker have independent counts");
+    if (gate_blocker != tank_plans.end()) {
+        expect(
+            right_blocker != tank_plans.end() && right_blocker->rank < gate_blocker->rank &&
+                gate_blocker->kill_lower_bound == 70 && gate_blocker->direction == DeployDirection::Right,
+            "the late gate blocker preserves the earlier right defense and waits for the later wave");
+        const auto admits_near_gate = [&](const std::string& name, const RoguelikeOper& oper) {
+            return admits_current_authored_duty(
+                name,
+                oper,
+                *gate_blocker,
+                { "重装", "其他地面" },
+                *stage,
+                context,
+                catalog,
+                geometry);
+        };
+        expect(
+            admits_near_gate("珊比", make("珊比", 2, 90, 2, 7)) == std::optional<bool>(true),
+            "the available E2 Thumpy from the late battle qualifies to hold the gate");
+        expect(
+            admits_near_gate("响石", make("响石", 1, 70, 2, 7)) == std::optional<bool>(true),
+            "verified fallback defenders can cover the gate without a named tank override");
+        expect(
+            !admits_near_gate("桃金娘", make("桃金娘", 1, 60, 1, 7)).value_or(false) &&
+                !admits_near_gate("司霆惊蛰", make("司霆惊蛰", 2, 90, 2, 7)).value_or(false),
+            "temporary blocking cannot claim the late gate duty");
+    }
+
     if (partial) {
         const auto cfg_skill = [&](const std::string& name, int elite, int level) {
             const auto& cfg = RoguelikeRecruit.get_oper_info("BlackFlow", name);

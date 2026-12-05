@@ -1887,3 +1887,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili N10 R26 confirmed Click at (4,3) and a 30/30 clear, with life falling from ten to three. An expedition dispatched Mechanist. Thumpy appeared in preparation but lacked defender group membership, and the primary defender tile stayed empty.
 - Thumpy now joins both defender groups with S2 and an S1 fallback. Recruitment and promotion retain their prior default priorities. The primary tile also accepts a source-verified persistent three-block ground fallback. Thirteen native checks passed, covering Elite 2 Thumpy, a different ungrouped three-block defender, a Liberator and a Standard Bearer. Thumpy's live deployment verification is pending.
+
+## Late-wave blocking at the first-ending gate
+
+- Independent Bilibili R26 rested to eight life before entering ｢永无安宁｣. New Covenant Exusiai at (7,2) and Click at (6,2) deployed alongside Wiš’adel and Mechanist. The 78/85 frame shows no deployment slot available. By 82/85, Wiš’adel and multiple ground units were on cooldown. R26 lost at 83/85 and settled normally at 771, four completed floors, and zero flow errors.
+- The source route from the teleport exit enters the blue gate via (7,1). At 70 kills or later, the plan can assign a verified persistent three-block defender there, facing right. Myrtle may deploy only once in the opener. The late role still needs a free tile, available operator and deployment slot. All 46 native checks passed. New placement is pending live verification. The next run keeps 34 timed frames and samples every nine seconds instead of seven to cover more of the ending.
