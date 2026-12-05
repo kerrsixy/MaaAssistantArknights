@@ -203,6 +203,7 @@ bool BlackFlowSession::initialize(std::string profile, std::string* error)
     m_avoided_combat_nodes.clear();
     m_ghost_preview_stop_pending = false;
     m_unreachable_actions.clear();
+    m_unproven_preview_actions.clear();
     m_pending_probe_target.reset();
     m_verified_move_arc.reset();
     m_pending_candidate.reset();
@@ -1060,6 +1061,7 @@ bool BlackFlowSession::merge_perception(
         m_movement_inventory_refresh_required = true;
         m_facts.begin_floor();
         m_unreachable_actions.clear();
+        m_unproven_preview_actions.clear();
         m_pending_probe_target.reset();
         m_verified_move_arc.reset();
         m_pending_candidate.reset();
@@ -1100,6 +1102,7 @@ bool BlackFlowSession::merge_perception(
     if (routing_context_changed) {
         m_run.costs.clear_action_cost_overrides();
         m_unreachable_actions.clear();
+        m_unproven_preview_actions.clear();
         m_pending_probe_target.reset();
         m_verified_move_arc.reset();
         m_pending_candidate.reset();
@@ -1395,6 +1398,7 @@ bool BlackFlowSession::reconcile_committed_move(const BlackFlowPerceptionSnapsho
     m_pending_probe_target.reset();
     m_run.costs.clear_action_cost_overrides();
     m_unreachable_actions.clear();
+    m_unproven_preview_actions.clear();
     return true;
 }
 
@@ -1513,6 +1517,21 @@ bool BlackFlowSession::update(const BlackFlowPerceptionSnapshot& snapshot, std::
         return false;
     }
     const auto& previous = m_map_version.map.snapshot();
+    if (!staged.m_unproven_preview_actions.empty()) {
+        const bool confirmed_connection_added =
+            std::ranges::any_of(staged.m_map_version.map.snapshot().edges(), [&](const Edge& edge) {
+                const Edge* before = previous.find_edge(edge.first, edge.second);
+                return edge.knowledge == EdgeKnowledge::Confirmed && !edge.evidence.forced_by_connectivity_constraint &&
+                       (before == nullptr || before->knowledge != EdgeKnowledge::Confirmed ||
+                        before->evidence.forced_by_connectivity_constraint);
+            });
+        if (confirmed_connection_added) {
+            for (const auto& action : staged.m_unproven_preview_actions) {
+                staged.m_unreachable_actions.erase(action);
+            }
+            staged.m_unproven_preview_actions.clear();
+        }
+    }
     staged.m_map_version.map.finalize_revision(previous);
     staged.m_map_version.coordinates.associate_map(staged.m_map_version.map.snapshot().revision);
     *this = std::move(staged);
@@ -2020,6 +2039,7 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
     }
     if (m_transaction->stage() == MoveTransactionStage::Cancelled) {
         m_unreachable_actions.emplace(proposal.action_id);
+        m_unproven_preview_actions.erase(proposal.action_id);
         m_verified_move_arc.reset();
         if (reachability == PreviewReachability::Blocked && proposal.first_unclassified.has_value() &&
             *proposal.first_unclassified != proposal.target) {
@@ -2104,6 +2124,7 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
                                  m_last_plan->safety.required_action_points >= UnreachableActionPointRequirement;
         if (!verification.safe && !reveal_exit) {
             m_unreachable_actions.emplace(proposal.action_id);
+            m_unproven_preview_actions.emplace(proposal.action_id);
             queue_warning(
                 "preview_has_no_confirmed_safe_route",
                 "the previewed move has no confirmed safe route from its landing",
@@ -2825,7 +2846,7 @@ void BlackFlowSession::fail(std::string outcome, std::string reason, FailureDisp
         Log.warn(__FUNCTION__, "ignore failure; strategy result already present", outcome, reason);
         return;
     }
-    if (outcome == "map_rebuild_failed" || outcome == "routing_search_limit") {
+    if (outcome == "map_rebuild_failed" || outcome == "routing_search_limit" || outcome == "routing_preview_unproven") {
         queue_warning(outcome, reason, DiagnosticTrigger::MapRebuildFailed);
     }
     else if (outcome == "page_recovery_failed") {

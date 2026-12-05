@@ -147,6 +147,9 @@ public:
     void observe_combat_roster_scope(std::string scope) { m_combat_roster_scope = std::move(scope); }
 
     [[nodiscard]] bool has_avoided_stage_nodes() const;
+
+    [[nodiscard]] bool has_unproven_preview_moves() const noexcept { return !m_unproven_preview_actions.empty(); }
+
     [[nodiscard]] std::unordered_set<NodeId> avoided_stage_nodes() const;
     bool configure_diagnostics(DiagnosticSettings settings, std::string* error = nullptr);
 
@@ -382,6 +385,7 @@ private:
     std::unordered_map<NodeId, AvoidedCombatNode> m_avoided_combat_nodes;
     bool m_ghost_preview_stop_pending = false;
     std::unordered_set<std::string> m_unreachable_actions;
+    std::unordered_set<std::string> m_unproven_preview_actions;
     std::optional<NodeId> m_pending_probe_target;
     std::optional<VerifiedMoveArc> m_verified_move_arc;
     std::optional<PendingMoveCandidate> m_pending_candidate;

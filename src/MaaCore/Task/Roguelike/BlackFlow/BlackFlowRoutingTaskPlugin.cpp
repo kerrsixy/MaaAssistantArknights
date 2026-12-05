@@ -76,6 +76,7 @@ void BlackFlowRoutingTaskPlugin::reset_in_run_variables()
 {
     m_pending = PendingWork::None;
     m_map_recovery_stage = MapRecoveryStage::None;
+    m_recovering_unverified_route = false;
     m_replan_current_map = false;
     m_move_confirmation_dismiss_retries = 0;
     m_inventory_preflight_allowed = true;
@@ -157,8 +158,10 @@ bool BlackFlowRoutingTaskPlugin::_run()
     if (cycle.status == RoutingCycleStatus::NeedsPageRecovery) {
         // 返回地图时按钮状态和实际镜头比例可能不同步。先在地图内重置镜头，
         // 仍失败才退出重进一次；每一阶段都有界，不能在相同失败帧上无限循环。
-        const bool planning_limit = cycle.failure_code == "routing_search_limit";
-        if (planning_limit) {
+        const bool unresolved_route =
+            cycle.failure_code == "routing_search_limit" || cycle.failure_code == "routing_preview_unproven";
+        if (unresolved_route) {
+            m_recovering_unverified_route = true;
             m_replan_current_map = false;
         }
         if (m_map_recovery_stage == MapRecoveryStage::None) {
@@ -174,15 +177,20 @@ bool BlackFlowRoutingTaskPlugin::_run()
             const bool preserve = pending_move && (pending_move->stage() == MoveTransactionStage::Committed ||
                                                    pending_move->stage() == MoveTransactionStage::PageResolved);
             m_session->fail(
-                planning_limit ? cycle.failure_code : "map_rebuild_failed",
+                unresolved_route ? cycle.failure_code : "map_rebuild_failed",
                 cycle.error,
-                planning_limit || preserve ? FailureDisposition::StopTask : FailureDisposition::RestartRun);
+                m_recovering_unverified_route || preserve ? FailureDisposition::StopTask
+                                                          : FailureDisposition::RestartRun);
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         }
         report_outputs();
         return true;
     }
-    m_map_recovery_stage = MapRecoveryStage::None;
+    if (!m_recovering_unverified_route || cycle.status == RoutingCycleStatus::MoveCommitted ||
+        cycle.status == RoutingCycleStatus::MoveCommittedToMap) {
+        m_map_recovery_stage = MapRecoveryStage::None;
+        m_recovering_unverified_route = false;
+    }
     if (cycle.status == RoutingCycleStatus::MovementInventoryObservationRequired) {
         Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@MovementInventoryCheck");
         report_outputs();

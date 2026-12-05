@@ -290,6 +290,12 @@ RoutingCycleOutcome
             error.find(SafetySearchDeadlineReached) != std::string::npos) {
             return { RoutingCycleStatus::NeedsPageRecovery, "routing_search_limit", std::move(error) };
         }
+        if constexpr (requires { session.has_unproven_preview_moves(); }) {
+            if (!plan.decision.reason.empty() && error == plan.decision.reason &&
+                session.has_unproven_preview_moves()) {
+                return { RoutingCycleStatus::NeedsPageRecovery, "routing_preview_unproven", std::move(error) };
+            }
+        }
         if constexpr (requires { session.has_avoided_stage_nodes(); }) {
             if (session.has_avoided_stage_nodes()) {
                 return { RoutingCycleStatus::NoSafeStageAlternative,

@@ -4,6 +4,7 @@
 #include "Config/Roguelike/RoguelikeShoppingConfig.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowPlanner.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowSafetyValue.h"
+#include "Task/Roguelike/BlackFlow/BlackFlowSession.h"
 #include "Utils/Platform.hpp"
 
 int main()
@@ -408,6 +409,70 @@ int main()
             cycle_error.find(SafetySearchDeadlineReached) != std::string::npos &&
             expired_solver.statistics().expanded_states == 0,
         "an expired search is reported without expanding or pretending to prove a route");
+
+    BlackFlowSession shop_session;
+    const auto shop_map = [](std::uint64_t sequence, bool exit_edge_confirmed) {
+        BlackFlowPerceptionSnapshot snapshot;
+        auto& observation = snapshot.observation;
+        observation.sequence = observation.viewport_revision = sequence;
+        observation.floor = 1;
+        observation.floor_from_ocr = observation.recognition_ok = observation.graph_connected = true;
+        observation.allow_exit_supplement = false;
+        observation.current_marker_temporary_id = 0;
+        observation.current_marker_score = 1;
+        const std::string types[] { "empty", "shop", "final" };
+        for (int column = 0; column < 3; ++column) {
+            PerceptionNodeObservation node;
+            node.temporary_id = column;
+            node.position = { 1, column };
+            node.exists = true;
+            node.type = types[column];
+            node.confidence = 1;
+            node.icon_rect = { 200 + column * 100, 250, 35, 35 };
+            observation.nodes.push_back(node);
+            observation.covered_positions.push_back(node.position);
+        }
+        observation.edges = {
+            { 0, 1, true, true, false, 1, "replay" },
+            { 1, 2, true, exit_edge_confirmed, !exit_edge_confirmed, exit_edge_confirmed ? 1.0 : 0.4, "replay" }
+        };
+        snapshot.run.action_points = 4;
+        snapshot.run.active_movement = MovementKind::Walk;
+        return snapshot;
+    };
+    std::string shop_error;
+    if (!shop_session.initialize("ending1", &shop_error) || !shop_session.set_current_floor(1, &shop_error) ||
+        !shop_session.update(shop_map(1, false), &shop_error)) {
+        return 7;
+    }
+    const NodeId shop_node = *make_stable_node_id(1, { 1, 1 });
+    const auto uncertain_shop = shop_session.plan(&shop_error);
+    if (!uncertain_shop || uncertain_shop.decision.selected->target != shop_node ||
+        !shop_session.begin_transaction(*uncertain_shop.decision.selected, &shop_error)) {
+        std::cerr << "Shop fixture initial plan failed: " << shop_error << '\n';
+        return 8;
+    }
+    MovePreview shop_preview;
+    shop_preview.reachability = PreviewReachability::Reachable;
+    shop_preview.displayed_type = NodeType::Shop;
+    shop_preview.identity_revealed = true;
+    shop_preview.exact_action_point_cost = uncertain_shop.decision.selected->predicted_action_point_cost;
+    expect(
+        shop_session.accept_preview(shop_preview, &shop_error) == PreviewDisposition::ReplanAfterDismiss &&
+            shop_session.has_unproven_preview_moves(),
+        "an inferred shop-exit link never authorizes a move");
+    expect(
+        shop_session.update(shop_map(2, false), &shop_error) && shop_session.has_unproven_preview_moves() &&
+            !shop_session.plan(&shop_error),
+        "an unchanged map does not retry the same unproven move");
+    expect(
+        shop_session.update(shop_map(3, true), &shop_error) && !shop_session.has_unproven_preview_moves(),
+        "a newly confirmed link permits a fresh route proof");
+    const auto refreshed_shop = shop_session.plan(&shop_error);
+    expect(
+        refreshed_shop && refreshed_shop.decision.selected->target == shop_node &&
+            !refreshed_shop.decision.selected->requires_preview_verification,
+        "the shop route can proceed after confirmation of the missing link");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }
