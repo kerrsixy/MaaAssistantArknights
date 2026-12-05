@@ -52,7 +52,7 @@ MSG_ALL_TASKS_COMPLETED = 3
 MSG_ASYNC_CALL_INFO = 4
 # Keep verification artifacts bounded even when the native task runs indefinitely.
 RUN_ARTIFACT_LIMIT = 384 * 1024 * 1024
-MANAGED_ARTIFACT_LIMIT = 1024 * 1024 * 1024
+MANAGED_ARTIFACT_LIMIT = 1536 * 1024 * 1024
 ROTATION_HEADROOM = 32 * 1024 * 1024
 MIN_RUN_ARTIFACT_LIMIT = 64 * 1024 * 1024
 CALLBACK_LIMIT = 32 * 1024 * 1024
@@ -842,23 +842,8 @@ def main():
     if out_dir.exists() and (not out_dir.is_dir() or any(out_dir.iterdir())):
         print(f"Preserve existing run evidence: {out_dir}", file=sys.stderr)
         return 2
-    observer = None
-    if args.battle_observation_interval != 0:
-        from blackflow_battle_observation import BattleObservationRecorder
-
-        try:
-            observer = BattleObservationRecorder(
-                out_dir,
-                args.battle_observation_interval,
-                args.battle_observation_limit,
-                stages=args.battle_observation_stage,
-            )
-        except ValueError as error:
-            parser.error(str(error))
-
-    print(f"out dir: {out_dir}", flush=True)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    if shutil.disk_usage(out_dir).free <= MIN_DISK_FREE:
+    out_dir.parent.mkdir(parents=True, exist_ok=True)
+    if shutil.disk_usage(out_dir.parent).free <= MIN_DISK_FREE:
         print(
             "Insufficient free space for run evidence; no task was started", flush=True
         )
@@ -875,6 +860,18 @@ def main():
             flush=True,
         )
         return 4
+    observer = None
+    if args.battle_observation_interval != 0:
+        from blackflow_battle_observation import BattleObservationRecorder
+
+        observer = BattleObservationRecorder(
+            out_dir,
+            args.battle_observation_interval,
+            args.battle_observation_limit,
+            stages=args.battle_observation_stage,
+        )
+    out_dir.mkdir(parents=True, exist_ok=True)
+    print(f"out dir: {out_dir}", flush=True)
     (out_dir / MANAGED_RUN_MARKER).touch()
     driver = LiveDriver(out_dir, args.core_dir)
     driver._active_artifact_budget = run_artifact_limit

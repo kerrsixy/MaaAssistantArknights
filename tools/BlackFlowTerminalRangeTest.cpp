@@ -165,6 +165,42 @@ int wmain(int argc, wchar_t** argv)
             "upper fallback cannot redirect the starting Wiš’adel");
     }
 
+    const auto& guard_plans = stage->deploy_plan.at("近卫");
+    const auto left = std::ranges::find_if(guard_plans, [](const auto& slot) {
+        return slot.location == Point { 4, 2 } && slot.minimum_elite == 1;
+    });
+    const auto veteran = std::ranges::find_if(guard_plans, [](const auto& slot) {
+        return slot.location == Point { 4, 2 } && slot.minimum_elite == 2;
+    });
+    expect(
+        left != guard_plans.end() && veteran != guard_plans.end() && veteran->rank < left->rank &&
+            left->direction == DeployDirection::Left,
+        "the confirmed A-side slot gains a lower-priority ground output candidate");
+    if (left != guard_plans.end()) {
+        const std::vector<std::string> guard_groups { "玛恩纳", "近卫" };
+        auto permanent_blocking = *left;
+        permanent_blocking.require_persistent_blocking = true;
+        permanent_blocking.minimum_base_block_count = 2;
+        for (std::string name : { "玛恩纳", "司霆惊蛰" }) {
+            const auto current = make(name, 1, 80, 2, 7);
+            expect(
+                admits_current_authored_duty(name, current, *left, guard_groups, *stage, context, catalog, geometry) ==
+                    std::optional<bool>(true),
+                name + ": exact Elite 1 geometry reaches the left A point");
+            expect(
+                admits_current_authored_duty(
+                    name,
+                    current,
+                    permanent_blocking,
+                    guard_groups,
+                    *stage,
+                    context,
+                    catalog,
+                    geometry) == std::optional<bool>(false),
+                name + ": an output body cannot stand in for a permanent blocker");
+        }
+    }
+
     if (partial) {
         const auto cfg_skill = [&](const std::string& name, int elite, int level) {
             const auto& cfg = RoguelikeRecruit.get_oper_info("BlackFlow", name);
