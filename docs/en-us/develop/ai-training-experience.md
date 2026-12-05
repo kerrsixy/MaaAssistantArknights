@@ -1871,3 +1871,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent R18 advanced from 62 to 63/85 before losing the final battle. Assisted R23 stopped at 62/85. Both sets of frames show a surviving right-side avatar. R23 deployed Click on the farther high ground, where her range cannot cover all three right-side target tiles, and left the nearer tile empty.
 - The nearer high ground adds a right-facing candidate whose current range must cover all three target tiles, after the existing healing and far-side priorities. Click qualifies for the nearer tile and Gnosis qualifies for the upward fallback with his current range. All 41 native checks passed. Live verification of the revised layout is pending.
+
+## Supplemental damage in ｢铁腕迷思｣
+
+- Independent Bilibili N10 R24 passed ｢无主地｣ and lost here at 29/30, settling at 331 with zero workflow errors. Only Mechanist, Myrtle and Wiš’adel landed. Typhon and Click had verified S2 selections and stayed in reserve. R21 cleared the same battle 30/30 with Kal'tsit healing and all ten life. The different rosters preclude attributing the loss to a specific enemy or a sole cause.
+- Keep healer, Wiš’adel and blocking priorities. Add downward Typhon at (3,3) and a caster at (4,3). Eligibility uses current promotion, Typhon's confirmed S2 and actual range over the authored post-teleport and lower-lane targets. Eight native checks passed. Live verification is pending.
