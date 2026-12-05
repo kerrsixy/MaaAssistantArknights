@@ -3758,7 +3758,8 @@
         "next": ["StashedRecruit@BlackFlow@Roguelike@ChooseOperFlag"],
         "reduceOtherTimes": [
             "BlackFlow@Roguelike@StashedRecruitPostConfirm*20",
-            "BlackFlow@Roguelike@StashedRecruitPortraitAdvance*3"
+            "BlackFlow@Roguelike@StashedRecruitPortraitAdvance*3",
+            "StashedRecruit@BlackFlow@Roguelike@RecruitSkip*2"
         ]
     },
     "BlackFlow@Roguelike@StashedRecruitLeave": {
@@ -3829,6 +3830,9 @@
     "StashedRecruit@BlackFlow@Roguelike@RecruitSkip": {
         "baseTask": "Roguelike@RecruitSkip",
         "template": "RecruitSkip.png",
+        "maxTimes": 2,
+        "reduceOtherTimes": ["BlackFlow@Roguelike@StashedRecruitPostConfirm*20"],
+        "exceededNext": ["BlackFlow@Roguelike@RecoveryFailed"],
         "next": ["BlackFlow@Roguelike@StashedRecruitPostConfirm"]
     },
     "StashedRecruit@BlackFlow@Roguelike@RecruitWithoutButton": {
@@ -3913,6 +3917,7 @@
         "specificRect": [1100, 10, 100, 70],
         "maxTimes": 3,
         "postDelay": 350,
+        "reduceOtherTimes": ["BlackFlow@Roguelike@StashedRecruitPostConfirm*20"],
         "next": ["BlackFlow@Roguelike@StashedRecruitPostConfirm"],
         "exceededNext": ["BlackFlow@Roguelike@RecoveryFailed"]
     },

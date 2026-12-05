@@ -1813,6 +1813,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - An independent B-server N10 run with Wiš’adel and the ranged squad cleared floor 2 ｢无主地｣ at 32/32 with 6/6 life and two shield points. On floor 3 it skipped ｢圆石技艺｣ at the same action-point balance and cleared ｢铁腕迷思｣. Floor 4 stopped in stored recruitment before settlement because the leave limit included two earlier successful visits.
 - Each positively identified decision now resets the bounded leave and confirm retries. Both controls require the service page. Native replay used the original stuck frame and an unrelated reward screen. A live diagnostic follow-up completed both leave actions and returned to the exit event; later assisted entry into floor 5 makes this run ineligible for unattended regression.
+- An assisted visit also drew a long recruitment animation. Operator confirmation and Skip had receipts, but the old wait limit ran out around the Młynar portrait. A recognized Skip or verified portrait advancement now refreshes the wait allowance. Each voucher still permits only two skips and three portrait advancements. Native checks passed; a complete live verification is pending.
 
 ## Floor 5 ｢灵魂归宿｣ and settlement evidence
 
