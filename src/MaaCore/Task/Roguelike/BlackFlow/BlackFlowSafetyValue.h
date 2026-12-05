@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -14,6 +15,8 @@
 
 namespace asst::blackflow
 {
+inline constexpr std::string_view SafetySearchDeadlineReached = "bounded safety search reached its time limit";
+
 class OnDemandStateGraph;
 struct PlannerState;
 
@@ -48,6 +51,7 @@ struct LazySafetyValueProblem
     GoalPredicate is_goal;
     ActionExpander expand_actions;
     DominanceDescriptor dominance_descriptor;
+    std::optional<std::chrono::steady_clock::time_point> deadline;
 };
 
 struct SafetyValueStatistics
@@ -97,7 +101,8 @@ private:
     [[nodiscard]] bool discover_closure(SafetyStateId initial);
     [[nodiscard]] bool solve_fixed_point();
     [[nodiscard]] int action_value(const SafetyValueAction& action) const noexcept;
-    [[nodiscard]] int solve_bounded_recursive(SafetyStateId state, int maximum_action_points);
+    [[nodiscard]] int
+        solve_bounded_recursive(SafetyStateId state, int maximum_action_points, bool& depends_on_ancestor);
     [[nodiscard]] bool validate_action(SafetyStateId source, const SafetyValueAction& action, std::string& error) const;
     void report_error(std::string message, std::string* error);
 
@@ -127,7 +132,6 @@ private:
     std::unordered_map<std::uint64_t, std::vector<DominanceEntry>> m_dominance_frontiers;
     SafetyValueStatistics m_statistics;
     std::string m_error;
-    bool m_requires_full_fixed_point = false;
 };
 
 using OnDemandSafetyValueGoalPredicate = std::function<bool(SafetyStateId, const PlannerState&)>;

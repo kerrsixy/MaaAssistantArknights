@@ -434,7 +434,7 @@ std::optional<SafetyStateId> OnDemandStateGraph::intern(PlannerState state, std:
     }
     if (m_states.size() >= m_options.maximum_states) {
         if (error != nullptr) {
-            *error = "on-demand state graph exceeded the configured finite-state limit";
+            *error = StateExpansionLimitReached;
         }
         return std::nullopt;
     }

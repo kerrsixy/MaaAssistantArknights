@@ -597,6 +597,7 @@ class LiveDriver:
         with self._lock:
             records = list(self._records)
         settlements, bindings, stages = [], [], []
+        strategy_results = []
         pauses = 0
         exploration_starts = 0
         roster_restorations = 0
@@ -624,6 +625,13 @@ class LiveDriver:
                 continue
             if what == "RoguelikeSettlement" and type(details.get("game_pass")) is bool:
                 settlements.append(details)
+            elif what == "BlackFlowStrategyResult" and type(details.get("succeeded")) is bool:
+                strategy_results.append(
+                    {
+                        key: details.get(key)
+                        for key in ("outcome", "succeeded", "next_action", "termination_reason")
+                    }
+                )
             elif what == "BlackFlowAccountBound":
                 bindings.append(
                     {key: details.get(key) for key in ("uid", "client", "cache_file")}
@@ -634,6 +642,7 @@ class LiveDriver:
                 roster_restorations += 1
         return {
             "settlements": settlements,
+            "strategy_results": strategy_results,
             "account_bindings": bindings,
             "battle_stages": stages,
             "pause_callbacks": pauses,

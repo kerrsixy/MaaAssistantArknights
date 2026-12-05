@@ -47,7 +47,6 @@ void SafetyValueSolver::reset()
     m_dominance_frontiers.clear();
     m_statistics = {};
     m_error.clear();
-    m_requires_full_fixed_point = false;
 }
 
 std::optional<SafetyValueSolver::BoundedResult>
@@ -100,7 +99,7 @@ std::optional<SafetyValueSolver::BoundedResult>
 
 void SafetyValueSolver::remember_dominance(SafetyStateId state, int action_points, const BoundedResult& result)
 {
-    if (!m_problem.dominance_descriptor || result.visiting || m_requires_full_fixed_point) {
+    if (!m_problem.dominance_descriptor || result.visiting) {
         return;
     }
     const auto descriptor = m_problem.dominance_descriptor(state);
@@ -325,7 +324,10 @@ int SafetyValueSolver::N(SafetyStateId state, std::string* error)
     return m_states.at(state).value;
 }
 
-int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_action_points)
+int SafetyValueSolver::solve_bounded_recursive(
+    SafetyStateId state,
+    int maximum_action_points,
+    bool& depends_on_ancestor)
 {
     if (maximum_action_points < 0 || maximum_action_points >= UnreachableActionPointRequirement) {
         return UnreachableActionPointRequirement;
@@ -334,19 +336,22 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
         return (static_cast<std::uint64_t>(state_id) << 32U) | static_cast<std::uint32_t>(action_points);
     };
     const std::uint64_t key = make_key(state, maximum_action_points);
-    if (const auto dominated = dominated_result(state, maximum_action_points); dominated.has_value()) {
-        m_bounded_results.emplace(key, *dominated);
-        return dominated->value;
-    }
-    auto [result_iter, inserted_result] = m_bounded_results.try_emplace(key);
-    if (!inserted_result) {
+    if (const auto result_iter = m_bounded_results.find(key); result_iter != m_bounded_results.end()) {
         if (result_iter->second.visiting) {
-            m_requires_full_fixed_point = true;
+            depends_on_ancestor = true;
             return UnreachableActionPointRequirement;
         }
         return result_iter->second.value;
     }
-    result_iter->second.visiting = true;
+    if (m_problem.deadline && std::chrono::steady_clock::now() >= *m_problem.deadline) {
+        m_error = SafetySearchDeadlineReached;
+        return UnreachableActionPointRequirement;
+    }
+    if (const auto dominated = dominated_result(state, maximum_action_points); dominated.has_value()) {
+        m_bounded_results.emplace(key, *dominated);
+        return dominated->value;
+    }
+    m_bounded_results[key].visiting = true;
 
     auto [cached_iter, inserted_state] = m_states.try_emplace(state);
     if (inserted_state) {
@@ -361,7 +366,7 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
             if (!m_problem.expand_actions(state, cached.actions, expansion_error)) {
                 m_error = expansion_error.empty() ? "lazy action expansion failed for state " + std::to_string(state)
                                                   : std::move(expansion_error);
-                m_bounded_results.at(key).visiting = false;
+                m_bounded_results.erase(key);
                 return UnreachableActionPointRequirement;
             }
             std::unordered_set<std::string> action_ids;
@@ -369,12 +374,12 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
                 std::string validation_error;
                 if (!validate_action(state, action, validation_error)) {
                     m_error = std::move(validation_error);
-                    m_bounded_results.at(key).visiting = false;
+                    m_bounded_results.erase(key);
                     return UnreachableActionPointRequirement;
                 }
                 if (!action_ids.emplace(action.id).second) {
                     m_error = "state " + std::to_string(state) + " has duplicate action id " + action.id;
-                    m_bounded_results.at(key).visiting = false;
+                    m_bounded_results.erase(key);
                     return UnreachableActionPointRequirement;
                 }
             }
@@ -393,14 +398,17 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
         remember_dominance(state, maximum_action_points, result);
         return 0;
     }
-    const std::vector<SafetyValueAction> actions = cached.actions;
+    // Recursive insertions may rehash the map. References to its elements stay valid.
+    const auto& actions = cached.actions;
 
+    bool deferred = false;
     const auto attempt = [&](const SafetyValueAction& action) {
         const int base = std::max(action.minimum_action_points_to_start, action.action_point_cost);
         if (base > maximum_action_points) {
             return false;
         }
         std::size_t depth = 0;
+        bool action_deferred = false;
         for (const SafetyValueOutcome& outcome : action.outcomes) {
             const std::int64_t remaining64 =
                 static_cast<std::int64_t>(maximum_action_points) - action.action_point_cost + outcome.action_point_gain;
@@ -408,14 +416,24 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
                 return false;
             }
             const int remaining = static_cast<int>(remaining64);
-            if (solve_bounded_recursive(outcome.successor, remaining) >= UnreachableActionPointRequirement) {
-                return false;
+            bool successor_deferred = false;
+            if (solve_bounded_recursive(outcome.successor, remaining, successor_deferred) >=
+                UnreachableActionPointRequirement) {
+                if (!successor_deferred || !m_error.empty()) {
+                    return false;
+                }
+                action_deferred = true;
+                continue;
             }
             const auto successor_result = m_bounded_results.find(make_key(outcome.successor, remaining));
             if (successor_result == m_bounded_results.end() || successor_result->second.visiting) {
                 return false;
             }
             depth = std::max(depth, successor_result->second.proof_depth + 1);
+        }
+        if (action_deferred) {
+            deferred = true;
+            return false;
         }
         BoundedResult& result = m_bounded_results.at(key);
         result.visiting = false;
@@ -437,8 +455,14 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
         if (direct_goal && attempt(action)) {
             return 0;
         }
+        if (!m_error.empty()) {
+            break;
+        }
     }
     for (const SafetyValueAction& action : actions) {
+        if (!m_error.empty()) {
+            break;
+        }
         const bool direct_goal = std::ranges::all_of(action.outcomes, [&](const SafetyValueOutcome& outcome) {
             return m_problem.is_goal(outcome.successor);
         });
@@ -447,6 +471,13 @@ int SafetyValueSolver::solve_bounded_recursive(SafetyStateId state, int maximum_
         }
     }
 
+    // A rejection through a back edge is valid only under the current ancestors.
+    // Re-evaluate it from other branches instead of closing the entire unbounded graph.
+    if (deferred || !m_error.empty()) {
+        m_bounded_results.erase(key);
+        depends_on_ancestor = deferred;
+        return UnreachableActionPointRequirement;
+    }
     BoundedResult& result = m_bounded_results.at(key);
     result.visiting = false;
     result.value = UnreachableActionPointRequirement;
@@ -463,22 +494,19 @@ int SafetyValueSolver::N_bounded(SafetyStateId state, int maximum_action_points,
         report_error("bounded safety value query is invalid", error);
         return UnreachableActionPointRequirement;
     }
-    if (m_requires_full_fixed_point) {
-        SafetyValueSolver fallback(m_problem);
-        const int exact = fallback.N(state, error);
-        return exact <= maximum_action_points ? exact : UnreachableActionPointRequirement;
-    }
-
     for (int action_points = 0; action_points <= maximum_action_points; ++action_points) {
-        const int value = solve_bounded_recursive(state, action_points);
+        bool deferred = false;
+        const int value = solve_bounded_recursive(state, action_points, deferred);
         if (!m_error.empty()) {
             report_error(std::move(m_error), error);
             return UnreachableActionPointRequirement;
         }
-        if (m_requires_full_fixed_point) {
-            SafetyValueSolver fallback(m_problem);
-            const int exact = fallback.N(state, error);
-            return exact <= maximum_action_points ? exact : UnreachableActionPointRequirement;
+        if (deferred) {
+            // A finite winning proof never needs to revisit the root at the same budget.
+            const std::uint64_t key =
+                (static_cast<std::uint64_t>(state) << 32U) | static_cast<std::uint32_t>(action_points);
+            m_bounded_results.try_emplace(key);
+            remember_dominance(state, action_points, m_bounded_results.at(key));
         }
         if (value < UnreachableActionPointRequirement) {
             return action_points;
@@ -494,10 +522,6 @@ std::optional<std::string>
     if (requirement >= UnreachableActionPointRequirement) {
         return std::nullopt;
     }
-    if (m_requires_full_fixed_point) {
-        SafetyValueSolver fallback(m_problem);
-        return fallback.witness(state, error);
-    }
     const std::uint64_t key = (static_cast<std::uint64_t>(state) << 32U) | static_cast<std::uint32_t>(requirement);
     const auto found = m_bounded_results.find(key);
     return found == m_bounded_results.end() ? std::nullopt : found->second.selected_action;
@@ -507,7 +531,7 @@ std::optional<std::size_t>
     SafetyValueSolver::bounded_proof_depth(SafetyStateId state, int maximum_action_points, std::string* error)
 {
     const int requirement = N_bounded(state, maximum_action_points, error);
-    if (requirement >= UnreachableActionPointRequirement || m_requires_full_fixed_point) {
+    if (requirement >= UnreachableActionPointRequirement) {
         return std::nullopt;
     }
     const std::uint64_t key = (static_cast<std::uint64_t>(state) << 32U) | static_cast<std::uint32_t>(requirement);
@@ -597,7 +621,9 @@ LazySafetyValueProblem make_on_demand_safety_value_problem(
             planner.completed_nodes,
             planner.opened_blockers,
             planner.consumed_lights,
-            (static_cast<std::uint64_t>(planner.goal_progress_id) << 1U) | static_cast<std::uint64_t>(planner.terminal),
+            (static_cast<std::uint64_t>(planner.goal_progress_id) << 2U) |
+                (static_cast<std::uint64_t>(planner.scene_rewards_available) << 1U) |
+                static_cast<std::uint64_t>(planner.terminal),
         };
         descriptor.movement_charges = planner.movement_charges;
         std::uint64_t hash = 1'469'598'103'934'665'603ULL;

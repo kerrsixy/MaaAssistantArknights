@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "BlackFlowSafetyValue.h"
 #include "BlackFlowTaskPort.h"
 
 #include "Utils/Logger.hpp"
@@ -285,6 +286,10 @@ RoutingCycleOutcome
     const auto before_planning = mandatory_map_refreshed_this_call ? routing_observation_stamp(session) : std::nullopt;
     BlackFlowPlan plan = session.plan(&error);
     if (!plan) {
+        if (error.find(StateExpansionLimitReached) != std::string::npos ||
+            error.find(SafetySearchDeadlineReached) != std::string::npos) {
+            return { RoutingCycleStatus::NeedsPageRecovery, "routing_search_limit", std::move(error) };
+        }
         if constexpr (requires { session.has_avoided_stage_nodes(); }) {
             if (session.has_avoided_stage_nodes()) {
                 return { RoutingCycleStatus::NoSafeStageAlternative,

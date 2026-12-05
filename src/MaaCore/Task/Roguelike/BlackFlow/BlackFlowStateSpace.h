@@ -8,6 +8,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -21,6 +22,8 @@ class BlackFlowCompactStateSpace;
 
 using SafetyStateId = std::uint32_t;
 inline constexpr int UnreachableActionPointRequirement = std::numeric_limits<int>::max() / 4;
+inline constexpr std::string_view StateExpansionLimitReached =
+    "on-demand state graph exceeded the configured finite-state limit";
 
 using PlannerNodeMask = std::uint64_t;
 

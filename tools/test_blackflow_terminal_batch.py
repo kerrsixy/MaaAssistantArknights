@@ -117,11 +117,36 @@ class TerminalBatchTests(unittest.TestCase):
                 "msg": extra,
                 "details": json.dumps({"what": "BlackFlowBattlePaused", "details": {}}),
             },
+            {
+                "msg": extra,
+                "details": json.dumps(
+                    {
+                        "what": "BlackFlowStrategyResult",
+                        "details": {
+                            "outcome": "planning_failed",
+                            "succeeded": False,
+                            "next_action": "stop_run",
+                            "termination_reason": "route proof failed",
+                        },
+                    }
+                ),
+            },
             {"msg": live.MSG_SUBTASK_ERROR, "details": "bad JSON"},
             {"msg": extra, "details": "[]"},
         ]
         result = driver.result_summary()
         self.assertEqual(result["settlements"], [{"game_pass": False}])
+        self.assertEqual(
+            result["strategy_results"],
+            [
+                {
+                    "outcome": "planning_failed",
+                    "succeeded": False,
+                    "next_action": "stop_run",
+                    "termination_reason": "route proof failed",
+                }
+            ],
+        )
         self.assertEqual(result["workflow_error_callbacks"], 1)
         self.assertEqual(result["pause_callbacks"], 1)
         self.assertFalse(result["native_game_pass"])

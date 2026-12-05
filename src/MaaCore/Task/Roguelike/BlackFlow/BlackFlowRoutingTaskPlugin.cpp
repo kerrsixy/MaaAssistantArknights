@@ -157,6 +157,10 @@ bool BlackFlowRoutingTaskPlugin::_run()
     if (cycle.status == RoutingCycleStatus::NeedsPageRecovery) {
         // 返回地图时按钮状态和实际镜头比例可能不同步。先在地图内重置镜头，
         // 仍失败才退出重进一次；每一阶段都有界，不能在相同失败帧上无限循环。
+        const bool planning_limit = cycle.failure_code == "routing_search_limit";
+        if (planning_limit) {
+            m_replan_current_map = false;
+        }
         if (m_map_recovery_stage == MapRecoveryStage::None) {
             m_map_recovery_stage = MapRecoveryStage::ViewportReset;
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@MapViewportReset-Dispatch");
@@ -170,9 +174,9 @@ bool BlackFlowRoutingTaskPlugin::_run()
             const bool preserve = pending_move && (pending_move->stage() == MoveTransactionStage::Committed ||
                                                    pending_move->stage() == MoveTransactionStage::PageResolved);
             m_session->fail(
-                "map_rebuild_failed",
+                planning_limit ? cycle.failure_code : "map_rebuild_failed",
                 cycle.error,
-                preserve ? FailureDisposition::StopTask : FailureDisposition::RestartRun);
+                planning_limit || preserve ? FailureDisposition::StopTask : FailureDisposition::RestartRun);
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         }
         report_outputs();

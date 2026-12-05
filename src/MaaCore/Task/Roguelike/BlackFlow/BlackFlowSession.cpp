@@ -1597,6 +1597,7 @@ bool BlackFlowSession::has_avoided_stage_nodes() const
 
 BlackFlowPlan BlackFlowSession::plan(std::string* error)
 {
+    LogTraceFunction;
     BlackFlowPlan result;
     if (!m_policy.has_value()) {
         result.error = "BlackFlow session has no resolved policy";
@@ -2824,8 +2825,8 @@ void BlackFlowSession::fail(std::string outcome, std::string reason, FailureDisp
         Log.warn(__FUNCTION__, "ignore failure; strategy result already present", outcome, reason);
         return;
     }
-    if (outcome == "map_rebuild_failed") {
-        queue_warning("map_rebuild_failed", reason, DiagnosticTrigger::MapRebuildFailed);
+    if (outcome == "map_rebuild_failed" || outcome == "routing_search_limit") {
+        queue_warning(outcome, reason, DiagnosticTrigger::MapRebuildFailed);
     }
     else if (outcome == "page_recovery_failed") {
         queue_warning("page_recovery_failed", reason, DiagnosticTrigger::PageRecoveryFailed);

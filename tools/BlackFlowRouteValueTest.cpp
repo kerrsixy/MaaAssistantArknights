@@ -3,6 +3,7 @@
 #include "Config/Roguelike/BlackFlow/BlackFlowStrategyConfig.h"
 #include "Config/Roguelike/RoguelikeShoppingConfig.h"
 #include "Task/Roguelike/BlackFlow/BlackFlowPlanner.h"
+#include "Task/Roguelike/BlackFlow/BlackFlowSafetyValue.h"
 #include "Utils/Platform.hpp"
 
 int main()
@@ -356,6 +357,57 @@ int main()
     expect(
         verified_route.safe && !verified_route.adjacent_exit_for_observation,
         "a known connection keeps the original confirmed-route proof");
+
+    // Returning through a free transfer must not trigger expansion of branches
+    // which require more action points than are currently available.
+    int off_budget_expansions = 0;
+    const auto cyclic_problem = [&] {
+        LazySafetyValueProblem problem;
+        problem.is_goal = [](SafetyStateId state) {
+            return state == 3;
+        };
+        problem.expand_actions = [&](SafetyStateId state, std::vector<SafetyValueAction>& actions, std::string&) {
+            switch (state) {
+            case 0:
+                actions = { { "a_transfer", 0, 0, { { 1, 0 } } }, { "b_walk", 1, 1, { { 2, 0 } } } };
+                break;
+            case 1:
+                actions = { { "return", 0, 0, { { 0, 0 } } }, { "unaffordable", 9, 9, { { 4, 0 } } } };
+                break;
+            case 2:
+                actions = { { "exit", 1, 1, { { 3, 0 } } } };
+                break;
+            default:
+                ++off_budget_expansions;
+                return false;
+            }
+            return true;
+        };
+        return problem;
+    };
+    SafetyValueSolver cyclic_solver(cyclic_problem());
+    std::string cycle_error;
+    expect(
+        cyclic_solver.N_bounded(0, 1, &cycle_error) == UnreachableActionPointRequirement && cycle_error.empty(),
+        "a free loop cannot establish a route below its actual action point cost");
+    expect(
+        cyclic_solver.N_bounded(0, 2, &cycle_error) == 2 && cycle_error.empty(),
+        "the shortest affordable route remains provable next to a free loop");
+    expect(
+        cyclic_solver.bounded_witness(0, 2) == "b_walk" && cyclic_solver.bounded_proof_depth(0, 2) == 2,
+        "the witness follows a finite exit path with matching depth");
+    expect(
+        cyclic_solver.bounded_witness(1, 2) == "return" && cyclic_solver.bounded_proof_depth(1, 2) == 3,
+        "a branch deferred under an ancestor remains reachable from its own root");
+    expect(off_budget_expansions == 0, "bounded safety never expands the unaffordable branch");
+    auto expired_problem = cyclic_problem();
+    expired_problem.deadline = std::chrono::steady_clock::now() - std::chrono::seconds(1);
+    SafetyValueSolver expired_solver(std::move(expired_problem));
+    expect(
+        expired_solver.N_bounded(0, 2, &cycle_error) == UnreachableActionPointRequirement &&
+            cycle_error.find(SafetySearchDeadlineReached) != std::string::npos &&
+            expired_solver.statistics().expanded_states == 0,
+        "an expired search is reported without expanding or pretending to prove a route");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

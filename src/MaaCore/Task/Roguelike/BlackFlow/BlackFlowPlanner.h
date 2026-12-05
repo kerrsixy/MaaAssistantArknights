@@ -40,7 +40,7 @@ struct BlackFlowPlanRequest
     const std::unordered_set<std::string>* forbidden_actions = nullptr;
     const std::unordered_set<NodeId>* forbidden_nodes = nullptr;
     std::optional<NodeId> probe_target;
-    std::size_t maximum_states = 2'000'000;
+    std::size_t maximum_states = 400'000;
     RouteSearchOptions route_search;
 };
 

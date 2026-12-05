@@ -498,6 +498,7 @@ public:
         m_graph(graph),
         m_solver([&graph, instance_name = std::move(instance_name), enable_resource_dominance]() mutable {
             auto problem = make_on_demand_safety_value_problem(graph, std::move(instance_name));
+            problem.deadline = std::chrono::steady_clock::now() + std::chrono::seconds(12);
             if (!enable_resource_dominance) {
                 problem.dominance_descriptor = {};
             }
