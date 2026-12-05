@@ -1892,3 +1892,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili R26 rested to eight life before entering ｢永无安宁｣. New Covenant Exusiai at (7,2) and Click at (6,2) deployed alongside Wiš’adel and Mechanist. The 78/85 frame shows no deployment slot available. By 82/85, Wiš’adel and multiple ground units were on cooldown. R26 lost at 83/85 and settled normally at 771, four completed floors, and zero flow errors.
 - The source route from the teleport exit enters the blue gate via (7,1). At 70 kills or later, the plan can assign a verified persistent three-block defender there, facing right. Myrtle may deploy only once in the opener. The late role still needs a free tile, available operator and deployment slot. All 46 native checks passed. New placement is pending live verification. The next run keeps 34 timed frames and samples every nine seconds instead of seven to cover more of the ending.
+
+## Continue live tests with accumulated evidence
+
+- R27 confirmed Mechanist (5,6), Mulberry (3,6), Wiš’adel (4,6), Typhon (3,3), and Click (4,3) deployed in ｢铁腕迷思｣. The aggregate storage budget stopped the runner at the last observed 23/30. The game then cleared that battle on its own. Its victory screen shows 8/8 life, one shield and zero life lost. The interruption excludes R27 from full independent results. The managed root now allows 2 GiB, with the 384 MiB per-run ceiling and 1 GiB free-space guard retained. All 266 Python checks passed.
