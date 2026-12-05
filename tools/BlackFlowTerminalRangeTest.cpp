@@ -202,7 +202,52 @@ int wmain(int argc, wchar_t** argv)
                  catalog,
                  geometry)
                  .value_or(false),
-            "Click remains eligible for the general upper fallback only");
+            "Click does not claim the skill-specific upper priority");
+    }
+    const auto nearer_c = std::ranges::find_if(caster_plans, [](const auto& slot) {
+        return slot.location == Point { 7, 2 } && slot.direction == DeployDirection::Right;
+    });
+    expect(
+        nearer_c != caster_plans.end() && right != caster_plans.end() && upper_skill != caster_plans.end() &&
+            right->rank < nearer_c->rank && nearer_c->rank < upper_skill->rank,
+        "the nearer C site preserves the established C preference and precedes the upper fallbacks");
+    if (nearer_c != caster_plans.end()) {
+        expect(
+            nearer_c->required_attack_tiles == std::vector<Point> { { 10, 2 }, { 9, 1 }, { 8, 1 } } &&
+                admits_current_authored_duty(
+                    "卡达",
+                    make("卡达", 1, 60, 2, 7),
+                    *nearer_c,
+                    { "术师" },
+                    *stage,
+                    context,
+                    catalog,
+                    geometry) == std::optional<bool>(true),
+            "the observed Elite 1 Click can reach the C point and both near-gate tiles");
+        expect(
+            admits_current_authored_duty(
+                "灵知",
+                make("灵知", 1, 80, 1, 7),
+                *nearer_c,
+                { "辅助" },
+                *stage,
+                context,
+                catalog,
+                geometry) == std::optional<bool>(false),
+            "the shorter support range cannot be mistaken for C coverage");
+    }
+    if (upper != caster_plans.end()) {
+        expect(
+            admits_current_authored_duty(
+                "灵知",
+                make("灵知", 1, 80, 1, 7),
+                *upper,
+                { "辅助" },
+                *stage,
+                context,
+                catalog,
+                geometry) == std::optional<bool>(true),
+            "the observed Elite 1 Gnosis can instead cover the upper corridor");
     }
 
     const auto& guard_plans = stage->deploy_plan.at("近卫");
