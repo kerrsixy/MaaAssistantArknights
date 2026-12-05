@@ -2907,6 +2907,7 @@
         "template": "Roguelike@StartAction.png",
         "sub": ["BlackFlow@Roguelike@TemporaryOperatorCheck"],
         "next": [
+            "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired",
             "BlackFlow@Roguelike@BeginRecovery_DataSync",
             "BlackFlow@Roguelike@EmployLeavePrompt",
             "BlackFlow@Roguelike@NoneSelected",
@@ -2937,6 +2938,7 @@
     "BlackFlow@Roguelike@StartExplore": {
         "template": "BlackFlow@Roguelike@StartExplore.png",
         "roi": [958, 530, 322, 189],
+        "reduceOtherTimes": ["BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired"],
         "next": [
             "BlackFlow@Roguelike@InitialRecruitEnter",
             "BlackFlow@Roguelike@InitialCollectible",
@@ -4464,6 +4466,7 @@
         "algorithm": "JustReturn",
         "action": "DoNothing",
         "next": [
+            "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired",
             "BlackFlow@Roguelike@ActiveRunRecoveryDataSyncRetry",
             "BlackFlow@Roguelike@ActiveRunRecoveryWakeUp",
             "BlackFlow@Roguelike@BeginRecovery_DailySupply",
@@ -4496,6 +4499,17 @@
         "algorithm": "JustReturn",
         "action": "DoNothing",
         "next": []
+    },
+    "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired": {
+        "Doc": "Only a verified expiry dialog may dismiss once and enter owned login recovery. Fresh Home identity is required before continuing.",
+        "baseTask": "BlackFlow@Roguelike@BeginRecovery_DataSync",
+        "text": ["登录认证已失效，请重新登录", "登录认证已失效,请重新登录", "登录认证已失效请重新登录"],
+        "fullMatch": true,
+        "maxTimes": 1,
+        "reduceOtherTimes": [],
+        "next": ["BlackFlow@Roguelike@ActiveRunRecovery"],
+        "exceededNext": ["BlackFlow@Roguelike@ActiveRunRecoveryStop"],
+        "onErrorNext": ["BlackFlow@Roguelike@ActiveRunRecoveryStop"]
     },
     "BlackFlow@Roguelike@ActiveRunRecoveryWakeUp": {
         "Doc": "Only the positive original WakeUp template. Same-native owned identity is checked before this click; fresh Home identity is required before saved continuation. No generic startup successors.",

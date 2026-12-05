@@ -65,7 +65,8 @@ private:
     enum class RecoveryTrigger
     {
         DataSync,
-        WakeUp
+        WakeUp,
+        AuthenticationExpired
     };
 
     bool adopt_saved_exploration(const json::value& details);

@@ -214,6 +214,11 @@ bool BlackFlowLifecycleTaskPlugin::verify(AsstMsg msg, const json::value& detail
         m_pending = PendingWork::OwnExploration;
         return true;
     }
+    if (msg == AsstMsg::SubTaskStart && task == "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired") {
+        m_pending_recovery_trigger = RecoveryTrigger::AuthenticationExpired;
+        m_pending = PendingWork::BeginActiveRecovery;
+        return true;
+    }
     if (msg == AsstMsg::SubTaskStart &&
         ((task == "BlackFlow@Roguelike@BeginRecovery_DataSync" && m_exploration_started) ||
          task == "BlackFlow@Roguelike@RecruitRecoveryDataSync" ||
@@ -889,7 +894,7 @@ bool BlackFlowLifecycleTaskPlugin::begin_active_recovery(RecoveryTrigger trigger
     }
     m_active_recovery = true;
     m_recovery_map_seen = false;
-    m_recovery_login_seen = trigger == RecoveryTrigger::WakeUp;
+    m_recovery_login_seen = trigger != RecoveryTrigger::DataSync;
     m_recovery_identity_verified = false;
     m_recovery_recruit_seen = false;
     m_recovery_victory_page_seen = false;
@@ -900,10 +905,15 @@ bool BlackFlowLifecycleTaskPlugin::begin_active_recovery(RecoveryTrigger trigger
         stop_active_recovery("saved continuation override could not be installed");
         return true;
     }
-    report_active_recovery(
-        "continuing",
-        trigger == RecoveryTrigger::WakeUp ? "login retained the same native exploration"
-                                           : "DataSync retained the same native exploration");
+    if (trigger == RecoveryTrigger::AuthenticationExpired) {
+        report_active_recovery("continuing", "expired login confirmed; waiting for fresh same-account identity");
+    }
+    else {
+        report_active_recovery(
+            "continuing",
+            trigger == RecoveryTrigger::WakeUp ? "login retained the same native exploration"
+                                               : "DataSync retained the same native exploration");
+    }
     return true;
 }
 

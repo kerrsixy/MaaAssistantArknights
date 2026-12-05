@@ -14,6 +14,18 @@ namespace asst::blackflow
 class BlackFlowActiveRecovery151TestAccess
 {
 public:
+    static bool handles_authentication_expired(BlackFlowLifecycleTaskPlugin& plugin)
+    {
+        const auto receipt = json::object {
+            { "subtask", "ProcessTask" },
+            { "details", json::object { { "task", "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired" } } }
+        };
+        return plugin.verify(AsstMsg::SubTaskStart, receipt) &&
+               plugin.m_pending == BlackFlowLifecycleTaskPlugin::PendingWork::BeginActiveRecovery &&
+               plugin.m_pending_recovery_trigger ==
+                   BlackFlowLifecycleTaskPlugin::RecoveryTrigger::AuthenticationExpired;
+    }
+
     static bool adopts_verified_saved_victory(BlackFlowLifecycleTaskPlugin& plugin)
     {
         using Work = BlackFlowLifecycleTaskPlugin::PendingWork;
@@ -68,7 +80,7 @@ public:
 
 int wmain(int argc, wchar_t** argv)
 {
-    if (argc != 5) {
+    if (argc != 5 && argc != 6) {
         return 2;
     }
     using namespace asst;
@@ -110,5 +122,23 @@ int wmain(int argc, wchar_t** argv)
                         !matches(lobby, initial) && !matches(lobby, retry) &&
                         BlackFlowActiveRecovery151TestAccess::handles_reward_to_map(plugin);
     std::cout << "DATA_SYNC_RECOVERY passed=" << result << " device_inputs=0\n";
-    return result ? 0 : 1;
+    if (argc == 5) {
+        return result ? 0 : 1;
+    }
+    const std::filesystem::path auth_dialog(argv[5]);
+    const std::string auth = "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired";
+    const auto auth_task = Task.get<OcrTaskInfo>(auth);
+    const auto start_action = Task.get("BlackFlow@Roguelike@StartAction");
+    const auto start_explore = Task.get("BlackFlow@Roguelike@StartExplore");
+    const bool auth_result =
+        auth_task && start_action && start_explore && start_action->next.front() == auth &&
+        root_task->next.front() == auth && start_explore->reduce_other_times == TaskList { auth } &&
+        auth_task->full_match && auth_task->required_page == "BlackFlow@Roguelike@DataSyncConfirmButton" &&
+        auth_task->specific_rect == initial_task->specific_rect && auth_task->max_times == 1 &&
+        auth_task->next == TaskList { recovery } &&
+        auth_task->exceeded_next == TaskList { "BlackFlow@Roguelike@ActiveRunRecoveryStop" } &&
+        matches(auth_dialog, auth) && !matches(auth_dialog, initial) && !matches(dialog, auth) &&
+        !matches(lobby, auth) && BlackFlowActiveRecovery151TestAccess::handles_authentication_expired(plugin);
+    std::cout << "AUTHENTICATION_RECOVERY passed=" << auth_result << " device_inputs=0\n";
+    return result && auth_result ? 0 : 1;
 }
