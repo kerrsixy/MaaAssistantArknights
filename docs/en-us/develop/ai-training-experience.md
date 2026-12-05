@@ -1906,3 +1906,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Independent Bilibili R28 placed Mechanist first. Wiš’adel's card was temporarily unavailable at 24 DP, and Click occupied (6,5). At 77 DP Wiš’adel was still in reserve with that tile occupied. The mission cleared 22/22 and went from nine to five life. The original frames establish the tile and DP, with the first leaked enemy unconfirmed.
 - The (6,5) upward site is reserved for Wiš’adel after the primary blocker. Other damage dealers can use (6,4) facing right if their current base range covers all three approach tiles. Typhon's upper assignment is retained. All 116 native checks passed. The new placement is pending live verification.
+
+## Baseline healing fallback in ｢物欲遮天｣
+
+- Independent Bilibili R28 entered floor-five ｢物欲遮天｣ with seven life. Typhon, Wiš’adel, Mechanist and upper-lane casters deployed. The sustained healer and upper blocker were missing, while Kal'tsit's S2 was confirmed in preparation and she stayed in reserve. R28 lost after 29 kills and settled at 748, four completed floors and zero flow errors. The specific leak cause remains unconfirmed.
+- If the ordinary medic site at (4,4) is empty, Kal'tsit with confirmed S2 can face left at (2,4) to reach the five authored tiles. The main block retains priority. This assignment disables automatic skill activation to preserve baseline healing. All six native checks passed. Live verification is pending.
