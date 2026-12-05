@@ -1896,3 +1896,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 ## Continue live tests with accumulated evidence
 
 - R27 confirmed Mechanist (5,6), Mulberry (3,6), Wiš’adel (4,6), Typhon (3,3), and Click (4,3) deployed in ｢铁腕迷思｣. The aggregate storage budget stopped the runner at the last observed 23/30. The game then cleared that battle on its own. Its victory screen shows 8/8 life, one shield and zero life lost. The interruption excludes R27 from full independent results. The managed root now allows 2 GiB, with the 384 MiB per-run ceiling and 1 GiB free-space guard retained. All 266 Python checks passed.
+
+## Fire support after the teleporter in ｢侵占家园｣
+
+- The R27 Debug continuation reverified the Bilibili identity, restored three operators with account and run evidence, and avoided ｢未来见闻｣ on floor four from a verified preview. It then lost emergency ｢侵占家园｣ after 35 kills and settled normally at 505, with three floors completed. Four original placements and Typhon's preparation S2 were confirmed. The old layout had no Typhon deployment. This assisted segment is excluded from independent results.
+- Add Typhon at (5,2) facing left when the selected S2 and current base range cover (1,1), (2,1) and (3,1), the approach after the left teleporter. Existing healing stays earlier in the sequence. All six native checks passed. Live verification is pending.
