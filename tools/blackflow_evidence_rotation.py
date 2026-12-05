@@ -36,6 +36,17 @@ ROUTINE_IMAGE_DIRS = (
     "BlackFlowEvidence/soul_guard_diagnostics",
     "BlackFlowEvidence/account_refresh",
 )
+# Second pass under sustained pressure. Keep recent rounds plus every
+# dedicated battle, settlement, map dossier and account evidence file.
+COMPACT_COMPLETED_IMAGE_DIRS = (
+    "debug/battle",
+    "debug/blackflow/life_game",
+    "debug/map",
+    "debug/map_raw",
+    "debug/roguelike",
+    "debug/skill_ready",
+)
+FULL_CONTEXT_RECENT_RUNS = 2
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg"})
 
 
@@ -138,9 +149,12 @@ def _within_plain_run(run, path):
     return parent == run and _plain_directory(run)
 
 
-def _rotation_candidates(run, cutoff):
+def _rotation_candidates(run, cutoff, *, compact_completed):
     groups = defaultdict(list)
-    for name in ROUTINE_IMAGE_DIRS:
+    directories = (
+        COMPACT_COMPLETED_IMAGE_DIRS if compact_completed else ROUTINE_IMAGE_DIRS
+    )
+    for name in directories:
         directory = run / name
         if not _within_plain_run(run, directory):
             continue
@@ -153,10 +167,13 @@ def _rotation_candidates(run, cutoff):
             groups[group].append((info.st_mtime_ns, path, info))
 
     candidates = []
+    first = 0 if compact_completed else 1
+    recent = 1 if compact_completed else 2
     for captures in groups.values():
         captures.sort()
-        # Keep the first and the two latest captures in each diagnostic family.
-        candidates.extend(item for item in captures[1:-2] if item[2].st_mtime < cutoff)
+        candidates.extend(
+            item for item in captures[first:-recent] if item[2].st_mtime < cutoff
+        )
     candidates.sort()
     return candidates
 
@@ -191,15 +208,19 @@ def _record_rotation(run, count, size):
         temporary.unlink(missing_ok=True)
 
 
-def prune_run(run, target_bytes, *, cutoff):
+def prune_run(run, target_bytes, *, cutoff, compact_completed=False):
     """Remove only excess known diagnostic images; retain proof files in place."""
     if not _plain_directory(run) or not _regular_file(run / MANAGED_RUN_MARKER):
         return 0
     if (run / ".keep-evidence").exists():
         return 0
+    if compact_completed and _completion_time(run, time.time()) is None:
+        return 0
     count = 0
     unlinked = 0
-    for _, path, before in _rotation_candidates(run, cutoff):
+    for _, path, before in _rotation_candidates(
+        run, cutoff, compact_completed=compact_completed
+    ):
         if unlinked >= target_bytes:
             break
         if not _within_plain_run(run, path):
@@ -229,7 +250,12 @@ def _archive_large_logs(run):
     if (run / ".keep-evidence").exists():
         return False
     changed = False
-    for relative in ("debug/asst.log.bak", "debug/asst.log", "callbacks.jsonl"):
+    for relative in (
+        "debug/asst.bak.log",
+        "debug/asst.log.bak",
+        "debug/asst.log",
+        "callbacks.jsonl",
+    ):
         source = run / relative
         if not _within_plain_run(run, source):
             continue
@@ -333,7 +359,8 @@ def rotate_completed(root, target_bytes, *, exclude=None):
         finished = _completion_time(run, now)
         if finished is not None:
             complete.append((finished, run))
-    for _, run in sorted(complete):
+    complete.sort()
+    for _, run in complete:
         if _archive_large_logs(run):
             size = managed_bytes(root)
         if size > target_bytes and _link_identical_observations(run):
@@ -343,4 +370,10 @@ def rotate_completed(root, target_bytes, *, exclude=None):
             size = managed_bytes(root)
         if size <= target_bytes:
             break
+    if size > target_bytes:
+        for _, run in complete[:-FULL_CONTEXT_RECENT_RUNS]:
+            if prune_run(run, size - target_bytes, cutoff=now, compact_completed=True):
+                size = managed_bytes(root)
+            if size <= target_bytes:
+                break
     return size

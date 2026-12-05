@@ -1847,3 +1847,7 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - The 822-point run had eight action points on floor 5. Its decision log chose M08 directly to the boss. A one-point walk to a shop and a one-point incident were the runners-up. The battle roster had one proven main persistent blocker.
 - The extra boss preference now applies to a one-edge walk or at most two remaining action points. At larger budgets the ordinary development comparison applies, and processing remains legal for the only eligible boss route. All 33 native route checks passed. Actual shop inventory and final battle impact still need a live sample.
+
+## Second-pass rotation of older diagnostics
+
+- If normal rotation leaves insufficient room, the older completed runs keep only the latest frame per routine battle, map, encounter and skill diagnostic family. The two newest completed runs retain normal context. Designated stage frames, route dossiers, battle results and settlements remain protected. The actual completed-run footprint fell from 1336.9 MiB to 1219.9 MiB. All five sampled evidence SHA-256 hashes matched.

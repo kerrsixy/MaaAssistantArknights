@@ -105,7 +105,7 @@ class EvidenceRotationTests(unittest.TestCase):
         run = self.make_run("legacy", 500)
         raw = self.write(run, "debug/asst.log", size=2 * 1024 * 1024)
         evidence = raw.read_bytes()
-        raw_bak = self.write(run, "debug/asst.log.bak", size=2 * 1024 * 1024)
+        raw_bak = self.write(run, "debug/asst.bak.log", size=2 * 1024 * 1024)
         current = self.make_run("current")
         active_log = self.write(current, "debug/asst.log", size=2 * 1024 * 1024)
         self.write(run, "callbacks.jsonl")
@@ -113,6 +113,8 @@ class EvidenceRotationTests(unittest.TestCase):
         self.assertFalse(raw.exists())
         self.assertFalse(raw_bak.exists())
         with gzip.open(raw.with_name("asst.log.gz"), "rb") as archived:
+            self.assertEqual(archived.read(), evidence)
+        with gzip.open(raw_bak.with_name("asst.bak.log.gz"), "rb") as archived:
             self.assertEqual(archived.read(), evidence)
         self.assertTrue(active_log.exists())
         self.assertTrue((run / "callbacks.jsonl").exists())
@@ -145,6 +147,38 @@ class EvidenceRotationTests(unittest.TestCase):
         self.assertGreater(prune_run(run, 1000, cutoff=self.now - 90), 0)
         self.assertTrue(old[0].exists())
         self.assertTrue(all(path.exists() for path in new))
+
+    def test_sustained_pressure_compacts_only_old_completed_routine_families(self):
+        old = self.make_run("old", 900)
+        recent = [self.make_run("recent1", 700), self.make_run("recent2", 500)]
+        pinned = self.make_run("pinned", 800)
+        active = self.make_run("active")
+        self.write(pinned, ".keep-evidence")
+        for run in [old, *recent, pinned, active]:
+            for i in range(6):
+                self.write(run, f"debug/map_raw/{i}.png", age=450 - i)
+        proof = [
+            self.write(
+                old, "BlackFlowEvidence/round-X/floor-2/recognition_overlay.png"
+            ),
+            self.write(old, "debug/blackflow/complete-banner/verified.png"),
+            self.write(old, "battle_observations/important.png"),
+            self.write(old, "terminal_observations/settlement.png"),
+            self.write(old, "outcome.json"),
+            self.write(old, "final_screen.png"),
+        ]
+        self.assertEqual(
+            prune_run(active, 999, cutoff=self.now, compact_completed=True), 0
+        )
+        rotate_completed(self.root, 0)
+        self.assertEqual(
+            [p.name for p in (old / "debug/map_raw").glob("*.png")], ["5.png"]
+        )
+        for run in recent:
+            self.assertEqual(len(list((run / "debug/map_raw").glob("*.png"))), 3)
+        for run in (pinned, active):
+            self.assertEqual(len(list((run / "debug/map_raw").glob("*.png"))), 6)
+        self.assertTrue(all(path.exists() for path in proof))
 
     def test_historical_duplicate_evidence_shares_bytes_and_keeps_every_path(self):
         completed = self.make_run("completed", 500)
