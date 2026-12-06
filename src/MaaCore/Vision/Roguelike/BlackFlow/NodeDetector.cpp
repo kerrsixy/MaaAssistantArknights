@@ -197,7 +197,7 @@ std::optional<GridGeometry> NodeDetector::fixed_grid(int rows, int columns, Grid
         return make_grid(rows, columns, 337.5, 144.0, 100.75, 101.0);
     }
     if (rows == 5 && columns == 8) {
-        if (layout == GridLayout::Upper) {
+        if (layout != GridLayout::Standard) {
             return make_grid(rows, columns, 286.4, 108.0, 100.7, 101.0);
         }
         return make_grid(rows, columns, 286.75, 145.0, 100.75, 99.5);
@@ -369,7 +369,15 @@ NodeDetectionResult NodeDetector::detect(const cv::Mat& image, int rows, int col
     }
     output.seed_grid = *baseline;
 
-    const cv::Rect map_roi = m_config.map_roi & cv::Rect(0, 0, image.cols, image.rows);
+    const bool align_viewport = layout == GridLayout::ViewportAligned;
+    cv::Rect search_roi = m_config.map_roi;
+    if (align_viewport) {
+        // A vertically shifted map can expose node rings above the usual map ROI.
+        constexpr int shifted_top = 64;
+        search_roi.height += search_roi.y - shifted_top;
+        search_roi.y = shifted_top;
+    }
+    const cv::Rect map_roi = search_roi & cv::Rect(0, 0, image.cols, image.rows);
     const RecognitionScoreAtlas atlas = m_bridge.build_score_atlas(image, map_roi);
     const std::vector<TemplateHit> empty_hits = m_bridge.query_multi(
         atlas,
@@ -386,7 +394,8 @@ NodeDetectionResult NodeDetector::detect(const cv::Mat& image, int rows, int col
         m_config.empty_multi_suppression_radius);
     std::vector<std::optional<TemplateHit>> seed_empty(output.seed_grid.centers.size());
     for (const auto& hit : translation_empty_hits) {
-        const auto index = nearest_cell(output.seed_grid, hit.center(), m_config.fixed_grid_hit_tolerance);
+        const auto index =
+            nearest_cell(output.seed_grid, hit.center(), align_viewport ? 45.0 : m_config.fixed_grid_hit_tolerance);
         if (!index) {
             continue;
         }
@@ -409,16 +418,30 @@ NodeDetectionResult NodeDetector::detect(const cv::Mat& image, int rows, int col
         median(std::move(offsets_x)),
         -static_cast<double>(m_config.fixed_grid_translation_limit),
         static_cast<double>(m_config.fixed_grid_translation_limit));
-    const double translation_y = std::clamp(
-        median(std::move(offsets_y)),
-        -static_cast<double>(m_config.fixed_grid_translation_limit),
-        static_cast<double>(m_config.fixed_grid_translation_limit));
+    const double translation_limit_y = align_viewport ? 45.0 : m_config.fixed_grid_translation_limit;
+    const double translation_y = std::clamp(median(std::move(offsets_y)), -translation_limit_y, translation_limit_y);
     output.grid = translate_grid(output.seed_grid, translation_x, translation_y);
+    if (align_viewport) {
+        std::vector<bool> aligned_rows(rows), aligned_columns(columns);
+        int aligned_rings = 0;
+        for (std::size_t index = 0; index < seed_empty.size(); ++index) {
+            if (seed_empty[index] && cv::norm(seed_empty[index]->center() - output.grid.centers[index]) <= 6.0) {
+                ++aligned_rings;
+                aligned_rows[index / columns] = true;
+                aligned_columns[index % columns] = true;
+            }
+        }
+        if (aligned_rings < 5 || std::ranges::count(aligned_rows, true) < 3 ||
+            std::ranges::count(aligned_columns, true) < 2) {
+            return output;
+        }
+    }
 
     std::vector<std::optional<TemplateHit>> cell_empty(output.grid.centers.size());
     for (const auto& hit : empty_hits) {
         const auto index = nearest_cell(output.grid, hit.center(), m_config.fixed_grid_hit_tolerance);
-        if (!index) {
+        if (!index || (align_viewport && output.grid.centers[*index].y < m_config.map_roi.y &&
+                       hit.score < m_config.seed_empty_threshold)) {
             continue;
         }
         if (!cell_empty[*index] || hit.score > cell_empty[*index]->score) {

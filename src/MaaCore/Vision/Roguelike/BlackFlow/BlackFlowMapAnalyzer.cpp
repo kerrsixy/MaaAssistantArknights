@@ -259,9 +259,9 @@ MapRecognitionResult BlackFlowMapAnalyzer::recognize(const cv::Mat& image, int f
         const auto grids = floor_profiles(floor);
         const bool multiple_grids = grids.size() > 1;
         for (const auto& grid : grids) {
-            const bool fallback_layout = grid.layout != GridLayout::Standard;
-            // 偏上网格只在标准网格没有唯一匹配模板时尝试。
-            if (fallback_layout && matching_grids > 0) {
+            const bool align_viewport = grid.layout == GridLayout::ViewportAligned;
+            // 偏上网格按模板确认。视口校准仅在通常的网格均未识别成功时使用。
+            if (grid.layout != GridLayout::Standard && (matching_grids > 0 || (align_viewport && recognized))) {
                 break;
             }
             MapRecognitionResult candidate;
@@ -270,6 +270,10 @@ MapRecognitionResult BlackFlowMapAnalyzer::recognize(const cv::Mat& image, int f
             candidate.columns = grid.columns;
             candidate.node_detection =
                 m_node_detector->detect(result.normalized_bgr, grid.rows, grid.columns, grid.layout);
+            if (align_viewport && candidate.node_detection.nodes.empty()) {
+                result.error = "map viewport alignment lacks consistent node rings";
+                continue;
+            }
             candidate.edge_detection = m_edge_detector.detect(
                 std::vector<cv::Mat> { result.normalized_bgr },
                 candidate.node_detection.nodes,
@@ -312,9 +316,10 @@ MapRecognitionResult BlackFlowMapAnalyzer::recognize(const cv::Mat& image, int f
                         << candidate.error;
                 continue;
             }
-            const auto* matched = multiple_grids ? match_recognized_map(candidate) : nullptr;
+            // 校准后的格网使用实机可见的出口，避免根据局部连接补出未确认的出口。
+            const auto* matched = multiple_grids && !align_viewport ? match_recognized_map(candidate) : nullptr;
             // 偏上网格在标准版型上也可能连通，只有唯一匹配模板时才采用。
-            if (fallback_layout && matched == nullptr) {
+            if (grid.layout == GridLayout::Upper && matched == nullptr) {
                 result.error = "map recognition with the upper grid did not match a unique template";
                 LogInfo << __FUNCTION__ << "Map grid" << grid.rows << grid.columns << "recognition failed"
                         << result.error;

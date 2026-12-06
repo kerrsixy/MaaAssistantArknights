@@ -10,7 +10,8 @@ namespace asst::blackflow::perception
 enum class GridLayout
 {
     Standard,
-    Upper
+    Upper,
+    ViewportAligned
 };
 
 struct FloorProfile
@@ -26,9 +27,10 @@ inline constexpr std::array<FloorProfile, 5> FloorProfiles = {
     FloorProfile { 4, 5, 8 }, FloorProfile { 5, 5, 10 },
 };
 
-inline constexpr std::array<FloorProfile, 2> Floor4Profiles = {
+inline constexpr std::array<FloorProfile, 3> Floor4Profiles = {
     FloorProfile { 4, 5, 8 },
     FloorProfile { 4, 5, 8, GridLayout::Upper },
+    FloorProfile { 4, 5, 8, GridLayout::ViewportAligned },
 };
 
 inline constexpr std::array<FloorProfile, 2> Floor5Profiles = {

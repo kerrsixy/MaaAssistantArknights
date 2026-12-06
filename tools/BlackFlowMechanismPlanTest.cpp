@@ -102,7 +102,12 @@ int wmain(int argc, wchar_t** argv)
             expect(
                 probe.deployment_requirements_met(op(Role::Support, "波登可", 1), support),
                 "Podenco range reaches blocker without claiming permanent healing");
-            const auto& long_range = data->deploy_plan.at("狙击").back();
+            const auto& long_range = data->deploy_plan.at("狙击").front();
+            const auto& exposed = data->deploy_plan.at("狙击").back();
+            expect(
+                long_range.location == Point(3, 2) && exposed.location == Point(3, 4) &&
+                    long_range.rank < exposed.rank && exposed.max_deployments == 1,
+                "the surviving long-range tile takes priority and the exposed tile cannot take repeat deployments");
             expect(
                 probe.deployment_requirements_met(op(Role::Sniper, "提丰", 1), long_range),
                 "Typhon real range covers lower central road from left");
