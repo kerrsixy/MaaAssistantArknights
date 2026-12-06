@@ -116,6 +116,30 @@ int main()
             resident_map.snapshot().find_node(resident_id)->name == "诡异行商",
         "a genuinely different preview type still changes the routing identity");
     check(error.empty(), "no model error");
+
+    const auto expedition_occupation =
+        parse_node_occupation_description("“居民”占领了先行一步节点，战胜后此\n节点将变为林间空地", "强买强卖");
+    check(
+        expedition_occupation && expedition_occupation->base_type == NodeType::Expedition,
+        "the N10 occupation text identifies the expedition node");
+    if (expedition_occupation) {
+        resident_batch.nodes.front().type = NodeType::Expedition;
+        resident_batch.nodes.front().name = "先行一步";
+        check(resident_map.merge(resident_batch, &error), "refresh the underlying expedition glyph");
+        preview.occupation = expedition_occupation;
+        preview.stage_title = "强买强卖";
+        check(
+            resident_map.accept_preview(resident_id, preview, changed, &error) && changed,
+            "an occupied expedition enters ordinary combat");
+        check(
+            resident_map.merge(resident_batch, &error) &&
+                resident_map.accept_preview(resident_id, preview, changed, &error) && !changed &&
+                resident_map.snapshot().find_node(resident_id)->name == "强买强卖",
+            "a second matching preview keeps the same occupied battle across map refresh");
+        check(
+            !expedition_occupation->matches_preview(NodeType::Rest, NodeType::BattleNormal),
+            "the same text cannot justify entering a different base node");
+    }
     std::cout << "MAP_PREVIEW checks=" << checks << " failures=" << failures << " game_inputs=0\n";
     return failures == 0 ? 0 : 1;
 }

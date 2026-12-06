@@ -1971,13 +1971,8 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
     const NodeType visual_type = existing == nullptr    ? NodeType::Unknown
                                  : existing->occupation ? existing->occupation->base_type
                                                         : existing->type;
-    const bool occupation_bound =
-        preview.occupation && existing != nullptr &&
-        (visual_type == NodeType::Unknown || visual_type == preview.occupation->base_type) &&
-        (preview.occupation->base_type == NodeType::Rest || preview.occupation->base_type == NodeType::Light) &&
-        preview.occupation->entry_type == NodeType::BattleNormal &&
-        preview.occupation->cleared_type == NodeType::Empty && !preview.occupation->stage_title.empty() &&
-        preview.displayed_type == NodeType::BattleNormal;
+    const bool occupation_bound = preview.occupation && existing != nullptr &&
+                                  preview.occupation->matches_preview(visual_type, preview.displayed_type);
     const bool occupation_released = existing != nullptr && existing->occupation && !preview.occupation &&
                                      preview.identity_revealed &&
                                      preview.displayed_type == existing->occupation->base_type;

@@ -108,6 +108,7 @@ struct NodeOccupation
     NodeType entry_type = NodeType::Unknown;
     NodeType cleared_type = NodeType::Unknown;
     std::string stage_title;
+    [[nodiscard]] bool matches_preview(NodeType observed_base, NodeType displayed_type) const noexcept;
     bool operator==(const NodeOccupation&) const noexcept = default;
 };
 

@@ -11,6 +11,15 @@
 
 namespace asst::blackflow
 {
+namespace occupation_detail
+{
+constexpr std::pair<std::string_view, NodeType> ObservedBaseNodes[] {
+    { "安全的角落", NodeType::Rest },
+    { "羽瞰点", NodeType::Light },
+    { "先行一步", NodeType::Expedition },
+};
+}
+
 namespace
 {
 const std::vector<NodeType> AllTargetTypes = {
@@ -361,6 +370,15 @@ bool MapSnapshot::validate(std::string* error) const
     return true;
 }
 
+bool NodeOccupation::matches_preview(NodeType observed_base, NodeType displayed_type) const noexcept
+{
+    return (observed_base == NodeType::Unknown || observed_base == base_type) && entry_type == NodeType::BattleNormal &&
+           displayed_type == entry_type && cleared_type == NodeType::Empty && !stage_title.empty() &&
+           std::ranges::any_of(occupation_detail::ObservedBaseNodes, [&](const auto& base) {
+               return base.first == base_name && base.second == base_type;
+           });
+}
+
 std::optional<NodeOccupation> parse_node_occupation_description(std::string text, std::string stage_title)
 {
     std::erase_if(text, [](unsigned char c) { return c == ' ' || c == '\n' || c == '\r' || c == '\t'; });
@@ -372,13 +390,8 @@ std::optional<NodeOccupation> parse_node_occupation_description(std::string text
     if (stage_title.empty()) {
         return std::nullopt;
     }
-    // Only exact, observed occupation grammar and these two base node names
-    // are supported. Other OCR text does not create a typed occupation.
-    const std::array<std::pair<std::string_view, NodeType>, 2> supported {
-        std::pair { std::string_view("安全的角落"), NodeType::Rest },
-        std::pair { std::string_view("羽瞰点"), NodeType::Light },
-    };
-    for (const auto& [name, type] : supported) {
+    // Only observed base labels and the exact occupation description confer an occupation.
+    for (const auto& [name, type] : occupation_detail::ObservedBaseNodes) {
         const std::string prefix = "居民占领了" + std::string(name) + "节点，战胜后此节点";
         if (text == prefix + "将变为林间空地" || text == prefix + "变为林间空地") {
             return NodeOccupation { type,
@@ -675,11 +688,7 @@ bool NormalizedMap::accept_preview(NodeId target, const MovePreview& preview, bo
     Node node = *current;
     if (preview.occupation) {
         const NodeType visual_type = node.occupation ? node.occupation->base_type : node.type;
-        if ((visual_type != NodeType::Unknown && visual_type != preview.occupation->base_type) ||
-            (preview.occupation->base_type != NodeType::Rest && preview.occupation->base_type != NodeType::Light) ||
-            preview.occupation->entry_type != NodeType::BattleNormal ||
-            preview.displayed_type != preview.occupation->entry_type ||
-            preview.occupation->cleared_type != NodeType::Empty || preview.occupation->stage_title.empty()) {
+        if (!preview.occupation->matches_preview(visual_type, preview.displayed_type)) {
             if (error) {
                 *error = "occupation description does not bind selected base node and battle entry";
             }
