@@ -2131,10 +2131,9 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         return candidate;
     };
 
-    // The safety search has already proved the first moves below. Compare only known
-    // immediate benefits here, so exhausting route scoring cannot turn into another
-    // full search or make a partially scored boss route look better by default.
-    const auto choose_floor_five_development = [&]() -> bool {
+    // Reuse the proved first moves to compare known immediate benefits. This
+    // also prevents a preferred adjacent boss from skipping safe development.
+    const auto choose_floor_five_development = [&](bool route_limited) -> bool {
         const auto& run = *request.run;
         if (request.policy->profile_id != "ending1" || run.floor != 5 || current_action_points < 4 ||
             request.probe_target.has_value() || boolean_fact(*request.facts, "force_exit") ||
@@ -2154,7 +2153,8 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
             const bool can_trade =
                 run.resources.ingots > 0 || (node->type == NodeType::ScrapShop && run.resources.sellable_scraps > 0);
             const bool known_benefit =
-                node->type == NodeType::Expedition || node->type == NodeType::Rest || node->type == NodeType::Wish ||
+                node->type == NodeType::Expedition || node->type == NodeType::Employ || node->type == NodeType::Rest ||
+                node->type == NodeType::Wish ||
                 ((node->type == NodeType::Shop || node->type == NodeType::ScrapShop) && can_trade) ||
                 (node->type == NodeType::Light &&
                  unknown_big_nodes_revealed(*request.map, relaxed_graph, relaxed_graph.initial_state(), node->id) >= 2);
@@ -2196,9 +2196,13 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         if (!decision.selected.has_value() || !decision.released_reserve_ids.empty()) {
             return false;
         }
-        decision.reason_category = DecisionReasonCategory::SafetyFallback;
-        decision.decisive_rule_id = "floor5_route_limit_safe_development";
-        decision.reason = "route scoring reached its limit; taking a known benefit with a proved terminal margin";
+        decision.reason_category =
+            route_limited ? DecisionReasonCategory::SafetyFallback : DecisionReasonCategory::Development;
+        decision.decisive_rule_id =
+            route_limited ? "floor5_route_limit_safe_development" : "floor5_development_before_boss";
+        decision.reason = route_limited
+                              ? "route scoring reached its limit; taking a known benefit with a proved terminal margin"
+                              : "taking a known development opportunity before the boss with a proved terminal margin";
         result.decision = std::move(decision);
         return true;
     };
@@ -2264,7 +2268,7 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
                 const std::string& route_error = error.empty() ? relaxed_oracle.error() : error;
                 if ((route_error.find(StateExpansionLimitReached) != std::string::npos ||
                      route_error.find(SafetySearchDeadlineReached) != std::string::npos) &&
-                    (choose_floor_five_development() ||
+                    (choose_floor_five_development(true) ||
                      use_safety_witness(result.safety, confirmed_graph, *confirmed_root_action_list, false) ||
                      use_safety_witness(result.relaxed_safety, relaxed_graph, *relaxed_root_action_list, true))) {
                     finish_route_limit();
@@ -2379,7 +2383,7 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         policy_candidates.emplace_back(std::move(candidate));
     }
 
-    if (route_search_budget.exhausted() && choose_floor_five_development()) {
+    if (route_search_budget.exhausted() && choose_floor_five_development(true)) {
         finish_route_limit();
         return result;
     }
@@ -2444,6 +2448,12 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
             resources,
             result.binding_milestone_ids,
             policy_candidates);
+    }
+    if (result.decision.selected.has_value() && request.policy->profile_id == "ending1" && request.run->floor == 5) {
+        const auto* selected_node = request.map->find_node(result.decision.selected->target);
+        if (selected_node != nullptr && selected_node->type == NodeType::BattleBoss) {
+            choose_floor_five_development(false);
+        }
     }
     if (!result.decision.selected.has_value()) {
         result.error = result.decision.reason;

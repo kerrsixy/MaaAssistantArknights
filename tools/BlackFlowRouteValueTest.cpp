@@ -196,6 +196,13 @@ int main()
             ample_steps.decision.decisive_rule_id == "floor5_route_limit_safe_development" &&
             ample_steps.decision.selected->target == shop_id,
         "the observed eleven-point floor-five budget still compares useful recruitment detours on exhaustion");
+    floor_five_request.route_search.total_expansions = 2000;
+    const auto no_early_boss = planner.plan(floor_five_request);
+    expect(
+        no_early_boss && !no_early_boss.route_search_expansions_exhausted &&
+            no_early_boss.decision.selected->target == shop_id,
+        "an adjacent boss cannot displace a useful safe service with eleven points and completed route scoring");
+    floor_five_request.route_search.total_expansions = 1;
     floor_five_run.resources.action_points = 7;
     floor_five_facts.set("action_points", std::int64_t { 7 });
     floor_five_run.resources.goal_life = 9;
