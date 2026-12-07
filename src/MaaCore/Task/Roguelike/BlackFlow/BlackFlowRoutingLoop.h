@@ -162,6 +162,12 @@ RoutingCycleOutcome execute_preview_cycle(Session& session, IBlackFlowTaskPort& 
     bool panel_open = false;
     const MoveCandidate candidate = session.transaction()->proposal();
     if (!port.preview(candidate, session.viewport(), preview, panel_open, &error)) {
+        if constexpr (requires { session.defer_repeated_unreadable_preview(); }) {
+            if (panel_open && session.defer_repeated_unreadable_preview()) {
+                session.cancel_transaction();
+                return { RoutingCycleStatus::PreviewNeedsReplan, "repeated_unreadable_preview", std::move(error) };
+            }
+        }
         session.cancel_transaction();
         if (panel_open) {
             return { RoutingCycleStatus::PreviewNeedsDismiss, "move_preview_failed", std::move(error) };

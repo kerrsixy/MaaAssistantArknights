@@ -204,6 +204,7 @@ bool BlackFlowSession::initialize(std::string profile, std::string* error)
     m_ghost_preview_stop_pending = false;
     m_unreachable_actions.clear();
     m_unproven_preview_actions.clear();
+    m_last_unreadable_preview_action.reset();
     m_pending_probe_target.reset();
     m_verified_move_arc.reset();
     m_pending_candidate.reset();
@@ -1062,6 +1063,7 @@ bool BlackFlowSession::merge_perception(
         m_facts.begin_floor();
         m_unreachable_actions.clear();
         m_unproven_preview_actions.clear();
+        m_last_unreadable_preview_action.reset();
         m_pending_probe_target.reset();
         m_verified_move_arc.reset();
         m_pending_candidate.reset();
@@ -1107,6 +1109,7 @@ bool BlackFlowSession::merge_perception(
         m_run.costs.clear_action_cost_overrides();
         m_unreachable_actions.clear();
         m_unproven_preview_actions.clear();
+        m_last_unreadable_preview_action.reset();
         m_pending_probe_target.reset();
         m_verified_move_arc.reset();
         m_pending_candidate.reset();
@@ -1403,6 +1406,7 @@ bool BlackFlowSession::reconcile_committed_move(const BlackFlowPerceptionSnapsho
     m_run.costs.clear_action_cost_overrides();
     m_unreachable_actions.clear();
     m_unproven_preview_actions.clear();
+    m_last_unreadable_preview_action.reset();
     return true;
 }
 
@@ -1874,6 +1878,7 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
         }
         return PreviewDisposition::Failed;
     }
+    m_last_unreadable_preview_action.reset();
     if (preview.reachability == PreviewReachability::Reachable &&
         preview.exact_action_point_cost > m_run.resources.action_points) {
         preview.reachability = PreviewReachability::InsufficientActionPoints;
@@ -2326,6 +2331,23 @@ bool BlackFlowSession::commit(EnteredPageObservation entered_page, std::string* 
     if (m_pending_probe_target == proposal.target) {
         m_pending_probe_target.reset();
     }
+    return true;
+}
+
+bool BlackFlowSession::defer_repeated_unreadable_preview()
+{
+    if (!m_transaction.has_value() || m_transaction->stage() != MoveTransactionStage::Proposed) {
+        return false;
+    }
+    const auto& action = m_transaction->proposal().action_id;
+    // Permit one fresh viewport retry before asking the planner for another move.
+    if (m_last_unreadable_preview_action != action) {
+        m_last_unreadable_preview_action = action;
+        return false;
+    }
+    m_last_unreadable_preview_action.reset();
+    m_unreachable_actions.emplace(action);
+    m_unproven_preview_actions.emplace(action);
     return true;
 }
 

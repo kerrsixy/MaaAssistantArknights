@@ -617,6 +617,49 @@ int main()
         refreshed_shop && refreshed_shop.decision.selected->target == shop_node &&
             !refreshed_shop.decision.selected->requires_preview_verification,
         "the shop route can proceed after confirmation of the missing link");
+    auto second_path = shop_map(4, true);
+    for (int column = 0; column < 3; ++column) {
+        auto node = second_path.observation.nodes.front();
+        node.temporary_id = 3 + column;
+        node.position = { 2, column };
+        node.icon_rect = { 200 + column * 100, 350, 35, 35 };
+        second_path.observation.nodes.push_back(node);
+        second_path.observation.covered_positions.push_back(node.position);
+    }
+    for (const auto [first, second] :
+         { std::pair { 0, 3 }, std::pair { 3, 4 }, std::pair { 4, 5 }, std::pair { 5, 2 } }) {
+        second_path.observation.edges.push_back({ first, second, true, true, false, 1, "replay" });
+    }
+    BlackFlowSession retry_session;
+    if (!retry_session.initialize("ending1", &shop_error) || !retry_session.set_current_floor(1, &shop_error) ||
+        !retry_session.update(second_path, &shop_error)) {
+        return 9;
+    }
+    const auto initial_attempt = retry_session.plan(&shop_error);
+    if (!initial_attempt || !retry_session.begin_transaction(*initial_attempt.decision.selected, &shop_error)) {
+        return 10;
+    }
+    expect(!retry_session.defer_repeated_unreadable_preview(), "first unreadable preview allows one fresh viewport");
+    retry_session.cancel_transaction();
+    second_path.observation.sequence = second_path.observation.viewport_revision = 5;
+    const bool updated = retry_session.update(second_path, &shop_error);
+    const auto second_attempt = retry_session.plan(&shop_error);
+    if (!updated || !second_attempt ||
+        second_attempt.decision.selected->action_id != initial_attempt.decision.selected->action_id ||
+        !retry_session.begin_transaction(*second_attempt.decision.selected, &shop_error)) {
+        return 11;
+    }
+    expect(
+        retry_session.defer_repeated_unreadable_preview() && retry_session.has_unproven_preview_moves(),
+        "the second unreadable preview defers the action without treating it as a confirmed block");
+    retry_session.cancel_transaction();
+    second_path.observation.sequence = second_path.observation.viewport_revision = 6;
+    const bool rebuilt = retry_session.update(second_path, &shop_error);
+    const auto alternative = retry_session.plan(&shop_error);
+    expect(
+        rebuilt && alternative && alternative.decision.selected->target != initial_attempt.decision.selected->target &&
+            retry_session.run().resources.action_points == 4,
+        "unreadable preview after a fresh rebuild selects a safe alternative and spends no action points");
     std::cout << "ROUTE_VALUE checks=" << checks << " failures=" << failures << " inputs=0 live_route_proven=false\n";
     return failures ? 1 : 0;
 }

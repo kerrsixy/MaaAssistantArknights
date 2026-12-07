@@ -350,6 +350,15 @@ bool BlackFlowTaskPort::preview(
         cost_task = MovePreviewCostCraftedTask;
     }
     else {
+        const auto directory = UserDir.get() / utils::path("debug/blackflow/preview");
+        std::error_code ec;
+        std::filesystem::create_directories(directory, ec);
+        if (!ec) {
+            const auto frame = m_task_context->capture();
+            if (!frame.empty()) {
+                MAA_NS::imwrite(directory / utils::path("unreadable-latest.png"), frame);
+            }
+        }
         set_error(error, "move preview did not identify a reachable or blocked state");
         return false;
     }

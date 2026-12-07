@@ -204,6 +204,10 @@ bool BlackFlowRoutingTaskPlugin::_run()
         cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
         // Dismissal can recenter the map. Reusing the prior viewport would click the old tile.
         m_inventory_preflight_allowed = false;
+        if (cycle.failure_code == "repeated_unreadable_preview") {
+            m_move_preview_dismiss_retries = 0;
+            LogInfo << __FUNCTION__ << "Replan around a repeatedly unreadable move preview" << cycle.error;
+        }
         if (cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
             if (m_move_preview_dismiss_retries >= MovePreviewDismissRetryLimit) {
                 m_session->fail("move_preview_unresolved", cycle.error, recovery_disposition);

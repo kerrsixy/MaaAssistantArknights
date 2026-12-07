@@ -175,6 +175,7 @@ public:
     PreviewDisposition accept_preview(MovePreview preview, std::string* error = nullptr);
     [[nodiscard]] bool validate_commit(std::string* error = nullptr) const;
     bool commit(EnteredPageObservation entered_page = {}, std::string* error = nullptr);
+    bool defer_repeated_unreadable_preview();
     void cancel_transaction();
     bool set_current_floor(int floor, std::string* error = nullptr);
 
@@ -386,6 +387,7 @@ private:
     bool m_ghost_preview_stop_pending = false;
     std::unordered_set<std::string> m_unreachable_actions;
     std::unordered_set<std::string> m_unproven_preview_actions;
+    std::optional<std::string> m_last_unreadable_preview_action;
     std::optional<NodeId> m_pending_probe_target;
     std::optional<VerifiedMoveArc> m_verified_move_arc;
     std::optional<PendingMoveCandidate> m_pending_candidate;
