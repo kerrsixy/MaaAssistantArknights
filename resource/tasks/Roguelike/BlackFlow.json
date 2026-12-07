@@ -863,10 +863,11 @@
         "next": ["BlackFlow@Roguelike@CultivateHarvestConfirm"]
     },
     "BlackFlow@Roguelike@CurrentActionPoints": {
+        "Doc": "Detect the number within the widget before recognizing it. The full crop can miss narrow two-digit values such as 11.",
         "algorithm": "OcrDetect",
         "roi": [1106, 102, 78, 75],
-        "isAscii": true,
-        "withoutDet": true,
+        "isAscii": false,
+        "withoutDet": false,
         "text": [
             "0",
             "1",

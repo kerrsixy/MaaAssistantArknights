@@ -185,6 +185,21 @@ int main()
             floor_five_limited.decision.selected->target == shop_id &&
             floor_five_limited.decision.selected->action_point_requirement < floor_five_run.resources.action_points,
         "floor five scoring exhaustion compares a known shop benefit and preserves a proved boss margin");
+    floor_five_run.resources.action_points = 11;
+    floor_five_facts.set("action_points", std::int64_t { 11 });
+    floor_five_run.resources.goal_life = 5;
+    floor_five_facts.set("goal_life", std::int64_t { 5 });
+    floor_five_run.resources.ingots = 4;
+    const auto ample_steps = planner.plan(floor_five_request);
+    expect(
+        ample_steps && ample_steps.route_search_expansions_exhausted &&
+            ample_steps.decision.decisive_rule_id == "floor5_route_limit_safe_development" &&
+            ample_steps.decision.selected->target == shop_id,
+        "the observed eleven-point floor-five budget still compares useful recruitment detours on exhaustion");
+    floor_five_run.resources.action_points = 7;
+    floor_five_facts.set("action_points", std::int64_t { 7 });
+    floor_five_run.resources.goal_life = 9;
+    floor_five_facts.set("goal_life", std::int64_t { 9 });
     floor_five_run.resources.ingots = 0;
     const auto no_purchase = planner.plan(floor_five_request);
     expect(

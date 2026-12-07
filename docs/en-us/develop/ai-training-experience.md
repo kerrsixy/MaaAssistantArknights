@@ -1976,3 +1976,4 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - All 60 native route checks passed, covering an affordable shop, insufficient money, critical life, and low action points.
 - During a BlackFlow account scan, Back requires a recognized operator detail or module page. The scanner rechecks the operator list after navigation and retries recognition during transient misses without opening the home layout editor.
 - StartUp recognizes the BlackFlow exploration map by its exit button and floor title, then backs out. The BlackFlow task still verifies the old-save abandonment dialog.
+- The old reader could miss the floor-five value of 11 action points and carry over a previous value of 3. The HUD reader now locates the number before recognizing it so planning receives the current value. Regression cases cover 11 and single-digit values on earlier floors.
