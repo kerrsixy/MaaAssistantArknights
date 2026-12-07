@@ -571,7 +571,10 @@ bool BlackFlowLifecycleTaskPlugin::_run()
     if (m_session != nullptr && !m_session->terminated()) {
         auto [outcome, reason] = classify_unreported_termination(pre_task);
         Log.error("BlackFlow terminated without a strategy result", trigger, pre_task, outcome, reason);
-        m_session->fail(std::move(outcome), std::move(reason), FailureDisposition::StopTask);
+        const auto disposition = can_restart_on_error() && outcome != "internal_failure"
+                                     ? FailureDisposition::RestartRun
+                                     : FailureDisposition::StopTask;
+        m_session->fail(std::move(outcome), std::move(reason), disposition);
     }
 
     std::string profile;
@@ -605,7 +608,11 @@ bool BlackFlowLifecycleTaskPlugin::_run()
         m_prepared_run_finished = m_session->result().has_value() && m_session->result()->succeeded &&
                                   m_session->result()->outcome == "start_run_prepared";
     }
-    const std::string task = "BlackFlow@Roguelike@ExitThenAbandon-Enter";
+    const bool restarting_after_error = next_action == "restart_current_run" && m_session != nullptr &&
+                                        m_session->result().has_value() && !m_session->result()->succeeded &&
+                                        can_restart_on_error();
+    const std::string task =
+        restarting_after_error ? "BlackFlow@Roguelike@ErrorRestart-Enter" : "BlackFlow@Roguelike@ExitThenAbandon-Enter";
     Task.set_task_base("BlackFlow@Roguelike@StrategyTerminalAction", task);
     Log.info(
         "BlackFlow strategy terminal action",
@@ -860,6 +867,28 @@ bool BlackFlowLifecycleTaskPlugin::adopt_saved_exploration(const json::value& de
                                      { "unattended_acceptance_eligible", false } };
     callback(AsstMsg::SubTaskExtraInfo, info);
     return true;
+}
+
+std::string BlackFlowLifecycleTaskPlugin::restart_after_process_failure(const json::value& failure)
+{
+    if (!get_enable() || !can_restart_on_error() || m_session->terminated()) {
+        return {};
+    }
+    const auto last_task = failure.get("details", "last_task", "");
+    LogWarn << __FUNCTION__ << "BlackFlow exploration interrupted; attempting a fresh exploration" << last_task;
+    m_session->fail(
+        "state_machine_dead_end",
+        failure.get("what", "") + std::string(" after ") + last_task,
+        FailureDisposition::RestartRun);
+    return "BlackFlow@Roguelike@StrategyTerminated";
+}
+
+bool BlackFlowLifecycleTaskPlugin::can_restart_on_error() const
+{
+    return m_config != nullptr && m_session != nullptr && m_config->get_theme() == RoguelikeTheme::BlackFlow &&
+           m_config->get_mode() == RoguelikeMode::Exp && !m_saved_resume_only && !m_active_recovery &&
+           m_exploration_started && !m_owned_run_id.empty() && m_config->status().run_id == m_owned_run_id &&
+           m_config->account_uid() == m_owned_uid && m_config->account_client() == m_owned_client;
 }
 
 bool BlackFlowLifecycleTaskPlugin::owns_current_exploration() const

@@ -157,11 +157,16 @@ asst::RoguelikeTask::RoguelikeTask(const AsstCallback& callback, Assistant* inst
     m_roguelike_task_ptr
         ->register_plugin<blackflow::BlackFlowDuelTaskPlugin>(m_config_ptr, m_control_ptr, m_blackflow_session_ptr)
         ->set_retry_times(0);
-    m_roguelike_task_ptr->register_plugin<blackflow::BlackFlowLifecycleTaskPlugin>(
+    const auto lifecycle = m_roguelike_task_ptr->register_plugin<blackflow::BlackFlowLifecycleTaskPlugin>(
         m_config_ptr,
         m_control_ptr,
         m_blackflow_session_ptr,
         m_blackflow_port_ptr);
+    m_roguelike_task_ptr->set_failure_fallback(
+        [weak_lifecycle = std::weak_ptr { lifecycle }](const json::value& failure) -> std::string {
+            const auto plugin = weak_lifecycle.lock();
+            return plugin == nullptr ? std::string {} : plugin->restart_after_process_failure(failure);
+        });
     m_roguelike_task_ptr->register_plugin<blackflow::BlackFlowRoutingTaskPlugin>(
         m_config_ptr,
         m_control_ptr,

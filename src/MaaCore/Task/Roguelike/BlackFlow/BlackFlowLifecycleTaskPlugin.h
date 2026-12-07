@@ -12,6 +12,8 @@ public:
     virtual bool load_params(const json::value& params) override;
     virtual bool verify(AsstMsg msg, const json::value& details) const override;
     virtual void reset_in_run_variables() override;
+    std::string restart_after_process_failure(const json::value& failure);
+    bool can_restart_on_error() const;
 
 protected:
     virtual bool _run() override;

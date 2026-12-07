@@ -178,6 +178,17 @@ bool ProcessTask::run()
 
     TaskConstPtr cur_task_ptr = nullptr;           // 当前任务，仅用于计算 on_error_next
     TaskList to_be_recognized = m_begin_task_list; // 待匹配任务列表
+    const auto try_failure_fallback = [&](const json::value& failure) {
+        if (!m_failure_fallback || !m_enable || need_exit()) {
+            return false;
+        }
+        auto recovery_task = m_failure_fallback(failure);
+        if (recovery_task.empty()) {
+            return false;
+        }
+        to_be_recognized = { std::move(recovery_task) };
+        return true;
+    };
     while (true) {
         // 匹配列表里存在未定义任务说明资源与代码不匹配（任务名写错或版本错配），
         // 静默跳过会导致任务链缺步执行，按资源错误停止整条链
@@ -207,6 +218,9 @@ bool ProcessTask::run()
                     { "reason", "No candidate satisfied recognition and page preconditions" },
                 };
                 LogError << __FUNCTION__ << info.to_string();
+                if (try_failure_fallback(info)) {
+                    break;
+                }
                 callback(AsstMsg::SubTaskError, info);
                 return false;
             }
@@ -222,6 +236,9 @@ bool ProcessTask::run()
                 };
                 LogError << __FUNCTION__ << info.to_string();
                 save_img(utils::path("debug/roguelike"), true);
+                if (try_failure_fallback(info)) {
+                    break;
+                }
                 callback(AsstMsg::SubTaskError, info);
                 return false;
             }

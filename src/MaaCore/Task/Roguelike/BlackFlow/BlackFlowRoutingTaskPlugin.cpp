@@ -1,5 +1,6 @@
 #include "BlackFlowRoutingTaskPlugin.h"
 #include "BlackFlowCombatReadiness.h"
+#include "BlackFlowLifecycleTaskPlugin.h"
 
 #include "BlackFlowRoutingLoop.h"
 
@@ -140,10 +141,12 @@ bool BlackFlowRoutingTaskPlugin::_run()
         execute_routing_cycle(*m_session, *m_port, inventory_entry_verified, &m_inventory_preflight_allowed);
     LogInfo << __FUNCTION__ << "BlackFlow routing cycle outcome" << "status" << static_cast<int>(cycle.status)
             << "failure" << cycle.failure_code << "error" << cycle.error;
+    const auto lifecycle = m_task_ptr == nullptr ? nullptr : m_task_ptr->find_plugin<BlackFlowLifecycleTaskPlugin>();
+    const auto recovery_disposition = lifecycle != nullptr && lifecycle->can_restart_on_error()
+                                          ? FailureDisposition::RestartRun
+                                          : FailureDisposition::StopTask;
     if (cycle.status == RoutingCycleStatus::NoSafeStageAlternative) {
-        // This entry follows verified map cancellation/replanning, not an
-        // abandon/restart or a user-pause transition.
-        m_session->fail(cycle.failure_code, cycle.error, FailureDisposition::StopTask);
+        m_session->fail(cycle.failure_code, cycle.error, recovery_disposition);
         Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         report_outputs();
         return true;
@@ -171,8 +174,7 @@ bool BlackFlowRoutingTaskPlugin::_run()
             m_session->fail(
                 unresolved_route ? cycle.failure_code : "map_rebuild_failed",
                 cycle.error,
-                m_recovering_unverified_route || preserve ? FailureDisposition::StopTask
-                                                          : FailureDisposition::RestartRun);
+                m_recovering_unverified_route || preserve ? recovery_disposition : FailureDisposition::RestartRun);
             Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
         }
         report_outputs();
@@ -204,7 +206,7 @@ bool BlackFlowRoutingTaskPlugin::_run()
         m_inventory_preflight_allowed = false;
         if (cycle.status == RoutingCycleStatus::PreviewNeedsDismiss) {
             if (m_move_preview_dismiss_retries >= MovePreviewDismissRetryLimit) {
-                m_session->fail("move_preview_unresolved", cycle.error, FailureDisposition::StopTask);
+                m_session->fail("move_preview_unresolved", cycle.error, recovery_disposition);
                 Task.set_task_base("BlackFlow@Roguelike@RoutingAction", "BlackFlow@Roguelike@StrategyTerminated-Enter");
                 report_outputs();
                 return true;

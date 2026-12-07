@@ -1964,3 +1964,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - In the Bilibili live run a zero-Hope guard voucher still scrolled 14 times after free cards came into view. Once the scan has seen affordable cards, a fully priced page above budget ends the scan. Previously observed voucher opportunities remain available and missing prices cannot trigger this stop.
 
 - Merchant browsing stops when the full item positions and prices settle. The purchase path rechecks the price as soon as the item comes back into view. Scrap exchange uses the garden in the first slot to establish the top of the list, and inventory cleanup ends its search after repeated stationary views.
+
+### 2026-12-07 · Restarting after an exploration error
+
+- BlackFlow regular operations record recoverable recognition, page transition, and routing failures before using the recognized exit and abandonment screens to begin the next run. The original MAA task continues and counts each exploration start. Exit and abandon each get up to three attempts. A timeout or an unrecognized recovery screen still reports an error.
+- An isolated Bilibili N10 run injected one map recognition failure. MAA abandoned the first exploration and started the second on its own. After the second run finished its first battle and returned to the map, a manual stop ended the task without restarting. The test resources were restored.

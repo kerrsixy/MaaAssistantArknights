@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <optional>
 #include <unordered_map>
+#include <utility>
 
 #include "AbstractTask.h"
 #include "Common/AsstTypes.h"
@@ -39,6 +41,9 @@ public:
     ProcessTask& set_times_limit(std::string name, int limit, TimesLimitType type = TimesLimitType::Pre);
     ProcessTask& set_post_delay(std::string name, int delay);
     ProcessTask& set_reusable_image(const cv::Mat& reusable);
+    using FailureFallback = std::function<std::string(const json::value&)>;
+
+    void set_failure_fallback(FailureFallback fallback) { m_failure_fallback = std::move(fallback); }
 
     void fail_current_action() noexcept { m_current_action_failed = true; }
 
@@ -107,5 +112,6 @@ protected:
     bool m_current_action_failed = false;
     std::shared_ptr<HitDetail> m_last_hit_detail = nullptr;
     std::unordered_map<std::string, TaskList> m_next_override;
+    FailureFallback m_failure_fallback;
 };
 }

@@ -1111,6 +1111,40 @@
         "algorithm": "JustReturn",
         "next": ["BlackFlow@Roguelike@NodeResultDispatch"]
     },
+    "BlackFlow@Roguelike@ErrorRestart-Enter": {
+        "Doc": "局内报错重开，先识别结算或放弃页。只有识别到探索的退出按钮才点击退出。",
+        "algorithm": "JustReturn",
+        "next": [
+            "BlackFlow@Roguelike@MissionFailedFlag2",
+            "BlackFlow@Roguelike@GamePass",
+            "BlackFlow@Roguelike@ErrorRestart-Abandon",
+            "BlackFlow@Roguelike@ErrorRestart-Exit"
+        ]
+    },
+    "BlackFlow@Roguelike@ErrorRestart-Abandon": {
+        "baseTask": "BlackFlow@Roguelike@Abandon",
+        "template": "BlackFlow@Roguelike@Abandon.png",
+        "maxTimes": 3,
+        "next": ["BlackFlow@Roguelike@AbandonConfirm", "#self"],
+        "exceededNext": ["BlackFlow@Roguelike@AbandonConfirm"]
+    },
+    "BlackFlow@Roguelike@ErrorRestart-Exit": {
+        "baseTask": "BlackFlow@Roguelike@ExitThenAbandon",
+        "template": "Roguelike@ExitThenAbandon.png",
+        "postDelay": 800,
+        "maxTimes": 3,
+        "next": ["BlackFlow@Roguelike@ErrorRestart-Enter"],
+        "exceededNext": ["BlackFlow@Roguelike@ErrorRestart-Unresolved"]
+    },
+    "BlackFlow@Roguelike@ErrorRestart-Unresolved": {
+        "Doc": "达到退出次数后仅继续识别结算或放弃页，识别失败时上报任务错误。",
+        "algorithm": "JustReturn",
+        "next": [
+            "BlackFlow@Roguelike@MissionFailedFlag2",
+            "BlackFlow@Roguelike@GamePass",
+            "BlackFlow@Roguelike@ErrorRestart-Abandon"
+        ]
+    },
     "BlackFlow@Roguelike@ExitThenAbandon": {
         "template": "Roguelike@ExitThenAbandon.png",
         "next": ["BlackFlow@Roguelike@ExitThenAbandon", "BlackFlow@Roguelike@Abandon"]
@@ -2851,7 +2885,7 @@
     },
     "BlackFlow@Roguelike@Stages": {
         "baseTask": "BlackFlow@Roguelike@Stages_default",
-        "onErrorNext": ["BlackFlow@Roguelike@ExitThenAbandon"]
+        "onErrorNext": ["BlackFlow@Roguelike@RecoveryFailed"]
     },
     "BlackFlow@Roguelike@Stages-MapReady": {
         "template": "BlackFlow@Roguelike@MapZoomIn.png",
@@ -2914,7 +2948,11 @@
     "BlackFlow@Roguelike@StartExplore": {
         "template": "BlackFlow@Roguelike@StartExplore.png",
         "roi": [958, 530, 322, 189],
-        "reduceOtherTimes": ["BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired"],
+        "reduceOtherTimes": [
+            "BlackFlow@Roguelike@ActiveRunRecoveryAuthenticationExpired",
+            "BlackFlow@Roguelike@ErrorRestart-Exit*3",
+            "BlackFlow@Roguelike@ErrorRestart-Abandon*3"
+        ],
         "next": [
             "BlackFlow@Roguelike@InitialRecruitEnter",
             "BlackFlow@Roguelike@InitialCollectible",
