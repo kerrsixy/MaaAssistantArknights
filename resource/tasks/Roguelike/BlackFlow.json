@@ -1591,7 +1591,8 @@
             "BlackFlow@Roguelike@SettlementStatistics-Next*3",
             "BlackFlow@Roguelike@SettlementStatistics-Splash*3",
             "BlackFlow@Roguelike@SettlementStatistics-LoadingText*120",
-            "BlackFlow@Roguelike@SettlementStatistics-LoadingIcon*120"
+            "BlackFlow@Roguelike@SettlementStatistics-LoadingIcon*120",
+            "BlackFlow@Roguelike@SettlementStatistics-DataSync"
         ]
     },
     "BlackFlow@Roguelike@MovePreviewCannotEnter": {
@@ -3097,12 +3098,21 @@
     "BlackFlow@Roguelike@SettlementStatistics-Enter": {
         "algorithm": "JustReturn",
         "next": [
+            "BlackFlow@Roguelike@SettlementStatistics-DataSync",
             "BlackFlow@Roguelike@SettlementStatistics-Ready",
             "BlackFlow@Roguelike@SettlementStatistics-LoadingText",
             "BlackFlow@Roguelike@SettlementStatistics-LoadingIcon",
             "BlackFlow@Roguelike@SettlementStatistics-Next",
             "BlackFlow@Roguelike@SettlementStatistics-Splash"
         ]
+    },
+    "BlackFlow@Roguelike@SettlementStatistics-DataSync": {
+        "Doc": "战败后跨日同步只关闭已确认的弹窗，随后回到原结算流程。",
+        "baseTask": "BlackFlow@Roguelike@BeginRecovery_DataSync",
+        "maxTimes": 1,
+        "reduceOtherTimes": [],
+        "next": ["BlackFlow@Roguelike@SettlementStatistics-Enter#next"],
+        "exceededNext": ["BlackFlow@Roguelike@RecoveryFailed"]
     },
     "BlackFlow@Roguelike@SettlementStatistics-LoadingText": {
         "baseTask": "LoadingText",

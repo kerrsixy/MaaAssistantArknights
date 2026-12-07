@@ -104,6 +104,8 @@ int wmain(int argc, wchar_t** argv)
     const std::string initial = "BlackFlow@Roguelike@BeginRecovery_DataSync";
     const std::string retry = "BlackFlow@Roguelike@ActiveRunRecoveryDataSyncRetry";
     const std::string recovery = "BlackFlow@Roguelike@ActiveRunRecovery";
+    const std::string settlement = "BlackFlow@Roguelike@SettlementStatistics-Enter";
+    const std::string settlement_sync = "BlackFlow@Roguelike@SettlementStatistics-DataSync";
     const auto root_task = Task.get(recovery), initial_task = Task.get(initial), retry_task = Task.get(retry);
     if (!root_task || !initial_task || !retry_task || MAA_NS::imread(lobby).empty()) {
         return 4;
@@ -118,7 +120,18 @@ int wmain(int argc, wchar_t** argv)
         retry_task->max_times == 1 && retry_task->next == TaskList { recovery } &&
         retry_task->exceeded_next == TaskList { "BlackFlow@Roguelike@ActiveRunRecoveryStop" };
     BlackFlowLifecycleTaskPlugin plugin({}, nullptr, "DataSyncRecoveryProbe", {}, {}, {}, {});
-    const bool result = correct_graph && matches(dialog, initial) && matches(dialog, retry) &&
+    const auto settlement_task = Task.get(settlement), settlement_sync_task = Task.get(settlement_sync);
+    const auto defeat_task = Task.get("BlackFlow@Roguelike@MissionFailedFlag2");
+    const bool settlement_result =
+        settlement_task && settlement_sync_task && defeat_task && !settlement_task->next.empty() &&
+        settlement_task->next.front() == settlement_sync && settlement_sync_task->next == settlement_task->next &&
+        settlement_sync_task->required_page == initial_task->required_page &&
+        settlement_sync_task->specific_rect == initial_task->specific_rect && settlement_sync_task->max_times == 1 &&
+        settlement_sync_task->reduce_other_times.empty() &&
+        std::ranges::find(defeat_task->reduce_other_times, settlement_sync) != defeat_task->reduce_other_times.end() &&
+        matches(dialog, settlement_sync) && !matches(lobby, settlement_sync);
+    std::cout << "SETTLEMENT_DATA_SYNC passed=" << settlement_result << " device_inputs=0\n";
+    const bool result = correct_graph && settlement_result && matches(dialog, initial) && matches(dialog, retry) &&
                         !matches(lobby, initial) && !matches(lobby, retry) &&
                         BlackFlowActiveRecovery151TestAccess::handles_reward_to_map(plugin);
     std::cout << "DATA_SYNC_RECOVERY passed=" << result << " device_inputs=0\n";
@@ -138,7 +151,8 @@ int wmain(int argc, wchar_t** argv)
         auth_task->next == TaskList { recovery } &&
         auth_task->exceeded_next == TaskList { "BlackFlow@Roguelike@ActiveRunRecoveryStop" } &&
         matches(auth_dialog, auth) && !matches(auth_dialog, initial) && !matches(dialog, auth) &&
-        !matches(lobby, auth) && BlackFlowActiveRecovery151TestAccess::handles_authentication_expired(plugin);
+        !matches(lobby, auth) && !matches(auth_dialog, settlement_sync) &&
+        BlackFlowActiveRecovery151TestAccess::handles_authentication_expired(plugin);
     std::cout << "AUTHENTICATION_RECOVERY passed=" << auth_result << " device_inputs=0\n";
     return result && auth_result ? 0 : 1;
 }

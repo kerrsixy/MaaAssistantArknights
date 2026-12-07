@@ -1980,3 +1980,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - Known safe development opportunities also override a direct floor-five boss entry after normal route scoring. The planner compares useful services such as merchants and temporary recruitment while keeping a proved margin to the boss.
 - An unattended Bilibili run lost Glorious Expedition. Elite 1 Typhon had skill 2 selected but did not match the deployment group. The plan now uses her actual group and a left high tile facing right to cover both drop-off lanes. The generic backup remains. Tile, range, and group checks pass; a live win still needs confirmation.
 - After a floor-four portal, the same unreadable move preview was attempted three times. A fresh viewport gets one retry, after which planning compares other safe moves until new confirmed connectivity makes the deferred move eligible again. Only the latest unreadable frame is kept.
+
+
+## 2026-12-08 · BlackFlow rollover dialog after defeat
+
+In a Bilibili N10 run, the daily data-sync dialog covered the defeat settlement after Black Backflow. Dismissing it on device revealed the same settlement. The statistics path now requires both dialog text and its confirmation button in the same frame, dismisses it once, then resumes the settlement. The interrupted run is excluded from acceptance.
