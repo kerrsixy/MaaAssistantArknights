@@ -1,4 +1,6 @@
+import json
 import unittest
+from pathlib import Path
 
 from blackflow_plan_group_audit import audit
 
@@ -16,6 +18,34 @@ class PlanGroupAuditTests(unittest.TestCase):
         result = self.check_groups(["波登可", "纯奶"], operator_names=["波登可"])
         self.assertEqual(len(result["dead_entries"]), 1)
         self.assertEqual(result["dead_entries"][0]["plan_index"], 0)
+
+    def test_glorious_expedition_admits_typhon_at_the_legal_left_high_tile(self):
+        root = Path(__file__).resolve().parents[1] / "resource"
+        theme = root / "roguelike" / "BlackFlow"
+        stage = json.loads((theme / "autopilot" / "光荣远征.json").read_text(encoding="utf-8"))
+        catalog = json.loads((theme / "recruitment.json").read_text(encoding="utf-8"))
+        battle = json.loads((root / "battle_data.json").read_text(encoding="utf-8"))
+        layout = json.loads(
+            (root / "Arknights-Tile-Pos" / "ro6_b_2-obt-roguelike-ro6-level_rogue6_b-2.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        plans = stage["deploy_plan"]
+        typhon_index = next(i for i, plan in enumerate(plans) if plan.get("operator_names") == ["提丰"])
+        generic_index = next(i for i, plan in enumerate(plans) if "卡达" in plan.get("operator_names", []))
+        typhon = plans[typhon_index]
+        self.assertFalse(audit(catalog, [("光荣远征.json", stage)])["dead_entries"])
+        typhon_groups = {
+            group["name"] for group in catalog["priority"] if any(oper["name"] == "提丰" for oper in group["opers"])
+        }
+        self.assertTrue(typhon_groups.intersection(typhon["groups"]))
+        self.assertLess(typhon_index, generic_index)
+        self.assertEqual(typhon["direction"], "right")
+        x, y = typhon["location"]
+        self.assertEqual(layout["tiles"][y][x]["buildableType"], 2)
+        required = {(column - x, row - y) for column, row in typhon["required_attack_tiles"]}
+        for range_id in battle["chars"]["char_2012_typhon"]["rangeId"][1:]:
+            self.assertTrue(required <= {tuple(point) for point in battle["ranges"][range_id]})
 
     def test_mixed_alias_is_reported_without_rejecting_working_group(self):
         result = self.check_groups(["医疗", "奶"])
