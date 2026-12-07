@@ -1969,3 +1969,8 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - BlackFlow regular operations record recoverable recognition, page transition, and routing failures before using the recognized exit and abandonment screens to begin the next run. The original MAA task continues and counts each exploration start. Exit and abandon each get up to three attempts. A timeout or an unrecognized recovery screen still reports an error.
 - An isolated Bilibili N10 run injected one map recognition failure. MAA abandoned the first exploration and started the second on its own. After the second run finished its first battle and returned to the map, a manual stop ended the task without restarting. The test resources were restored.
+
+### 2026-12-07 · Floor-five route scoring limits
+
+- Ending 1 compares unvisited nodes with a known immediate benefit when floor-five route scoring exhausts its budget and at least four action points remain. Each candidate needs a proved terminal route with spare action points and still goes through resource reserve and preview checks. The boss route remains available when life or action points are low or exiting is required.
+- All 60 native route checks passed, covering an affordable shop, insufficient money, critical life, and low action points.

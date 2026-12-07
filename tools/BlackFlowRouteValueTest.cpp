@@ -131,6 +131,82 @@ int main()
     if (!ending1) {
         return 3;
     }
+    const GridPosition floor_five_boss { 2, 1 };
+    const GridPosition floor_five_shop { 1, 2 };
+    const GridPosition floor_five_bridge { 2, 2 };
+    const GridPosition floor_five_start { 1, 1 };
+    MapObservationBatch floor_five;
+    floor_five.floor = 5;
+    const auto add_floor_five_node = [&](GridPosition position, NodeType type, bool revealed) {
+        ObservedNode node;
+        node.position = position;
+        node.type = type;
+        node.identity_state = NodeIdentityState::Classified;
+        node.identity_revealed = node.identity_from_template = revealed;
+        floor_five.nodes.emplace_back(std::move(node));
+    };
+    add_floor_five_node(floor_five_start, NodeType::Empty, true);
+    add_floor_five_node(floor_five_boss, NodeType::BattleBoss, true);
+    add_floor_five_node(floor_five_shop, NodeType::Shop, true);
+    add_floor_five_node(floor_five_bridge, NodeType::Empty, true);
+    floor_five.edges = {
+        { floor_five_start, floor_five_boss, EdgeKnowledge::Confirmed, {} },
+        { floor_five_start, floor_five_shop, EdgeKnowledge::Confirmed, {} },
+        { floor_five_shop, floor_five_bridge, EdgeKnowledge::Confirmed, {} },
+        { floor_five_bridge, floor_five_boss, EdgeKnowledge::Confirmed, {} },
+    };
+    NormalizedMap floor_five_map;
+    expect(floor_five_map.merge(floor_five, &error), "merge floor five with a direct boss and a shop detour");
+    RunState floor_five_run;
+    floor_five_run.current_node = *make_stable_node_id(5, floor_five_start);
+    floor_five_run.floor = 5;
+    floor_five_run.resources.action_points = 7;
+    floor_five_run.resources.goal_life = 9;
+    floor_five_run.resources.ingots = 22;
+    FactStore floor_five_facts;
+    floor_five_facts.set("current_floor", std::int64_t { 5 });
+    floor_five_facts.set("action_points", std::int64_t { 7 });
+    floor_five_facts.set("goal_life_known", true);
+    floor_five_facts.set("goal_life", std::int64_t { 9 });
+    BlackFlowPlanRequest floor_five_request;
+    floor_five_request.map = &floor_five_map.snapshot();
+    floor_five_request.run = &floor_five_run;
+    floor_five_request.policy = &*ending1;
+    floor_five_request.facts = &floor_five_facts;
+    floor_five_request.mission = &mission;
+    floor_five_request.route_search.time_budget_ms = 5000;
+    floor_five_request.route_search.total_expansions = 1;
+    const NodeId shop_id = *make_stable_node_id(5, floor_five_shop);
+    const NodeId boss_id = *make_stable_node_id(5, floor_five_boss);
+    const auto floor_five_limited = planner.plan(floor_five_request);
+    expect(
+        floor_five_limited && floor_five_limited.route_search_expansions_exhausted &&
+            floor_five_limited.decision.decisive_rule_id == "floor5_route_limit_safe_development" &&
+            floor_five_limited.decision.selected->target == shop_id &&
+            floor_five_limited.decision.selected->action_point_requirement < floor_five_run.resources.action_points,
+        "floor five scoring exhaustion compares a known shop benefit and preserves a proved boss margin");
+    floor_five_run.resources.ingots = 0;
+    const auto no_purchase = planner.plan(floor_five_request);
+    expect(
+        no_purchase && no_purchase.decision.selected->target == boss_id &&
+            no_purchase.decision.decisive_rule_id != "floor5_route_limit_safe_development",
+        "a shop without purchasing power is no reason to defer the boss");
+    floor_five_run.resources.ingots = 22;
+    floor_five_run.resources.goal_life = 2;
+    floor_five_facts.set("goal_life", std::int64_t { 2 });
+    const auto fragile = planner.plan(floor_five_request);
+    expect(
+        fragile && fragile.decision.selected->target == boss_id,
+        "critical life keeps the direct boss available despite a known detour");
+    floor_five_run.resources.goal_life = 9;
+    floor_five_facts.set("goal_life", std::int64_t { 9 });
+    floor_five_run.resources.action_points = 2;
+    floor_five_facts.set("action_points", std::int64_t { 2 });
+    const auto short_on_steps = planner.plan(floor_five_request);
+    expect(
+        short_on_steps && short_on_steps.decision.selected->target == boss_id,
+        "short action-point budget still prioritizes the direct boss");
+
     RunState sample_run;
     sample_run.floor = 1;
     sample_run.resources.action_points = 3;

@@ -2072,15 +2072,9 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         decision.decisive_rule_id = "route_scoring_limit";
         decision.reason = "route scoring stopped at its limit; using the existing safety witness";
         result.decision = std::move(decision);
-        result.confirmed_state_count = confirmed_graph.state_count();
-        result.relaxed_state_count = relaxed_graph.state_count();
-        result.route_search_expansions = route_search_budget.consumed_expansions();
-        result.route_search_time_exhausted = route_search_budget.time_exhausted();
-        result.route_search_expansions_exhausted = route_search_budget.remaining_expansions == 0;
         return true;
     };
-    for (const OnDemandSafetyAction* action_pointer : ordered_root_actions) {
-        const OnDemandSafetyAction& action = *action_pointer;
+    const auto make_root_candidate = [&](const OnDemandSafetyAction& action) {
         PolicyCandidate candidate;
         candidate.move = action.candidate;
         const int relaxed_requirement = relaxed_root_requirements.at(action.candidate.action_id);
@@ -2121,11 +2115,6 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
             action,
             *request.run,
             binding_goal_nodes.contains(action.candidate.target));
-        if (!error.empty() || !relaxed_oracle.error().empty()) {
-            result.error =
-                "candidate reachability calculation failed: " + (!error.empty() ? error : relaxed_oracle.error());
-            return result;
-        }
         candidate.facts.set("candidate.preview_required", candidate.move.requires_preview_verification);
         candidate.battle_count = target != nullptr && is_combat_node_type(target->type) ? 1 : 0;
         candidate.estimated_duration = candidate.move.movement == MovementKind::Walk
@@ -2139,6 +2128,97 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
                                       : candidate.battle_count                ? 100
                                                                               : 0);
 
+        return candidate;
+    };
+
+    // The safety search has already proved the first moves below. Compare only known
+    // immediate benefits here, so exhausting route scoring cannot turn into another
+    // full search or make a partially scored boss route look better by default.
+    const auto choose_floor_five_development = [&]() -> bool {
+        const auto& run = *request.run;
+        if (request.policy->profile_id != "ending1" || run.floor != 5 || current_action_points < 4 ||
+            request.probe_target.has_value() || boolean_fact(*request.facts, "force_exit") ||
+            boolean_fact(*request.facts, "safety_margin_low") ||
+            boolean_fact(*request.facts, "floor_development_exhausted") ||
+            (run.resources.goal_life >= 0 && run.resources.goal_life <= 2)) {
+            return false;
+        }
+        std::vector<PolicyCandidate> development;
+        for (const auto* root : ordered_root_actions) {
+            const Node* node = request.map->find_node(root->candidate.target);
+            if (node == nullptr || !node->identity_revealed || node->progress != NodeProgress::Active ||
+                relaxed_root_requirements.at(root->candidate.action_id) >= current_action_points) {
+                continue;
+            }
+
+            const bool can_trade =
+                run.resources.ingots > 0 || (node->type == NodeType::ScrapShop && run.resources.sellable_scraps > 0);
+            const bool known_benefit =
+                node->type == NodeType::Expedition || node->type == NodeType::Rest || node->type == NodeType::Wish ||
+                ((node->type == NodeType::Shop || node->type == NodeType::ScrapShop) && can_trade) ||
+                (node->type == NodeType::Light &&
+                 unknown_big_nodes_revealed(*request.map, relaxed_graph, relaxed_graph.initial_state(), node->id) >= 2);
+            if (!known_benefit) {
+                continue;
+            }
+            auto candidate = make_root_candidate(*root);
+            const auto metric = move_metric(*request.map, relaxed_graph, relaxed_graph.initial_state(), candidate.move);
+            candidate.processing_move_count = metric.processing_moves;
+            candidate.persistent_processing_move_count = metric.persistent_processing_moves;
+            candidate.estimated_duration = metric.duration;
+
+            for (const auto& entry : milestones) {
+                const auto& milestone = *entry.definition;
+                if (entry.initial_progress < milestone.required_count && milestone_matches_node(milestone, *node) &&
+                    std::ranges::all_of(
+                        milestone.prerequisites,
+                        [&](const auto& prerequisite) {
+                            return request.mission->status(prerequisite) == MilestoneStatus::Satisfied;
+                        })) {
+                    const auto counted = request.mission->milestone_nodes.find(milestone.id);
+                    if (counted == request.mission->milestone_nodes.end() || !counted->second.contains(node->id)) {
+                        candidate.immediate_milestone_ids.emplace_back(milestone.id);
+                        candidate.milestone_progress.emplace(milestone.id, entry.initial_progress + 1);
+                    }
+                }
+            }
+            development.emplace_back(std::move(candidate));
+        }
+
+        auto decision = PolicyExecutor {}.choose(
+            *request.policy,
+            *request.facts,
+            *request.mission,
+            run,
+            resources,
+            result.binding_milestone_ids,
+            development);
+        if (!decision.selected.has_value() || !decision.released_reserve_ids.empty()) {
+            return false;
+        }
+        decision.reason_category = DecisionReasonCategory::SafetyFallback;
+        decision.decisive_rule_id = "floor5_route_limit_safe_development";
+        decision.reason = "route scoring reached its limit; taking a known benefit with a proved terminal margin";
+        result.decision = std::move(decision);
+        return true;
+    };
+
+    const auto finish_route_limit = [&] {
+        result.confirmed_state_count = confirmed_graph.state_count();
+        result.relaxed_state_count = relaxed_graph.state_count();
+        result.route_search_expansions = route_search_budget.consumed_expansions();
+        result.route_search_time_exhausted = route_search_budget.time_exhausted();
+        result.route_search_expansions_exhausted = route_search_budget.remaining_expansions == 0;
+    };
+
+    for (const OnDemandSafetyAction* action_pointer : ordered_root_actions) {
+        const OnDemandSafetyAction& action = *action_pointer;
+        auto candidate = make_root_candidate(action);
+        if (!error.empty() || !relaxed_oracle.error().empty()) {
+            result.error =
+                "candidate reachability calculation failed: " + (!error.empty() ? error : relaxed_oracle.error());
+            return result;
+        }
         if (!candidate.safe) {
             policy_candidates.emplace_back(std::move(candidate));
             continue;
@@ -2184,8 +2264,10 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
                 const std::string& route_error = error.empty() ? relaxed_oracle.error() : error;
                 if ((route_error.find(StateExpansionLimitReached) != std::string::npos ||
                      route_error.find(SafetySearchDeadlineReached) != std::string::npos) &&
-                    (use_safety_witness(result.safety, confirmed_graph, *confirmed_root_action_list, false) ||
+                    (choose_floor_five_development() ||
+                     use_safety_witness(result.safety, confirmed_graph, *confirmed_root_action_list, false) ||
                      use_safety_witness(result.relaxed_safety, relaxed_graph, *relaxed_root_action_list, true))) {
+                    finish_route_limit();
                     return result;
                 }
                 result.error = "candidate route calculation failed: " + route_error;
@@ -2297,6 +2379,11 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
         policy_candidates.emplace_back(std::move(candidate));
     }
 
+    if (route_search_budget.exhausted() && choose_floor_five_development()) {
+        finish_route_limit();
+        return result;
+    }
+
     const bool has_safe_noncombat_alternative =
         std::ranges::any_of(policy_candidates, [](const PolicyCandidate& candidate) {
             return candidate.safe && !boolean_fact(candidate.facts, "candidate.combat");
@@ -2383,11 +2470,7 @@ BlackFlowPlan BlackFlowPlanner::plan_impl(const BlackFlowPlanRequest& request) c
             }
         }
     }
-    result.confirmed_state_count = confirmed_graph.state_count();
-    result.relaxed_state_count = relaxed_graph.state_count();
-    result.route_search_expansions = route_search_budget.consumed_expansions();
-    result.route_search_time_exhausted = route_search_budget.time_exhausted();
-    result.route_search_expansions_exhausted = route_search_budget.remaining_expansions == 0;
+    finish_route_limit();
     return result;
 }
 } // namespace asst::blackflow
