@@ -7,8 +7,7 @@
             "roi": [903, 120, 97, 58],
             "mask": []
         },
-        "next": ["TerminalDefault"],
-        "onErrorNext": ["Terminal-Entry@SwitchTheme@ToggleSettingsMenu"]
+        "next": ["TerminalDefault", "TerminalCurrentHome"]
     },
     "TerminalDefault": {
         "action": "ClickSelf",
@@ -16,6 +15,44 @@
         "roi": [844, 58, 268, 272],
         "postDelay": 3000,
         "template": ["Default/Terminal.png", "Default/Terminal-90.png"],
+        "excludedPages": ["HomeLayoutEditor"],
         "next": ["#self", "Stop"]
+    },
+    "HomeLayoutEditor": {
+        "Doc": "界面配置的顶部状态。编辑器仍显示主页卡片，普通任务进入终端时须排除该页面。",
+        "algorithm": "OcrDetect",
+        "text": ["应用中", "预览中"],
+        "fullMatch": true,
+        "roi": [525, 7, 260, 120],
+        "action": "DoNothing"
+    },
+    "HomeTerminalTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["终端", "Terminal"],
+        "fullMatch": true,
+        "roi": [850, 85, 250, 100],
+        "action": "DoNothing"
+    },
+    "HomeOperatorTitle": {
+        "algorithm": "OcrDetect",
+        "text": ["干员", "Operator"],
+        "fullMatch": true,
+        "roi": [900, 280, 300, 150],
+        "action": "DoNothing"
+    },
+    "HomeCurrencyExchangeModal": {
+        "algorithm": "OcrDetect",
+        "text": ["合成玉"],
+        "roi": [650, 400, 630, 240],
+        "action": "DoNothing"
+    },
+    "TerminalCurrentHome": {
+        "Doc": "同帧核验终端与干员卡片。落点取终端卡片内部，避开标题附近的顶部控件。",
+        "baseTask": "HomeTerminalTitle",
+        "requiredPage": "HomeOperatorTitle",
+        "excludedPages": ["HomeLayoutEditor", "HomeCurrencyExchangeModal"],
+        "action": "ClickSelf",
+        "rectMove": [0, 100, 80, 36],
+        "postDelay": 1500
     }
 }

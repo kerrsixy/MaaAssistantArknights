@@ -1850,7 +1850,7 @@ public class AsstProxy
             Instances.TaskQueueViewModel.AddLog(
                 LocalizationHelper.GetStringFormat(
                     "Roguelike.BlackFlow.DifficultyUnconfirmed",
-                    requested?.ToString() ?? "?",
+                    requested == int.MaxValue ? "MAX" : requested?.ToString() ?? "?",
                     observed is >= 0 ? observed.ToString() : "?"),
                 UiLogColor.Error);
             return;

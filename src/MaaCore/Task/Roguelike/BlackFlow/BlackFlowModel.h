@@ -148,6 +148,13 @@ struct Node
     // Cleared on the existing movement scope reset, identity change, or floor reset.
     bool light_reward_verified = false;
 
+    [[nodiscard]] bool has_resident_marker() const noexcept { return marker_type == "savage"; }
+
+    [[nodiscard]] NodeType occupation_base_type() const noexcept
+    {
+        return occupation ? occupation->base_type : has_resident_marker() ? NodeType::Unknown : type;
+    }
+
     bool operator==(const Node&) const noexcept = default;
 };
 

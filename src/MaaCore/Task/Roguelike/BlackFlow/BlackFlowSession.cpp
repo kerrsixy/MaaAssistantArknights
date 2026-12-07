@@ -1074,6 +1074,10 @@ bool BlackFlowSession::merge_perception(
         m_facts.begin_page();
     }
     if (new_floor || (previous_current_node != InvalidNodeId && previous_current_node != normalized->current_node)) {
+        std::erase_if(m_avoided_combat_nodes, [&](const auto& item) {
+            const auto* node = m_map_version.map.snapshot().find_node(item.first);
+            return node && node->has_resident_marker();
+        });
         m_map_version.map.clear_occupations();
         m_preview_conflicts.reset();
     }
@@ -1968,19 +1972,19 @@ PreviewDisposition BlackFlowSession::accept_preview_in_place(MovePreview preview
         preview.displayed_name = existing->name;
         preview.identity_revealed = existing->identity_revealed;
     }
-    const NodeType visual_type = existing == nullptr    ? NodeType::Unknown
-                                 : existing->occupation ? existing->occupation->base_type
-                                                        : existing->type;
+    const NodeType visual_type = existing ? existing->occupation_base_type() : NodeType::Unknown;
     const bool occupation_bound = preview.occupation && existing != nullptr &&
                                   preview.occupation->matches_preview(visual_type, preview.displayed_type);
     const bool occupation_released = existing != nullptr && existing->occupation && !preview.occupation &&
                                      preview.identity_revealed &&
                                      preview.displayed_type == existing->occupation->base_type;
     const bool wrong_occupation_binding = preview.occupation.has_value() && !occupation_bound;
+    const bool resident_battle =
+        existing && existing->has_resident_marker() && preview.displayed_type == NodeType::BattleNormal;
     const bool unexplained_change =
         existing != nullptr && existing->identity_revealed && existing->type != NodeType::Unknown &&
         preview.identity_revealed && preview.displayed_type != NodeType::Unknown &&
-        existing->type != preview.displayed_type && !occupation_bound && !occupation_released;
+        existing->type != preview.displayed_type && !occupation_bound && !occupation_released && !resident_battle;
     if (wrong_occupation_binding || unexplained_change) {
         const PreviewProgressScope scope {
             m_run_revision,     m_run.floor,

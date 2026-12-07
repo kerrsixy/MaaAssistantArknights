@@ -39,6 +39,9 @@ public:
     ProcessTask& set_times_limit(std::string name, int limit, TimesLimitType type = TimesLimitType::Pre);
     ProcessTask& set_post_delay(std::string name, int delay);
     ProcessTask& set_reusable_image(const cv::Mat& reusable);
+
+    void fail_current_action() noexcept { m_current_action_failed = true; }
+
     // 设定某个任务的 next 列表, 返回值表示是否成功覆盖; 任务名需要为实际执行任务名, 不支持@, #next 等语法
     bool override_next(std::string_view name, std::vector<std::string> next_tasks);
     // 移除某个任务的 next 列表覆盖, 返回值表示是否成功移除; 任务名需要为实际执行任务名, 不支持@, #next 等语法
@@ -101,6 +104,7 @@ protected:
     static constexpr int TaskDelayUnsetted = -1;
     int m_task_delay = TaskDelayUnsetted;
     cv::Mat m_reusable;
+    bool m_current_action_failed = false;
     std::shared_ptr<HitDetail> m_last_hit_detail = nullptr;
     std::unordered_map<std::string, TaskList> m_next_override;
 };

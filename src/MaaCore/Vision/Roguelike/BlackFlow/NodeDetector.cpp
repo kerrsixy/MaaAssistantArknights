@@ -587,6 +587,13 @@ NodeDetectionResult NodeDetector::detect(const cv::Mat& image, int rows, int col
         }
         else if (node.marker_type == "savage") {
             node.evidence.push_back("maa_savage_marker_score_atlas");
+            if (!node.exists) {
+                node.exists = true;
+                node.kind = NodeKind::Large;
+                node.type = "battle_savage";
+                node.existence_confidence = node.marker_score;
+                node.existence_source = "savage_marker_template";
+            }
         }
     }
 

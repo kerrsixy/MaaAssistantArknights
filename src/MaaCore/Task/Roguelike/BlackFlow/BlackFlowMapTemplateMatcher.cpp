@@ -74,7 +74,7 @@ void supplement_map_exits(MapObservationBatch& observation, std::span<const Grid
             continue;
         }
         auto node = std::ranges::find(observation.nodes, position, &ObservedNode::position);
-        if (node == observation.nodes.end()) {
+        if (node == observation.nodes.end() || node->marker_type == "savage") {
             // 仅补全已识别节点的身份，避免创建没有点击坐标的移动目标。
             continue;
         }

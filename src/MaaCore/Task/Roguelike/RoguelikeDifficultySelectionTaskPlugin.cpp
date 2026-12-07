@@ -97,8 +97,11 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::_run()
         auto info = basic_info();
         info["what"] = "BlackFlowDifficultySelectionFailed";
         info["details"] = json::object { { "requested", difficulty }, { "observed", m_current_difficulty } };
+        save_img(utils::path("debug/roguelike"), true);
         callback(AsstMsg::SubTaskError, info);
-        m_task_ptr->set_enable(false);
+        if (auto* process = dynamic_cast<ProcessTask*>(m_task_ptr)) {
+            process->fail_current_action();
+        }
         return false;
     }
 
@@ -128,7 +131,7 @@ int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty() co
         image = image.clone();
         cv::Mat hsv, digit;
         cv::cvtColor(image(roi), hsv, cv::COLOR_BGR2HSV);
-        cv::inRange(hsv, cv::Scalar(0, 125, 98), cv::Scalar(179, 255, 255), digit);
+        cv::inRange(hsv, cv::Scalar(0, 125, 75), cv::Scalar(179, 255, 255), digit);
         if (cv::countNonZero(digit) < 500) {
             return -1;
         }
@@ -166,6 +169,9 @@ int asst::RoguelikeDifficultySelectionTaskPlugin::detect_current_difficulty_with
             break;
         }
         LogWarn << __FUNCTION__ << "| failed to detect current difficulty, retry:" << retry + 1 << "/" << max_retry + 1;
+        if (m_config->get_theme() == RoguelikeTheme::BlackFlow && retry < max_retry && !sleep(250)) {
+            break;
+        }
     }
     return difficulty;
 }
@@ -187,16 +193,33 @@ bool asst::RoguelikeDifficultySelectionTaskPlugin::select_blackflow_difficulty(c
         return false;
     }
 
-    if (difficulty == INT_MAX) {
-        for (int i = 0; i < 2; ++i) {
-            if (!ProcessTask(*this, { "SwipeToTheDown" }).set_retry_times(0).run()) {
-                return false;
-            }
-        }
-    }
-
     m_current_difficulty = detect_current_difficulty_with_retry();
     constexpr int max_difficulty = 20;
+    if (difficulty == INT_MAX) {
+        // The digit above the selected level is blank at the top of the list.
+        // Higher levels that are still visible use gray digits.
+        const auto has_higher_row = [&]() -> std::optional<bool> {
+            const auto image = ctrler()->get_image();
+            const cv::Rect upper_digit(438, 164, 185, 121);
+            if (image.empty() || (upper_digit & cv::Rect(0, 0, image.cols, image.rows)) != upper_digit) {
+                return std::nullopt;
+            }
+            cv::Mat gray;
+            cv::cvtColor(image(upper_digit), gray, cv::COLOR_BGR2GRAY);
+            return cv::countNonZero(gray > 65) >= 500;
+        };
+        auto higher_row = has_higher_row();
+        for (int step = 0; m_current_difficulty >= 0 && higher_row == true && step < 4; ++step) {
+            if (!ProcessTask(*this, { prefix + "SwipeHigher" }).set_retry_times(0).run()) {
+                return false;
+            }
+            m_current_difficulty = detect_current_difficulty_with_retry();
+            higher_row = has_higher_row();
+        }
+        if (higher_row != false) {
+            return false;
+        }
+    }
     for (int step = 0; difficulty != INT_MAX && m_current_difficulty >= 0 && m_current_difficulty != difficulty &&
                        step < max_difficulty;
          ++step) {

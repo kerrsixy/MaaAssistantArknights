@@ -457,19 +457,23 @@ bool NormalizedMap::merge(const MapObservationBatch& batch, std::string* error)
         }
 
         const Node* current = working.m_snapshot.find_node(*id);
+        const bool observed_resident = observed.marker_type == "savage";
+        const bool released_resident =
+            current && current->has_resident_marker() && observed.marker_type.has_value() && !observed_resident;
         const bool preserve_door_identity = current != nullptr && current->type == NodeType::Door &&
-                                            observed.type.has_value() && *observed.type != NodeType::Door;
+                                            observed.type.has_value() && *observed.type != NodeType::Door &&
+                                            !observed_resident;
         // Fate has no map glyph template yet; retain its verified preview
         // identity when a later map observation remains unclassified.
         const bool still_occupied =
-            current != nullptr && current->occupation &&
+            current != nullptr && current->occupation && !released_resident &&
             (!observed.progress || *observed.progress == NodeProgress::Active) &&
-            (!observed.type || *observed.type == NodeType::Unknown ||
+            (observed_resident || !observed.type || *observed.type == NodeType::Unknown ||
              (*observed.type == current->occupation->base_type &&
               (!observed.name || observed.name->empty() || *observed.name == current->occupation->base_name)));
-        const bool preserve_identity =
-            preserve_door_identity || still_occupied ||
-            (current != nullptr && current->identity_revealed && observed.type == NodeType::Unknown);
+        const bool preserve_identity = preserve_door_identity || still_occupied ||
+                                       (current != nullptr && current->identity_revealed && !released_resident &&
+                                        observed.type == NodeType::Unknown);
         Node node = current == nullptr ? Node {} : *current;
         if (node.occupation && !still_occupied) {
             node.occupation.reset();
@@ -687,8 +691,7 @@ bool NormalizedMap::accept_preview(NodeId target, const MovePreview& preview, bo
     }
     Node node = *current;
     if (preview.occupation) {
-        const NodeType visual_type = node.occupation ? node.occupation->base_type : node.type;
-        if (!preview.occupation->matches_preview(visual_type, preview.displayed_type)) {
+        if (!preview.occupation->matches_preview(node.occupation_base_type(), preview.displayed_type)) {
             if (error) {
                 *error = "occupation description does not bind selected base node and battle entry";
             }
@@ -702,14 +705,18 @@ bool NormalizedMap::accept_preview(NodeId target, const MovePreview& preview, bo
         node.name = node.occupation->base_name;
         node.occupation.reset();
     }
+    const NodeType routing_type = node.type == NodeType::BattleSavage && node.has_resident_marker() &&
+                                          preview.displayed_type == NodeType::BattleNormal
+                                      ? NodeType::BattleSavage
+                                      : preview.displayed_type;
     // Preview OCR returns configured category tokens, while the map can show
     // a more specific label. Replacing a known same-type name with that token
     // would make the next map refresh undo it and trigger endless replanning.
-    const bool preserve_map_name = node.type == preview.displayed_type && node.identity_revealed && !node.name.empty();
-    if (node.type != preview.displayed_type && node.progress == NodeProgress::Active) {
-        node.traversal = default_traversal_for(preview.displayed_type);
+    const bool preserve_map_name = node.type == routing_type && node.identity_revealed && !node.name.empty();
+    if (node.type != routing_type && node.progress == NodeProgress::Active) {
+        node.traversal = default_traversal_for(routing_type);
     }
-    node.type = preview.displayed_type;
+    node.type = routing_type;
     node.light_reward_verified = node.type == NodeType::Light && !node.occupation && preview.identity_same_frame &&
                                  !preview.identity_frame_key.empty();
     if (node.occupation) {

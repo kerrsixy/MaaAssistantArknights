@@ -1,6 +1,7 @@
 #include <iostream>
 
 #include "Task/Roguelike/BlackFlow/BlackFlowModel.h"
+#include "Task/Roguelike/BlackFlow/BlackFlowObservation.h"
 
 int main()
 {
@@ -140,6 +141,52 @@ int main()
             !expedition_occupation->matches_preview(NodeType::Rest, NodeType::BattleNormal),
             "the same text cannot justify entering a different base node");
     }
+
+    BlackFlowMapObservation frame {
+        .floor = 2,
+        .recognition_ok = true,
+        .current_marker_temporary_id = 1,
+        .nodes = {
+            { .temporary_id = 1, .position = { 1, 1 }, .exists = true, .type = "empty" },
+            { .temporary_id = 2,
+              .position = { 1, 2 },
+              .exists = true,
+              .type = "expedition",
+              .displayed_name = "先行一步",
+              .marker_type = "savage",
+              .marker_display_name = "流窜居民" },
+            { .temporary_id = 3, .position = { 1, 3 }, .exists = true, .type = "rest", .displayed_name = "安全的角落" },
+        },
+    };
+    BlackFlowObservationAdapter adapter;
+    auto normalized = adapter.normalize(frame);
+    const auto previous_resident = *make_stable_node_id(2, { 1, 2 });
+    const auto next_resident = *make_stable_node_id(2, { 1, 3 });
+    NormalizedMap moving_map;
+    check(
+        normalized && normalized->current_node != previous_resident && moving_map.merge(normalized->map, &error) &&
+            moving_map.snapshot().find_node(previous_resident)->type == NodeType::BattleSavage,
+        "resident marker overrides expedition while the player marker stays independent");
+    if (expedition_occupation) {
+        check(
+            moving_map.accept_preview(previous_resident, preview, changed, &error) &&
+                moving_map.snapshot().find_node(previous_resident)->type == NodeType::BattleSavage,
+            "ordinary combat preview dispatch keeps the resident classification");
+    }
+    frame.nodes[1].marker_type.clear();
+    frame.nodes[1].marker_display_name.clear();
+    frame.nodes[2].marker_type = "savage";
+    frame.nodes[2].marker_display_name = "流窜居民";
+    normalized = adapter.normalize(frame);
+    check(
+        normalized && moving_map.merge(normalized->map, &error) &&
+            moving_map.snapshot().find_node(previous_resident)->type == NodeType::Expedition &&
+            !moving_map.snapshot().find_node(previous_resident)->occupation &&
+            moving_map.snapshot().find_node(next_resident)->type == NodeType::BattleSavage,
+        "a fresh observation moves the resident and restores the previous underlying node");
+    frame.current_marker_temporary_id = 99;
+    check(!adapter.normalize(frame), "an unrelated empty tile cannot substitute for the player marker");
+
     std::cout << "MAP_PREVIEW checks=" << checks << " failures=" << failures << " game_inputs=0\n";
     return failures == 0 ? 0 : 1;
 }

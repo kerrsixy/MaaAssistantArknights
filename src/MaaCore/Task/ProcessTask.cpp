@@ -5,6 +5,7 @@
 #include <random>
 #include <string_view>
 #include <unordered_set>
+#include <utility>
 
 #include <meojson/json.hpp>
 
@@ -431,6 +432,9 @@ ProcessTask::NodeStatus ProcessTask::run_task(const HitDetail& hits)
     };
 
     callback(AsstMsg::SubTaskStart, info);
+    if (std::exchange(m_current_action_failed, false)) {
+        return NodeStatus::InternalError;
+    }
     // 允许插件停用ProcessTask
     if (!m_enable) {
         Log.info("task disabled after SubTaskStart callback, pass", basic_info().to_string());

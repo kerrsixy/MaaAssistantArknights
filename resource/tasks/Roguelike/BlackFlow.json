@@ -440,18 +440,10 @@
         ]
     },
     "BlackFlow@Roguelike@AccountHomeOperator": {
-        "algorithm": "OcrDetect",
-        "text": ["干员", "Operator"],
-        "fullMatch": true,
-        "roi": [900, 280, 300, 150],
-        "action": "DoNothing"
+        "baseTask": "HomeOperatorTitle"
     },
     "BlackFlow@Roguelike@AccountHomeTerminal": {
-        "algorithm": "OcrDetect",
-        "text": ["终端", "Terminal"],
-        "fullMatch": true,
-        "roi": [850, 85, 250, 100],
-        "action": "DoNothing"
+        "baseTask": "HomeTerminalTitle"
     },
     "BlackFlow@Roguelike@CurrentHomeEntry": {
         "baseTask": "BlackFlow@Roguelike@AccountHomeCurrent",
@@ -464,20 +456,11 @@
         ]
     },
     "BlackFlow@Roguelike@CurrentHomeTerminalClick": {
-        "baseTask": "BlackFlow@Roguelike@AccountHomeTerminal",
-        "requiredPage": "BlackFlow@Roguelike@AccountHomeOperator",
-        "excludedPages": ["BlackFlow@Roguelike@HomeCurrencyExchangeModal"],
-        "action": "ClickSelf",
-        "rectMove": [0, 100, 80, 36],
-        "postDelay": 1500,
+        "baseTask": "TerminalCurrentHome",
         "next": []
     },
     "BlackFlow@Roguelike@HomeCurrencyExchangeModal": {
-        "algorithm": "OcrDetect",
-        "text": ["合成玉"],
-        "fullMatch": false,
-        "roi": [650, 400, 630, 240],
-        "action": "DoNothing"
+        "baseTask": "HomeCurrencyExchangeModal"
     },
     "BlackFlow@Roguelike@AccountDailySupply": {
         "baseTask": "BlackFlow@Roguelike@BeginRecovery_DailySupply",
@@ -581,14 +564,22 @@
     "BlackFlow@Roguelike@ChooseDifficultyHigher": {
         "baseTask": "Roguelike@ChooseDifficultyConfirm",
         "action": "ClickRect",
-        "specificRect": [525, 218, 10, 10],
-        "postDelay": 650
+        "specificRect": [902, 218, 20, 15],
+        "postDelay": 800
     },
     "BlackFlow@Roguelike@ChooseDifficultyLower": {
         "baseTask": "Roguelike@ChooseDifficultyConfirm",
         "action": "ClickRect",
-        "specificRect": [525, 527, 10, 10],
-        "postDelay": 650
+        "specificRect": [902, 527, 20, 15],
+        "postDelay": 800
+    },
+    "BlackFlow@Roguelike@ChooseDifficultySwipeHigher": {
+        "baseTask": "Roguelike@ChooseDifficultyConfirm",
+        "action": "Swipe",
+        "specificRect": [913, 244, 15, 12],
+        "rectMove": [913, 574, 15, 12],
+        "specialParams": [260],
+        "postDelay": 1050
     },
     "BlackFlow@Roguelike@ChooseOper": {
         "next": [
@@ -4123,13 +4114,12 @@
         "action": "DoNothing"
     },
     "BlackFlow@Terminal-Entry": {
-        "Doc": "仅黑流恢复分支：进入终端的子流程若被延迟配给或公告遮挡，先处理已核验弹窗，再重试终端；保留原有设置菜单恢复。",
+        "Doc": "进入终端时若被延迟配给或公告遮挡，先处理已核验弹窗，再重试终端。",
         "baseTask": "Terminal-Entry",
         "onErrorNext": [
             "BlackFlow@Roguelike@TerminalDailySupplyDismiss",
             "BlackFlow@Roguelike@TerminalMonthlySignInDismiss",
-            "BlackFlow@Roguelike@TerminalAnnouncementDismiss",
-            "BlackFlow@Terminal-Entry@SwitchTheme@ToggleSettingsMenu"
+            "BlackFlow@Roguelike@TerminalAnnouncementDismiss"
         ]
     },
     "BlackFlow@Roguelike@TerminalDailySupplyDismiss": {

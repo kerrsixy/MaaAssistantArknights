@@ -159,15 +159,13 @@ std::optional<NormalizedPerceptionObservation>
         }
         stable_ids.emplace(source_node.temporary_id, *stable);
 
-        const bool savage_override =
-            source_node.marker_type == "savage" &&
-            (*type == NodeType::Empty || *type == NodeType::BattleNormal || *type == NodeType::BattleElite ||
-             *type == NodeType::HideInvisible || *type == NodeType::HideBattle);
-        const bool is_inferred_shop = inferred_shop == &source_node;
+        const bool savage_override = source_node.marker_type == "savage";
+        const bool is_inferred_shop = inferred_shop == &source_node && !savage_override;
         ObservedNode node;
         node.position = source_node.position;
-        node.type = is_inferred_shop ? NodeType::Shop : savage_override ? NodeType::BattleNormal : *type;
-        node.name = source_node.displayed_name;
+        node.type = is_inferred_shop ? NodeType::Shop : savage_override ? NodeType::BattleSavage : *type;
+        node.name = savage_override && *type != NodeType::BattleSavage ? source_node.marker_display_name
+                                                                       : source_node.displayed_name;
 
         node.identity_state =
             is_inferred_shop || savage_override ? NodeIdentityState::Classified : identity_state_for(source_node.type);
@@ -198,24 +196,6 @@ std::optional<NormalizedPerceptionObservation>
 
     const auto current = stable_ids.find(source.current_marker_temporary_id);
     if (current == stable_ids.end()) {
-        // 过渡帧没有 marker 或临时 ID 已重建时，优先使用当前帧置信度最高的
-        // 已存在空节点作为当前位置；路线层会在下一张稳定帧重新校正。
-        const PerceptionNodeObservation* fallback = nullptr;
-        for (const auto& node : source.nodes) {
-            if (!node.exists || node.type != "empty") {
-                continue;
-            }
-            if (fallback == nullptr || node.confidence > fallback->confidence) {
-                fallback = &node;
-            }
-        }
-        if (fallback != nullptr) {
-            result.current_node = make_stable_node_id(source.floor, fallback->position).value_or(InvalidNodeId);
-            result.summary.current_node = result.current_node;
-            if (result.current_node != InvalidNodeId) {
-                goto current_marker_resolved;
-            }
-        }
         if (error != nullptr) {
             *error = "current marker does not reference an existing imported node";
         }
@@ -223,8 +203,6 @@ std::optional<NormalizedPerceptionObservation>
     }
     result.current_node = current->second;
     result.summary.current_node = current->second;
-
-current_marker_resolved:
 
     for (const auto& source_edge : source.edges) {
         if (!source_edge.connected) {
