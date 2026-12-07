@@ -1985,3 +1985,5 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 ## 2026-12-08 · BlackFlow rollover dialog after defeat
 
 In a Bilibili N10 run, the daily data-sync dialog covered the defeat settlement after Black Backflow. Dismissing it on device revealed the same settlement. The statistics path now requires both dialog text and its confirmation button in the same frame, dismisses it once, then resumes the settlement. The interrupted run is excluded from acceptance.
+
+The released Windows archive's MAA.exe cleared BlackFlow first ending on Bilibili MuMu at N10 with the Ranged Tactical Squad and Wiš'adel, 1057 points, and returned to the lobby without manual input. Floor-five scoring timed out. The route took three wish nodes and one lookout (8→7→4→3→3 AP), then entered the final boss at 3→2 AP. Both tasks completed normally. This covers one randomly generated run. Stronghold Protocol was not retested.
