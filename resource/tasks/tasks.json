@@ -851,6 +851,7 @@
             "Roguelike@StoryConfirm",
             "StartUp@StartUpThemes#next",
             "StartUpBegin@LoadingIcon",
+            "StartUp@BlackFlowMapReturn",
             "StartUp@ReturnButtons#next",
             "StartUp@EndOfAction",
             "StartUp@PRTS#next"

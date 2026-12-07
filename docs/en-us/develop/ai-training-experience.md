@@ -1974,3 +1974,5 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - Ending 1 compares unvisited nodes with a known immediate benefit when floor-five route scoring exhausts its budget and at least four action points remain. Each candidate needs a proved terminal route with spare action points and still goes through resource reserve and preview checks. The boss route remains available when life or action points are low or exiting is required.
 - All 60 native route checks passed, covering an affordable shop, insufficient money, critical life, and low action points.
+- During a BlackFlow account scan, Back requires a recognized operator detail or module page. The scanner rechecks the operator list after navigation and retries recognition during transient misses without opening the home layout editor.
+- StartUp recognizes the BlackFlow exploration map by its exit button and floor title, then backs out. The BlackFlow task still verifies the old-save abandonment dialog.

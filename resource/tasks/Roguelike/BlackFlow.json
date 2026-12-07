@@ -381,6 +381,16 @@
         "template": ["Return.png", "Return-White.png"],
         "next": ["BlackFlow@Roguelike@AccountBegin"]
     },
+    "StartUp@BlackFlowMapReturn": {
+        "Doc": "Leave the verified BlackFlow exploration map without abandoning the save so the regular wakeup and roguelike tasks can continue.",
+        "baseTask": "BlackFlow@Roguelike@ExitThenAbandon",
+        "template": "Roguelike@ExitThenAbandon.png",
+        "requiredPage": "BlackFlow@Roguelike@NextLevel",
+        "postDelay": 800,
+        "maxTimes": 2,
+        "next": ["StartUpBegin#next"],
+        "onErrorNext": []
+    },
     "BlackFlow@Roguelike@AccountMapReturn": {
         "Doc": "Match the exact BlackFlow floor title before leaving the map for live account verification. This does not abandon the saved exploration.",
         "baseTask": "BlackFlow@Roguelike@NextLevel",
@@ -4041,10 +4051,44 @@
         "Doc": "One input only after exact MAX target and its complete blue two-line SetDefault control; input does not prove success."
     },
     "BlackFlowAccountScan@ReturnToDetail": {
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "next": ["BlackFlowAccountScan@TrainingDetail", "BlackFlowAccountScan@ModuleBack"]
+    },
+    "BlackFlowAccountScan@ModuleBack": {
         "baseTask": "ReturnButton",
         "template": ["Return.png", "Return-White.png"],
-        "next": ["BlackFlowAccountScan@TrainingDetail", "BlackFlowAccountScan@ReturnToDetail"],
-        "maxTimes": 3
+        "requiredPage": "BlackFlowAccountScan@ModulePage",
+        "action": "ClickRect",
+        "specificRect": [38, 28, 16, 22],
+        "postDelay": 700,
+        "maxTimes": 2,
+        "next": ["BlackFlowAccountScan@ReturnToDetail#next"],
+        "onErrorNext": []
+    },
+    "BlackFlowAccountScan@ReturnToList": {
+        "Doc": "Require a roster marker to finish, or a known operator detail or module page before clicking back. An unreadable roster frame alone must never trigger a return or enter the display editor.",
+        "algorithm": "JustReturn",
+        "action": "DoNothing",
+        "next": [
+            "OperProgress@OperBoxRoleNoFilter",
+            "OperProgress@OperBoxRoleFiltered",
+            "OperProgress@OperBoxRoleBarOpened",
+            "OperProgress@OperBoxSortTabs",
+            "BlackFlowAccountScan@DetailBackToList",
+            "BlackFlowAccountScan@ModuleBackToList"
+        ]
+    },
+    "BlackFlowAccountScan@DetailBackToList": {
+        "baseTask": "BlackFlowAccountScan@ModuleBack",
+        "template": ["Return.png", "Return-White.png"],
+        "requiredPage": "BlackFlowAccountScan@TrainingDetail",
+        "next": ["BlackFlowAccountScan@ReturnToList#next"]
+    },
+    "BlackFlowAccountScan@ModuleBackToList": {
+        "baseTask": "BlackFlowAccountScan@ModuleBack",
+        "template": ["Return.png", "Return-White.png"],
+        "next": ["BlackFlowAccountScan@ReturnToList#next"]
     },
     "BlackFlowAccountScan@CloseBatchEdit": {
         "baseTask": "BlackFlowAccountScan@BatchEditLabel",

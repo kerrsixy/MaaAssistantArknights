@@ -104,8 +104,6 @@ bool BlackFlowAccountRefreshTask::action(const std::string& task, const std::sha
     // A navigation click can be followed by one delayed emulator frame.
     // Retry the pending recognition with a new frame, not the completed action.
     process.set_retry_times(2);
-    process.set_times_limit("OperProgress@ReturnToOperBoxWalk", 4);
-    process.set_times_limit("BlackFlowAccountScan@ReturnToDetail", 3);
     process.set_times_limit("BlackFlowAccountScan@Home@QuickSwitch@ToHome@Open", 3);
     process.set_times_limit("BlackFlowAccountScan@Home@QuickSwitch@ToHome@Entry", 3);
     return process.run();
@@ -332,7 +330,7 @@ bool BlackFlowAccountRefreshTask::visit_target(const OperBoxInfo& oper, const Ac
             !m_observation.unknown_targets.contains(oper_name));
     }
     // An unrecognized detail/manager frame cannot silently resume page scanning.
-    if (!action("OperProgress@ReturnToOperBox")) {
+    if (!action("BlackFlowAccountScan@ReturnToList")) {
         return false;
     }
     OperBoxImageAnalyzer restored(ctrler()->get_image());
@@ -471,7 +469,7 @@ bool BlackFlowAccountRefreshTask::_run()
     }
     const auto configure_training_scan = [this](OperBoxRecognitionTask& task, std::size_t analyses) {
         task.set_retry_times(0);
-        task.set_page_guard([this] { return action("OperProgress@ReturnToOperBox"); });
+        task.set_page_guard([this] { return action("BlackFlowAccountScan@ReturnToList"); });
         OperBoxRecognitionTask::TraversalProfile traversal;
         traversal.forward_task = "OperBoxSlowlySwipeToTheRight";
         traversal.backtrack_task = "OperBoxSlowlySwipeToTheLeft";
@@ -537,7 +535,7 @@ bool BlackFlowAccountRefreshTask::_run()
         std::set<std::string> encountered;
         OperBoxRecognitionTask locating(m_callback, m_inst, m_task_chain);
         locating.set_retry_times(0);
-        locating.set_page_guard([this] { return action("OperProgress@ReturnToOperBox"); });
+        locating.set_page_guard([this] { return action("BlackFlowAccountScan@ReturnToList"); });
         locating.set_page_visitor([this, &missing, &encountered](const auto& page) {
             std::vector<OperBoxInfo> selected;
             for (const auto& oper : page) {
