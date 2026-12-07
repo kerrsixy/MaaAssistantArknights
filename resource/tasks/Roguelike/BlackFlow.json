@@ -75,7 +75,7 @@
         "onErrorNext": ["BlackFlow@Roguelike@RecoveryFailed"]
     },
     "BlackFlowRecruitScanMaxPageObservations": {
-        "Doc": "Safety ceiling only: raw card and price geometry still stops unchanged pages early. Five observations can stop before the unaffordable cards sorted after payable operators.",
+        "Doc": "Safety ceiling. Also stop on unchanged geometry or the first fully priced unaffordable page after observing affordable cards.",
         "algorithm": "JustReturn",
         "maxTimes": 16
     },

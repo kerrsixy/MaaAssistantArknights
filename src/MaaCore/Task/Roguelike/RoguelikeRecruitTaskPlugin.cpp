@@ -367,6 +367,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     int analyzed_pages = 0;
     int last_observed_step = -1;
     int forward_swipe_calls = 0;
+    bool affordable_card_seen = false;
     std::string paging_stop_reason = SwipeTimes > 0 ? "observation_limit" : "invalid_observation_budget";
     const auto report_scan = [&] {
         if (!raw_paging) {
@@ -617,6 +618,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         Log.info(__FUNCTION__, "| Page", i, "oper list:", oper_names);
 
         if (raw_paging) {
+            using Affordability = RoguelikeRecruitImageAnalyzer::PageAffordability;
+            const auto affordability =
+                RoguelikeRecruitImageAnalyzer::classify_page_affordability(analyzer.get_hope_cost_evidence(), cur_hope);
+            if (affordable_card_seen && affordability == Affordability::NoAffordableCard) {
+                paging_stop_reason = "unaffordable_after_payable";
+                LogInfo << __FUNCTION__ << "Recruitment scan reached the unaffordable section"
+                        << "step" << i << "hope" << cur_hope;
+                break;
+            }
+            affordable_card_seen |= affordability == Affordability::HasAffordableCard;
             paging_stop_reason =
                 RoguelikeRecruitImageAnalyzer::paging_stop_reason(*current_geometry, previous_geometry, i, SwipeTimes);
             if (!paging_stop_reason.empty()) {

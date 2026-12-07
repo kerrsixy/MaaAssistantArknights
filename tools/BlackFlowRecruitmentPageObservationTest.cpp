@@ -106,6 +106,27 @@ int wmain(int argc, wchar_t** argv)
     }
     check(operation_found, "native raw operation and associated price prove promotion without roster guess");
 
+    using Affordability = RoguelikeRecruitImageAnalyzer::PageAffordability;
+    const auto classify_prices = [](int hope, std::initializer_list<std::optional<int>> costs) {
+        std::vector<RoguelikeRecruitHopeCostEvidence> entries;
+        for (const auto& cost : costs) {
+            entries.push_back({ .hope_cost = cost });
+        }
+        return RoguelikeRecruitImageAnalyzer::classify_page_affordability(entries, hope);
+    };
+    check(
+        classify_prices(0, { 0, 2, 6 }) == Affordability::HasAffordableCard &&
+            classify_prices(2, { 2, 6 }) == Affordability::HasAffordableCard,
+        "zero-cost cards and exact-budget cards still count as affordable");
+    check(
+        classify_prices(0, { 6, 6, 6, 6 }) == Affordability::NoAffordableCard &&
+            classify_prices(2, { 6, 6, 6, 6 }) == Affordability::NoAffordableCard,
+        "a fully priced page of unavailable cards proves it has no affordable choice");
+    check(
+        classify_prices(0, { 6, std::nullopt }) == Affordability::Unknown &&
+            classify_prices(-1, { 6, 6 }) == Affordability::Unknown && classify_prices(0, {}) == Affordability::Unknown,
+        "missing or ambiguous observations cannot stop the search by budget");
+
     // Preserve an actual independent price anchor after intentionally removing one usable result.
     // This tests the helper contract, not a claim that the original analyzer failed on this page.
     auto partial = usable;

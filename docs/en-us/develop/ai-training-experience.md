@@ -1960,3 +1960,5 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 
 - The Bilibili build displayed the internal MAX value and reported a completed task when BlackFlow failed to verify difficulty. The selector now uses the right-hand row and checks the top of the list for MAX. Failure aborts before starting and reports a task error. Terminal navigation reads the current home cards and blocks clicks in the interface editor.
 - A roaming resident badge makes its current cell a combat node while the confirmed preview still determines the entry page. The previous cell reverts to its observed base type when the resident moves. Only the player marker establishes the current position. The Windows candidate still requires an end-to-end live run.
+
+- In the Bilibili live run a zero-Hope guard voucher still scrolled 14 times after free cards came into view. Once the scan has seen affordable cards, a fully priced page above budget ends the scan. Previously observed voucher opportunities remain available and missing prices cannot trigger this stop.

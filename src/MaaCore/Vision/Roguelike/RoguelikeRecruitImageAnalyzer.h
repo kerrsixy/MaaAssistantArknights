@@ -81,6 +81,15 @@ public:
 
     RoguelikeRecruitPageGeometry paging_geometry() const;
 
+    enum class PageAffordability
+    {
+        Unknown,
+        HasAffordableCard,
+        NoAffordableCard,
+    };
+    static PageAffordability
+        classify_page_affordability(const std::vector<RoguelikeRecruitHopeCostEvidence>& prices, int hope);
+
     // Empty means another bounded observation may be attempted. An unchanged
     // signature may also be a failed swipe or stale image, never endpoint proof.
     static std::string paging_stop_reason(

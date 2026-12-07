@@ -466,6 +466,24 @@ asst::RoguelikeRecruitPageGeometry asst::RoguelikeRecruitImageAnalyzer::paging_g
     return geometry;
 }
 
+asst::RoguelikeRecruitImageAnalyzer::PageAffordability asst::RoguelikeRecruitImageAnalyzer::classify_page_affordability(
+    const std::vector<RoguelikeRecruitHopeCostEvidence>& prices,
+    int hope)
+{
+    if (hope < 0 || prices.empty()) {
+        return PageAffordability::Unknown;
+    }
+    if (std::ranges::any_of(prices, [hope](const auto& price) {
+            return price.hope_cost && *price.hope_cost >= 0 && *price.hope_cost <= hope;
+        })) {
+        return PageAffordability::HasAffordableCard;
+    }
+    if (std::ranges::all_of(prices, [hope](const auto& price) { return price.hope_cost && *price.hope_cost > hope; })) {
+        return PageAffordability::NoAffordableCard;
+    }
+    return PageAffordability::Unknown;
+}
+
 std::string asst::RoguelikeRecruitImageAnalyzer::paging_stop_reason(
     const RoguelikeRecruitPageGeometry& current,
     const std::optional<RoguelikeRecruitPageGeometry>& previous,
