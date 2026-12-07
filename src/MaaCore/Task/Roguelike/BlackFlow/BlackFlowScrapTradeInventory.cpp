@@ -23,6 +23,8 @@ constexpr int ColumnPitch = 206;
 constexpr int RowPitch = 210;
 constexpr int FirstRowY = 195;
 constexpr int SettledShift = 40;
+constexpr int StationaryTolerance = 4;
+constexpr std::string_view GardenTitle = "机械师的园圃";
 constexpr int MaxSurveySteps = 12;
 constexpr int MaxWalkSteps = 16;
 constexpr unsigned SettleDelay = 300;
@@ -88,8 +90,12 @@ void BlackFlowScrapTradeInventory::forget_position()
 std::optional<BlackFlowScrapTradeInventory::View> BlackFlowScrapTradeInventory::recognize(
     BlackFlowScrapTradeInventoryContext& context,
     const std::vector<std::string>& names,
-    std::string* error) const
+    std::string* error,
+    bool* at_head) const
 {
+    if (at_head) {
+        *at_head = false;
+    }
     if (context.interrupted()) {
         set_error(error, "scrap trade inventory interrupted");
         return std::nullopt;
@@ -102,7 +108,11 @@ std::optional<BlackFlowScrapTradeInventory::View> BlackFlowScrapTradeInventory::
     }
     OCRer analyzer(image);
     analyzer.set_task_info(task);
-    analyzer.set_required(names);
+    auto titles = names;
+    if (at_head) {
+        titles.emplace_back(GardenTitle);
+    }
+    analyzer.set_required(std::move(titles));
     // 空箱或整屏都是未知格时没有名称，返回空画面。
     const auto result = analyzer.analyze();
     View view;
@@ -110,6 +120,14 @@ std::optional<BlackFlowScrapTradeInventory::View> BlackFlowScrapTradeInventory::
         return view;
     }
     for (const auto& text : *result) {
+        if (text.text == GardenTitle) {
+            if (at_head) {
+                const auto& rect = text.rect;
+                *at_head |= text.score >= 0.95 && rect.x >= 430 && rect.x <= 460 && rect.y >= 171 && rect.y <= 184 &&
+                            rect.width >= 100 && rect.height >= 18 && rect.height <= 30;
+            }
+            continue;
+        }
         // 名称左沿位于各卡片的左侧；首行第一格是园圃，不在零件名称表内。
         const int column = (text.rect.x - task->roi.x) / ColumnPitch;
         if (column < 0 || column >= Columns) {
@@ -182,7 +200,7 @@ bool BlackFlowScrapTradeInventory::same_view(const View& before, const View& aft
 {
     return std::ranges::equal(before, after, [](const VisibleItem& left, const VisibleItem& right) {
         return left.column == right.column && left.text.text == right.text.text &&
-               std::abs(left.center_y - right.center_y) < SettledShift;
+               std::abs(left.center_y - right.center_y) <= StationaryTolerance;
     });
 }
 
@@ -225,16 +243,23 @@ std::optional<BlackFlowScrapTradeInventory::View> BlackFlowScrapTradeInventory::
     if (at_top != nullptr) {
         *at_top = false;
     }
-    auto previous = recognize(context, names, error);
+    bool garden_at_head = false;
+    auto previous = recognize(context, names, error, &garden_at_head);
     if (!previous) {
         return std::nullopt;
+    }
+    if (garden_at_head) {
+        if (at_top) {
+            *at_top = true;
+        }
+        return previous;
     }
     int stationary = 0;
     for (int step = 0; step < MaxWalkSteps; ++step) {
         if (!advance(context, *previous, false, error)) {
             return std::nullopt;
         }
-        auto current = recognize(context, names, error);
+        auto current = recognize(context, names, error, &garden_at_head);
         if (!current) {
             return std::nullopt;
         }
@@ -242,7 +267,7 @@ std::optional<BlackFlowScrapTradeInventory::View> BlackFlowScrapTradeInventory::
         stationary = shift && std::abs(*shift) < SettledShift && same_view(*previous, *current) ? stationary + 1 : 0;
         LogInfo << "BlackFlow scrap inventory rewind" << "step" << step << "measured" << shift.has_value() << "shift"
                 << shift.value_or(0) << "stationary" << stationary;
-        if (stationary >= 2) {
+        if (garden_at_head || stationary >= 2) {
             if (at_top != nullptr) {
                 *at_top = true;
             }
@@ -325,7 +350,7 @@ std::optional<ScrapTradeSurvey> BlackFlowScrapTradeInventory::survey(
         }
         LogInfo << "BlackFlow scrap inventory survey" << "step" << step << "offset" << offset << "total" << cells.size()
                 << "indexed" << indexed;
-        if (stationary >= 2) {
+        if (stationary >= 2 || (stationary == 1 && indexed && !cells.empty())) {
             if (!indexed) {
                 return use_names();
             }

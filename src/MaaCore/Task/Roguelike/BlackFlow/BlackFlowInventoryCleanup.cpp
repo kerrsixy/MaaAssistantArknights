@@ -179,10 +179,15 @@ bool BlackFlowInventoryCleanup::swipe(BlackFlowInventoryContext& context, bool f
     return true;
 }
 
-bool BlackFlowInventoryCleanup::rewind_to_left(BlackFlowInventoryContext& context, std::string* error) const
+bool BlackFlowInventoryCleanup::rewind_to_left(
+    BlackFlowInventoryContext& context,
+    const InventoryCleanupPolicy& policy,
+    std::string* error) const
 {
     // 回左次数只覆盖背包的物理宽度，扫描上限还包含右端未移动时的识别次数。
     const int swipes = RewindSwipes;
+    auto previous = recognize(context, policy);
+    int stationary = 0;
     LogInfo << std::format("BlackFlow inventory | event=rewind_started | swipes={}", swipes);
     for (int step = 0; step < swipes; ++step) {
         if (context.interrupted()) {
@@ -192,6 +197,13 @@ bool BlackFlowInventoryCleanup::rewind_to_left(BlackFlowInventoryContext& contex
         if (!swipe(context, false, error)) {
             return false;
         }
+        auto current = recognize(context, policy);
+        stationary = !current.empty() && same_view(previous, current) ? stationary + 1 : 0;
+        if (stationary >= 2) {
+            LogInfo << "BlackFlow inventory rewind reached a stationary viewport" << step + 1;
+            return true;
+        }
+        previous = std::move(current);
         LogInfo << std::format("BlackFlow inventory | event=rewind_step | step={} | total={}", step + 1, swipes);
     }
     LogInfo << std::format("BlackFlow inventory | event=rewind_completed | swipes={}", swipes);
@@ -340,14 +352,14 @@ bool BlackFlowInventoryCleanup::survey(
                 step,
                 visible.size());
             previous = std::move(visible);
-            if (step + 1 >= MaxSurveySteps) {
+            if (consecutive_same >= 2 || step + 1 >= MaxSurveySteps) {
                 if (!m_fallback_best.has_value()) {
                     set_error(error, "rank fallback found no discardable scrap");
                     return false;
                 }
                 LogInfo << std::format(
                     "BlackFlow inventory | event=rank_fallback_completed | steps={} | best_name={} | best_rank={}",
-                    MaxSurveySteps,
+                    step + 1,
                     m_fallback_best->name,
                     m_fallback_best->rank);
                 return true;
@@ -719,7 +731,7 @@ bool BlackFlowInventoryCleanup::run(BlackFlowInventoryContext& context, std::str
                     m_failed.size());
                 m_failed.clear();
                 m_attempts.clear();
-                if (!rewind_to_left(context, error) || !survey(context, mandatory_policy, error)) {
+                if (!rewind_to_left(context, mandatory_policy, error) || !survey(context, mandatory_policy, error)) {
                     return abandon(context, error);
                 }
                 continue;
@@ -774,7 +786,7 @@ bool BlackFlowInventoryCleanup::run(BlackFlowInventoryContext& context, std::str
                     m_failed.size());
                 m_failed.clear();
                 m_attempts.clear();
-                if (!rewind_to_left(context, error) || !survey(context, mandatory_policy, error)) {
+                if (!rewind_to_left(context, mandatory_policy, error) || !survey(context, mandatory_policy, error)) {
                     return abandon(context, error);
                 }
                 continue;
@@ -845,7 +857,7 @@ bool BlackFlowInventoryCleanup::run(BlackFlowInventoryContext& context, std::str
             if (remaining_after_clear.has_value() && *remaining_after_clear <= 0) {
                 continue;
             }
-            if (!rewind_to_left(context, error)) {
+            if (!rewind_to_left(context, mandatory_policy, error)) {
                 return abandon(context, error);
             }
             LogInfo << "BlackFlow inventory | event=model_reset | reason=rank_fallback_discard";

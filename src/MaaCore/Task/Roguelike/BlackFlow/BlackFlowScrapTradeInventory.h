@@ -113,7 +113,8 @@ private:
     [[nodiscard]] std::optional<View> recognize(
         BlackFlowScrapTradeInventoryContext& context,
         const std::vector<std::string>& names,
-        std::string* error) const;
+        std::string* error,
+        bool* at_head = nullptr) const;
     [[nodiscard]] std::optional<int> measure_shift(const View& before, const View& after) const;
     [[nodiscard]] bool same_view(const View& before, const View& after) const;
     bool

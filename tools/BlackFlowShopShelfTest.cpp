@@ -111,6 +111,29 @@ void head_contracts(const std::function<void(bool, const char*)>& expect)
             scroll) &&
             ups == 0 && downs == 2,
         "verified head never permits a clipped tail to count as complete inventory");
+
+    page.clipped_content = false;
+    reads = ups = downs = 0;
+    const auto single_page = BlackFlowShopShelf::scan(
+        [&]() {
+            ++reads;
+            return std::optional(page);
+        },
+        scroll);
+    expect(
+        single_page && single_page->offers.size() == 2 && reads == 2 && ups == 0 && downs == 1,
+        "identical complete cards at the verified head need only one tail probe");
+
+    ShopShelfPage tail;
+    tail.offers = { { "tail", 8, { 419, 180, 100, 25 } } };
+    ShopShelfPage middle;
+    middle.offers = { { "target", 5, { 419, 245, 100, 25 } } };
+    reads = ups = downs = 0;
+    const auto found = BlackFlowShopShelf::seek(
+        middle.offers.front(),
+        [&]() { return std::optional(++reads == 1 ? tail : middle); },
+        scroll);
+    expect(found && reads == 3 && ups == 1 && downs == 0, "seek uses the target seen while scrolling back");
 }
 }
 

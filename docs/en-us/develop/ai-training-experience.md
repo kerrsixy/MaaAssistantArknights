@@ -1962,3 +1962,5 @@ Full product6aee7f3b24 passed distribution build,333-object Debug, DLL/resource 
 - A roaming resident badge makes its current cell a combat node while the confirmed preview still determines the entry page. The previous cell reverts to its observed base type when the resident moves. Only the player marker establishes the current position. The Windows candidate still requires an end-to-end live run.
 
 - In the Bilibili live run a zero-Hope guard voucher still scrolled 14 times after free cards came into view. Once the scan has seen affordable cards, a fully priced page above budget ends the scan. Previously observed voucher opportunities remain available and missing prices cannot trigger this stop.
+
+- Merchant browsing stops when the full item positions and prices settle. The purchase path rechecks the price as soon as the item comes back into view. Scrap exchange uses the garden in the first slot to establish the top of the list, and inventory cleanup ends its search after repeated stationary views.

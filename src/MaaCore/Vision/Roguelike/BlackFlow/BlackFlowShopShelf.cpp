@@ -216,6 +216,7 @@ std::optional<asst::blackflow::ShopShelfInventory>
     }
     ShopShelfInventory inventory;
     int stable = 0;
+    bool moved = false;
     for (int i = 0; i < limit; ++i) {
         ++inventory.observations;
         for (const auto& offer : previous->offers) {
@@ -232,7 +233,18 @@ std::optional<asst::blackflow::ShopShelfInventory>
         if (!current) {
             return std::nullopt;
         }
-        stable = same_view(*previous, *current) ? stable + 1 : 0;
+        const bool unchanged = same_view(*previous, *current);
+        stable = unchanged ? stable + 1 : 0;
+        moved |= !unchanged;
+        const bool settled_shelf =
+            unchanged && !current->clipped_content && (moved || current->head_verified) &&
+            previous->offers.size() == current->offers.size() &&
+            std::ranges::equal(previous->offers, current->offers, [](const auto& a, const auto& b) {
+                return a.name == b.name && a.price == b.price && std::abs(a.rect.y - b.rect.y) <= 4;
+            });
+        if (settled_shelf) {
+            return inventory;
+        }
         previous = std::move(current);
         if (stable >= 2) {
             if (previous->clipped_content) {
@@ -282,7 +294,22 @@ std::optional<asst::blackflow::ShopShelfOffer> asst::blackflow::BlackFlowShopShe
     const Observe rewind_observe = [&]() {
         return current ? std::exchange(current, std::nullopt) : observe();
     };
-    auto page = rewind(rewind_observe, scroll, limit);
+    std::optional<ShopShelfOffer> found_on_return;
+    const Observe observe_on_return = [&]() -> std::optional<ShopShelfPage> {
+        auto page = rewind_observe();
+        if (page) {
+            const auto found = std::ranges::find_if(page->offers, matches_target);
+            if (found != page->offers.end()) {
+                found_on_return = *found;
+                return std::nullopt;
+            }
+        }
+        return page;
+    };
+    auto page = rewind(observe_on_return, scroll, limit);
+    if (found_on_return) {
+        return fresh_match();
+    }
     int stable = 0;
     for (int i = 0; page && i < limit; ++i) {
         const auto found = std::ranges::find_if(page->offers, matches_target);

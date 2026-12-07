@@ -76,7 +76,8 @@ private:
     std::optional<Shift>
         measure_shift(const std::vector<VisibleScrap>& before, const std::vector<VisibleScrap>& after) const;
     bool swipe(BlackFlowInventoryContext& context, bool forward, std::string* error) const;
-    bool rewind_to_left(BlackFlowInventoryContext& context, std::string* error) const;
+    bool rewind_to_left(BlackFlowInventoryContext& context, const InventoryCleanupPolicy& policy, std::string* error)
+        const;
     bool advance(
         BlackFlowInventoryContext& context,
         const std::vector<VisibleScrap>& visible,
